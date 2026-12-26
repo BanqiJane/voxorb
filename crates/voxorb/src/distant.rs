@@ -400,6 +400,7 @@ impl Tile {
         let mut data = ChunkMeshData::default();
         let start = self.origin * CHUNK;
         let n = SIZE / self.step;
+        let sea = terrain.config.sea_level;
         let mut samples = vec![None; (n * n) as usize];
         for z in 0..n {
             for x in 0..n {
@@ -409,22 +410,22 @@ impl Tile {
                 }
                 let c = start + p + self.step / 2;
                 let col = terrain.column_at(c.x, c.y);
-                samples[(z * n + x) as usize] = Some((col.height, col.surface_block));
+                samples[(z * n + x) as usize] =
+                    Some((col.height, col.surface_block, col.fluid_level(sea)));
             }
         }
-        let sea = terrain.config.sea_level;
         let lava = terrain.config.planet_type == PlanetType::Scorched;
         let size = self.step as f32;
         for z in 0..n {
             for x in 0..n {
-                let Some((height, id)) = samples[(z * n + x) as usize] else {
+                let Some((height, id, level)) = samples[(z * n + x) as usize] else {
                     continue;
                 };
                 let local = IVec2::new(x, z) * self.step;
                 let walls = std::array::from_fn(|side| {
                     let IVec2 { x, y: z } = IVec2::new(x, z) + DIRECTIONS[side];
                     if (0..n).contains(&x) && (0..n).contains(&z) {
-                        if let Some((y, _)) = samples[(z * n + x) as usize] {
+                        if let Some((y, ..)) = samples[(z * n + x) as usize] {
                             return y as f32 + 0.96;
                         }
                     }
@@ -433,11 +434,11 @@ impl Tile {
                 let c = start + local;
                 let p = Vec3::new(c.x as f32, height as f32 + 0.96, c.y as f32);
                 column(&mut data.opaque, p, size, id, walls, false);
-                if height < sea {
+                if height < level {
                     let fluid = if lava { block::LAVA } else { block::WATER };
                     let surface = Vec3::new(
                         p.x,
-                        sea as f32 + fluid_top_height(fluid, 0, false),
+                        level as f32 + fluid_top_height(fluid, 0, false),
                         p.z + size,
                     );
                     let buf = if lava {
@@ -454,7 +455,7 @@ impl Tile {
                         if lava {
                             [1.0; 4]
                         } else {
-                            water_tint(sea - height)
+                            water_tint(level - height)
                         },
                         fluid,
                     );
@@ -469,7 +470,7 @@ impl Tile {
                 let c = self.origin + IVec2::new(i % SIDE, i / SIDE);
                 for tree in terrain.distant_trees(c.x, c.y) {
                     let cell = (IVec2::new(tree.x, tree.z) - start) / self.step;
-                    let Some((ground, _)) = samples[(cell.y * n + cell.x) as usize] else {
+                    let Some((ground, ..)) = samples[(cell.y * n + cell.x) as usize] else {
                         continue;
                     };
                     let top =
@@ -591,6 +592,30 @@ mod tests {
                 mesh.positions.iter().all(|p| p[1] > 1.0),
                 "wall reaches y=0"
             );
+        }
+    }
+
+    #[test]
+    fn distant_swamp_water_follows_the_local_surface_above_sea_level() {
+        let terrain = PlanetTerrain::new(
+            12345,
+            create_planet(PlanetType::Life, Richness::Normal, None),
+            Some(153600),
+        );
+        let tile = Tile {
+            origin: IVec2::new(38, 42),
+            mask: 1,
+            step: 2,
+            trees: false,
+            edges: [[2; SIDE as usize]; 4],
+        };
+        let water = tile.build(&terrain).transparent;
+        assert!(!water.positions.is_empty());
+        for &[x, y, z] in water.positions.iter().step_by(4) {
+            let col = terrain.column_at(x as i32 + 1, z as i32 - 1);
+            let level = col.fluid_level(terrain.config.sea_level);
+            assert!(level > terrain.config.sea_level);
+            assert_eq!(y, level as f32 + fluid_top_height(block::WATER, 0, false));
         }
     }
 

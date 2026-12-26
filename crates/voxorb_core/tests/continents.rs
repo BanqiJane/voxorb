@@ -108,6 +108,60 @@ fn freezing_keeps_river_lake_and_ocean_names_distinct() {
 }
 
 #[test]
+fn swamps_have_shallow_pools_separated_by_mud_banks() {
+    for (generation, x0, z0, biome) in [
+        (Generation::Continents, 592, 656, "热带沼泽"),
+        (Generation::Continents, -1264, 23328, "温带沼泽"),
+        (Generation::Legacy, 720, 528, "热带沼泽"),
+    ] {
+        let galaxy = Galaxy::with_generation(12345, generation);
+        let body = galaxy.home_system().find_body("p2").unwrap();
+        let mut world = World::new(PlanetTerrain::new(
+            body.seed,
+            body.config,
+            Some(body.size_blocks),
+        ));
+        // Sample four adjacent chunks, including their shared edges.
+        for dz in 0..2 {
+            for dx in 0..2 {
+                world.ensure_chunk(x0 / 16 + dx, z0 / 16 + dz);
+            }
+        }
+        let mut wet = 0;
+        let mut crossings = 0;
+        for z in z0 + 1..z0 + 31 {
+            for x in x0 + 1..x0 + 31 {
+                let col = world.terrain.column_at(x, z);
+                assert_eq!(col.biome_name, biome);
+                assert_eq!(col.surface_block, block::MUD);
+                assert_eq!(world.terrain.height_at(x, z), col.height);
+                if col.under_water_depth == 0 {
+                    continue;
+                }
+                let level = col.fluid_level(body.config.sea_level);
+                assert_eq!(level, col.height + 1);
+                assert_eq!(world.get_block(x, col.height, z), block::MUD);
+                // Mangrove roots may extend from the bank into a pool.
+                if world.get_block(x, level, z) == block::MANGROVE_ROOTS {
+                    continue;
+                }
+                assert_eq!(world.get_block(x, level, z), block::WATER);
+                wet += 1;
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let neighbor = world.get_block(x + dx, level, z + dz);
+                    assert!(!voxorb_core::water::is_water_replaceable(neighbor));
+                }
+                if world.get_block(x - 1, level, z) != block::WATER {
+                    crossings += 1;
+                }
+            }
+        }
+        assert!((180..450).contains(&wet), "{biome}: {wet}/900 wet");
+        assert!(crossings > 45, "{biome}: too few separate pools");
+    }
+}
+
+#[test]
 fn open_ocean_landings_have_a_continuous_water_column_and_a_clear_horizon() {
     let mut world = World::new(home(12345));
     let sea = world.terrain.config.sea_level;

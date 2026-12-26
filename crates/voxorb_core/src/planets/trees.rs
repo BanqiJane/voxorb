@@ -125,10 +125,7 @@ impl PlanetTerrain {
         if roll >= chance * factor * polar {
             return None;
         }
-        if self.waterfalls.iter().any(|w| {
-            let (along, across) = w.local(x, z);
-            along.abs() <= w.radius && across.abs() <= 4
-        }) {
+        if col.under_water_depth > 0 || self.near_waterfall(x, z) {
             return None;
         }
         let species = if hash2(x, z, self.seed ^ 0x39e5) < 0.68 {

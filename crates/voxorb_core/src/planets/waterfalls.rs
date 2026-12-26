@@ -67,6 +67,13 @@ impl WaterfallSite {
 }
 
 impl PlanetTerrain {
+    pub(super) fn near_waterfall(&self, x: i32, z: i32) -> bool {
+        self.waterfalls.iter().any(|w| {
+            let (along, across) = w.local(x, z);
+            along.abs() <= w.radius && across.abs() <= 4
+        })
+    }
+
     pub(super) fn waterfall_at(&self, x: i32, z: i32, ground: i32) -> Option<WaterfallColumn> {
         self.waterfalls.iter().find_map(|site| {
             if (x - site.x).abs() > site.radius || (z - site.z).abs() > site.radius {

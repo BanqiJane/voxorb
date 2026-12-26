@@ -501,8 +501,8 @@ pub struct ColumnSample {
 }
 
 impl ColumnSample {
-    /// Water beneath an ice cap lies below the sampled surface. A spring or
-    /// waterfall, by contrast, can have exposed water well above sea level.
+    /// Ice covers buried water. Springs, waterfalls and swamp pools can
+    /// have exposed water above sea level.
     pub fn fluid_level(&self, sea: i32) -> i32 {
         if self.has_ice_cap || self.under_water_depth == 0 {
             sea
@@ -680,6 +680,24 @@ fn life_variant_at(x: f64, z: f64, seed: i32) -> f64 {
         seed ^ 0x2e6f,
         2,
     ))
+}
+
+// Each lattice point hosts a small, offset pool. Its reach including jitter
+// and shoreline noise stays below the spacing, so four candidates suffice.
+fn swamp_pool_at(x: f64, z: f64, seed: i32) -> f64 {
+    const SPACING: f64 = 8.0;
+    let gx = (x / SPACING).floor() as i32;
+    let gz = (z / SPACING).floor() as i32;
+    let mut edge = f64::NEG_INFINITY;
+    for iz in gz..=gz + 1 {
+        for ix in gx..=gx + 1 {
+            let cx = ix as f64 * SPACING + (hash2(ix, iz, seed ^ 0x62db) - 0.5) * 6.0;
+            let cz = iz as f64 * SPACING + (hash2(ix, iz, seed ^ 0xab15) - 0.5) * 6.0;
+            let radius = 2.0 + hash2(ix, iz, seed ^ 0x376d) * 1.8;
+            edge = edge.max(radius - ((x - cx).powi(2) + (z - cz).powi(2)).sqrt());
+        }
+    }
+    edge + (fbm_2d(x * 0.32, z * 0.32, seed ^ 0xd73a, 2) - 0.5) * 2.2
 }
 
 #[inline]
@@ -1407,9 +1425,27 @@ impl PlanetTerrain {
     }
 
     pub fn height_at(&self, wx: i32, wz: i32) -> i32 {
+        // Life-world beds depend on the local biome as well as the relief.
+        if self.config.planet_type == PlanetType::Life {
+            return self.column_at(wx, wz).height;
+        }
         let (x, z) = self.canonical_xz(wx, wz);
-        let height = self.natural_surface_at(x, z).0;
-        self.waterfall_at(x, z, height).map_or(height, |c| c.bed)
+        self.natural_surface_at(x, z).0
+    }
+
+    fn has_swamp_pool(&self, x: i32, z: i32, height: i32) -> bool {
+        if self.sample_across_longitude(x, z, swamp_pool_at) <= 0.0 || self.near_waterfall(x, z) {
+            return false;
+        }
+        // Replace the top mud block with water. Leave the downhill lip dry
+        // so every connected pool is level and has a bank, even across chunks.
+        height == self.config.sea_level
+            || [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .into_iter()
+                .all(|(dx, dz)| {
+                    let (nx, nz) = self.canonical_xz(x + dx, z + dz);
+                    self.natural_surface_at(nx, nz).0 >= height
+                })
     }
 
     // Includes the longitude, latitude and ice adjustments, before local features.
@@ -1593,16 +1629,31 @@ impl PlanetTerrain {
                     let safe = smooth01(1.0 - spawn_dist / 64.0);
                     moisture = lerp(moisture, moisture.clamp(0.56, 0.76), safe);
                 }
-                let low_wet = height >= sea && height <= sea + 7;
-                let is_trop_swamp = climate == ClimateZone::Tropical
-                    && low_wet
-                    && spawn_dist >= 56.0
-                    && moisture >= 0.62
-                    && variant < 0.44;
-                let is_temp_swamp = climate == ClimateZone::Temperate
-                    && low_wet
-                    && moisture >= 0.62
-                    && variant < 0.41;
+                if (sea..=sea + 7).contains(&height) && moisture >= 0.62 {
+                    let swamp = match climate {
+                        ClimateZone::Tropical if spawn_dist >= 56.0 && variant < 0.44 => {
+                            Some("热带沼泽")
+                        }
+                        ClimateZone::Temperate if variant < 0.41 => Some("温带沼泽"),
+                        _ => None,
+                    };
+                    if let Some(biome_name) = swamp {
+                        let depth = i32::from(self.has_swamp_pool(x, z, height));
+                        return ColumnSample {
+                            height: height - depth,
+                            biome_name,
+                            surface_block: block::MUD,
+                            sub_block: block::MUD,
+                            cover_depth: 3,
+                            climate,
+                            moisture,
+                            has_ice_cap: false,
+                            ice_depth: 0,
+                            under_water_depth: depth,
+                            snow_layers: 0,
+                        };
+                    }
+                }
 
                 // Water & shore classification
                 if height <= sea + 3 {
@@ -1700,36 +1751,6 @@ impl PlanetTerrain {
                         };
                     }
 
-                    if is_trop_swamp {
-                        return ColumnSample {
-                            height,
-                            biome_name: "热带沼泽",
-                            surface_block: block::MUD,
-                            sub_block: block::MUD,
-                            cover_depth: 3,
-                            climate,
-                            moisture,
-                            has_ice_cap: false,
-                            ice_depth: 0,
-                            under_water_depth: 0,
-                            snow_layers: 0,
-                        };
-                    }
-                    if is_temp_swamp {
-                        return ColumnSample {
-                            height,
-                            biome_name: "温带沼泽",
-                            surface_block: block::MUD,
-                            sub_block: block::MUD,
-                            cover_depth: 3,
-                            climate,
-                            moisture,
-                            has_ice_cap: false,
-                            ice_depth: 0,
-                            under_water_depth: 0,
-                            snow_layers: 0,
-                        };
-                    }
                     if !inland_water {
                         if patch >= 0.72 || (height <= sea + 2 && rock > 0.74) {
                             return ColumnSample {
@@ -1829,9 +1850,7 @@ impl PlanetTerrain {
 
                 let (bname, surf, sub, depth) = match climate {
                     ClimateZone::Tropical => {
-                        if is_trop_swamp {
-                            ("热带沼泽", block::MUD, block::MUD, 3)
-                        } else if moisture < 0.34 {
+                        if moisture < 0.34 {
                             if variant >= 0.62 {
                                 ("热带红漠", block::RED_SAND, block::RED_SAND, 5)
                             } else {
@@ -1846,9 +1865,7 @@ impl PlanetTerrain {
                         }
                     }
                     ClimateZone::Temperate => {
-                        if is_temp_swamp {
-                            ("温带沼泽", block::MUD, block::MUD, 3)
-                        } else if moisture < 0.21 {
+                        if moisture < 0.21 {
                             ("温带荒原", block::GRASS, block::DIRT, 3)
                         } else if moisture < 0.45 {
                             ("温带草原", block::GRASS, block::DIRT, 4)

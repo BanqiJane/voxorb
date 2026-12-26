@@ -48,11 +48,12 @@ pub fn sample_visible_terrain_rgb(terrain: &PlanetTerrain, x: i32, z: i32) -> [f
     let sea = terrain.config.sea_level as f64;
     let ptype = terrain.config.planet_type;
 
-    if elev < sea {
+    let level = col.fluid_level(terrain.config.sea_level) as f64;
+    if elev < level {
         if ptype == PlanetType::Scorched {
             return lerp_rgb(LAVA, 0.82);
         }
-        let depth = sea - elev;
+        let depth = level - elev;
         let blend =
             if ptype == PlanetType::Life && terrain.config.generation == Generation::Continents {
                 // Keep continental shelves distinguishable from abyssal plains from orbit.
