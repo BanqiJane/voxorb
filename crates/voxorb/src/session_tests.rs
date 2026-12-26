@@ -1,0 +1,583 @@
+use crate::{
+    launch::Launch,
+    state::{GameSession, SceneMode, UiState},
+};
+use std::{fs, io, path::PathBuf};
+use voxorb_core::{
+    block_ids::{block, item},
+    blocks::ItemStack,
+    planets::Generation,
+    player::GameMode,
+    shapes::BlockAccess,
+    voyage::VoyageStore,
+};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/session-tests")
+            .join(format!("{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir.join("voyages.json"))
+    }
+
+    fn options(&self) -> Launch {
+        let mut opts = Launch::default();
+        opts.save = self.0.clone();
+        opts
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_file(self.0.with_added_extension("lock"));
+        let _ = fs::remove_dir(self.0.parent().unwrap());
+    }
+}
+
+#[test]
+fn pause_tabs_and_local_time_buttons_work_without_resuming_play() {
+    use crate::state::{ActiveModal, PauseTab};
+    use bevy_egui::egui;
+
+    let file = Scratch::new("pause-menu");
+    let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+    let mut ui = UiState {
+        modal: ActiveModal::Pause,
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let mut click = |label: &str, game: &mut GameSession, ui: &mut UiState| {
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280., 760.),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                crate::ui::draw_pause_menu(ctx, game, &mut settings, ui, None)
+            })
+        };
+        // Let the anchored window settle before locating the button by its visible caption.
+        frame(vec![]);
+        let pos = frame(vec![])
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing button: {label}"));
+        for pressed in [true, false] {
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+    };
+
+    game.player.x = -31842.5;
+    game.player.z = 0.0;
+    for (label, hour) in [
+        ("早晨 07:00", 7),
+        ("中午 12:00", 12),
+        ("傍晚 18:00", 18),
+        ("深夜 00:00", 0),
+    ] {
+        let before = game.simulation_seconds;
+        click(label, &mut game, &mut ui);
+        assert_eq!(ui.modal, ActiveModal::Pause);
+        assert_eq!(game.local_time(), (hour, 0));
+        assert!((0.0..300.0).contains(&(game.simulation_seconds - before)));
+        assert_eq!((game.player.x, game.player.z), (-31842.5, 0.0));
+        assert!(game.save_pending);
+        match hour {
+            7 => assert!(game.sun_dir.x > 0.8 && game.sun_dir.y > 0.1),
+            12 => assert!(game.sun_dir.y > 0.85),
+            18 => assert!(game.sun_dir.x < -0.8 && game.sun_dir.y.abs() < 0.1),
+            _ => assert!(game.sun_dir.y < -0.85 && game.sun_factor < 0.2),
+        }
+    }
+    click("画面", &mut game, &mut ui);
+    assert_eq!(ui.pause_tab, PauseTab::Graphics);
+    click("地图与传送", &mut game, &mut ui);
+    assert_eq!(ui.pause_tab, PauseTab::Map);
+    click("存档", &mut game, &mut ui);
+    assert_eq!(ui.pause_tab, PauseTab::Save);
+    click("重置当前地表", &mut game, &mut ui);
+    assert!(ui.confirm_reset_surface);
+    click("游戏", &mut game, &mut ui);
+    assert!(!ui.confirm_reset_surface);
+    click("返回游戏 (Esc)", &mut game, &mut ui);
+    assert_eq!(ui.modal, ActiveModal::None);
+
+    // The save page should offer the previous surface as soon as we leave it.
+    let other = game.current_system.find_body("p4").unwrap().clone();
+    game.land_on_body(game.current_system.clone(), other);
+    ui.modal = ActiveModal::Pause;
+    click("存档", &mut game, &mut ui);
+    click("进入", &mut game, &mut ui);
+    assert_eq!(game.current_body.id, "p2");
+    assert_eq!(ui.modal, ActiveModal::None);
+}
+
+#[test]
+fn local_hour_follows_polar_longitude_and_moon_days_and_survives_reload() {
+    let file = Scratch::new("local-hour");
+    let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
+    game.player.z = game.current_body.size_blocks as f32;
+    game.set_local_hour(12);
+    assert!(game.sun_dir.y > 0.85);
+    let noon = game.simulation_seconds;
+    game.set_local_hour(12);
+    assert!((game.simulation_seconds - noon).abs() < 1e-9);
+    game.save(&settings, &UiState::default()).unwrap();
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    assert_eq!(game.local_time(), (12, 0));
+    assert!(game.sun_dir.y > 0.85);
+    let sys = game.current_system.clone();
+    for moon in sys.planet_moons("p2") {
+        game.land_on_body(sys.clone(), moon.clone());
+        game.player.z = 0.0;
+        for hour in [18, 0, 7, 12] {
+            game.set_local_hour(hour);
+            assert_eq!(game.local_time(), (hour, 0));
+            match hour {
+                12 => assert!(game.sun_dir.y > 0.7),
+                0 => assert!(game.sun_dir.y < -0.7),
+                7 => assert!(game.sun_dir.x > 0.7),
+                _ => assert!(game.sun_dir.x < -0.7),
+            }
+        }
+    }
+    game.launch_to_space();
+    let before = game.simulation_seconds;
+    game.set_local_hour(0);
+    assert_eq!(game.simulation_seconds, before);
+}
+
+#[test]
+fn spectator_fog_follows_the_camera_and_respects_open_shafts() {
+    use crate::voxel_render::underground_blend;
+    use bevy::prelude::Vec3;
+    use voxorb_core::terrain_common::HEIGHT;
+
+    let file = Scratch::new("spectator-fog");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    let (x, z) = (-116, -620);
+    let surface = game.world.terrain.height_at(x, z) + 1;
+    let camera = |depth| Vec3::new(x as f32 + 0.8, (surface - depth) as f32, z as f32 + 0.4);
+    game.player.set_mode(GameMode::Spectator);
+    assert_eq!(underground_blend(&game, camera(8)), 1.);
+    game.world.ensure_chunk(-8, -39);
+    assert_eq!(underground_blend(&game, camera(0)), 0.);
+    assert_eq!(underground_blend(&game, camera(2)), 0.5);
+    assert_eq!(underground_blend(&game, camera(8)), 1.);
+    for mode in [GameMode::Creative, GameMode::Survival] {
+        game.player.set_mode(mode);
+        assert_eq!(underground_blend(&game, camera(8)), 0.);
+    }
+    game.player.set_mode(GameMode::Spectator);
+    for y in surface - 8..HEIGHT {
+        game.world.set_block(x, y, z, block::AIR, 0);
+    }
+    game.world.relight_dirty();
+    assert_eq!(underground_blend(&game, camera(8)), 0.);
+}
+
+#[test]
+fn reversing_a_view_distance_change_keeps_the_surface_covered() {
+    use crate::{
+        distant::DistantTerrain,
+        state::GameSettings,
+        voxel_render::{stream_and_mesh_chunks, VoxelMaterials},
+    };
+    use bevy::prelude::*;
+    use std::time::{Duration, Instant};
+    use voxorb_core::terrain_common::CHUNK;
+
+    let file = Scratch::new("stream");
+    let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+    game.player.x = -0.5;
+    game.player.z = 0.5;
+    settings.render_distance = 3;
+    settings.distant_distance = 12;
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .init_resource::<Assets<Mesh>>()
+        .init_resource::<VoxelMaterials>()
+        .init_resource::<DistantTerrain>()
+        .insert_resource(game)
+        .insert_resource(settings)
+        .add_systems(Update, stream_and_mesh_chunks);
+    let settle = |app: &mut App| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            app.update();
+            let game = app.world().resource::<GameSession>();
+            if game.chunk_entities.len() == 49 && app.world().resource::<DistantTerrain>().ready() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "terrain streaming did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    settle(&mut app);
+    // Reverse before a worker's first replacement can be uploaded. Also fly
+    // across a negative chunk boundary and turn back on the next frame.
+    for (radius, offset) in [(2, 0), (3, 0), (3, -1), (3, 0)] {
+        app.world_mut()
+            .resource_mut::<GameSettings>()
+            .render_distance = radius;
+        app.world_mut().resource_mut::<GameSession>().player.x = (offset * CHUNK) as f32 - 0.5;
+        app.update();
+        let game = app.world().resource::<GameSession>();
+        let distant = app.world().resource::<DistantTerrain>();
+        for z in -3..=3 {
+            for x in -4..=2 {
+                let key = game.world.chunk_key(x, z);
+                assert!(
+                    game.chunk_entities.contains_key(&key) || distant.covers(IVec2::new(x, z)),
+                    "missing surface at {x}, {z} for radius {radius}, offset {offset}"
+                );
+            }
+        }
+    }
+    settle(&mut app);
+}
+
+#[test]
+fn warp_save_resume_switch_and_reset_keep_surfaces_isolated() {
+    let file = Scratch::new("warp");
+    let opts = file.options();
+    let (mut game, mut settings) = GameSession::bootstrap(&opts).unwrap();
+    let mut ui = UiState::default();
+    assert!(game.player.inventory.slots.iter().all(Option::is_none));
+    game.player.set_mode(GameMode::Creative);
+    game.player.inventory.add(item::COPPER_INGOT, 6, None);
+    game.player.roll = 0.32;
+    game.world.set_block(8, 200, 8, block::ALUMINUM_BLOCK, 0);
+    settings.render_distance = 3;
+    let sys = game.current_system.clone();
+    let home = game.current_body.clone();
+    let target = sys.find_body("p4").unwrap().clone();
+    game.warp_to_orbit(sys.clone(), target.clone());
+    game.space.roll = 0.5;
+    ui.held_cursor = Some(ItemStack::new(item::IRON_AXE, 1, Some(12)));
+    game.save(&settings, &ui).unwrap();
+    let region = &game.store.galaxies["12345"];
+    assert_eq!(region.current.body_id, "p2");
+    assert!(region.surfaces.contains_key("home/p2"));
+    assert!(!region.surfaces.contains_key("home/p4"));
+    drop(game);
+
+    let (mut game, settings) = GameSession::bootstrap(&opts).unwrap();
+    assert_eq!(game.scene, SceneMode::Space);
+    assert_eq!(game.space.roll, 0.5);
+    assert_eq!(settings.render_distance, 3);
+    assert_eq!(game.player.inventory.count_of(item::IRON_AXE), 1);
+    let ui = UiState::default();
+    game.land_on_body(sys.clone(), target.clone());
+    assert_ne!(game.world.get_block(8, 200, 8), block::ALUMINUM_BLOCK);
+    game.world.set_block(8, 200, 8, block::COPPER_BLOCK, 0);
+    game.land_on_body(sys.clone(), home.clone());
+    assert_eq!(game.world.get_block(8, 200, 8), block::ALUMINUM_BLOCK);
+    assert_eq!(game.player.roll, 0.32);
+    game.reset_current_surface();
+    assert_ne!(game.world.get_block(8, 200, 8), block::ALUMINUM_BLOCK);
+    game.save(&settings, &ui).unwrap();
+    game.land_on_body(sys.clone(), target);
+    assert_eq!(game.world.get_block(8, 200, 8), block::COPPER_BLOCK);
+    assert_eq!(game.player.inventory.count_of(item::COPPER_INGOT), 6);
+    game.save(&settings, &ui).unwrap();
+    let (restored, _) = GameSession::bootstrap(&opts).unwrap();
+    assert_eq!(restored.current_body.id, "p4");
+    assert_eq!(restored.world.get_block(8, 200, 8), block::COPPER_BLOCK);
+}
+
+#[test]
+fn region_visits_follow_the_surface_across_saves_and_resets() {
+    let file = Scratch::new("region-visits");
+    let opts = file.options();
+    let (mut game, mut settings) = GameSession::bootstrap(&opts).unwrap();
+    assert!(!settings.avoid_visited_regions);
+    let name = "热带雨林";
+    let (x, z) = (game.player.x, game.player.z);
+    let first = game.world.teleport_to_region(x, z, name, false).unwrap();
+    (game.player.x, game.player.y, game.player.z) = first.position;
+    settings.avoid_visited_regions = true;
+    let system = game.current_system.clone();
+    let home = game.current_body.clone();
+    game.land_on_body(system.clone(), system.find_body("p4").unwrap().clone());
+    game.save(&settings, &UiState::default()).unwrap();
+    drop(game);
+
+    let (mut game, settings) = GameSession::bootstrap(&opts).unwrap();
+    assert!(settings.avoid_visited_regions);
+    let surfaces = &game.store.galaxies["12345"].surfaces;
+    assert!(surfaces["home/p2"].region_visits.contains_key(name));
+    assert!(!surfaces["home/p4"].region_visits.contains_key(name));
+    game.land_on_body(system, home);
+    let next = game.world.teleport_to_region(x, z, name, true).unwrap();
+    assert_ne!(next.position, first.position);
+    assert!(!next.new_round);
+    game.reset_current_surface();
+    let fresh = game.world.teleport_to_region(x, z, name, true).unwrap();
+    assert_eq!(fresh.position, first.position);
+}
+
+#[test]
+fn stale_revision_and_invalid_json_cannot_replace_a_save() {
+    let file = Scratch::new("revision");
+    let mut first = VoyageStore::new(30);
+    let mut second = first.clone();
+    first.save_to_file(&file.0).unwrap();
+    assert_eq!(
+        second.save_to_file(&file.0).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    let mut other = VoyageStore::new(42);
+    other.save_to_file(&file.0).unwrap();
+    assert_eq!(
+        VoyageStore::load_from_file(&file.0).unwrap().galaxies.len(),
+        2
+    );
+    fs::write(&file.0, b"{oops").unwrap();
+    assert!(GameSession::bootstrap(&file.options()).is_err());
+    assert!(other.save_to_file(&file.0).is_err());
+    assert_eq!(fs::read(&file.0).unwrap(), b"{oops");
+}
+
+#[test]
+fn debug_runs_start_fresh_and_keep_all_prior_saves() {
+    let normal = Scratch::new("debug-runs");
+    let mut opts = Launch::parse(["--debug".into()]).unwrap().unwrap();
+    opts.save = normal.0.clone();
+    // An unreadable default save must neither prevent a test run nor be replaced.
+    fs::write(&normal.0, b"untouched").unwrap();
+    let (mut first, settings) = GameSession::bootstrap(&opts).unwrap();
+    let first_file = Scratch(first.save_path.clone());
+    assert!(first_file.0.is_file());
+    assert!(settings.show_f3);
+    let spawn = first.player.x;
+    first.player.x += 17.0;
+    first.player.inventory.add(item::COPPER_INGOT, 6, None);
+    first.world.set_block(8, 200, 8, block::ALUMINUM_BLOCK, 0);
+    first.save(&settings, &UiState::default()).unwrap();
+    drop(first);
+
+    let (second, settings) = GameSession::bootstrap(&opts).unwrap();
+    let second_file = Scratch(second.save_path.clone());
+    assert_ne!(first_file.0, second_file.0);
+    let root = normal.0.with_file_name("debug");
+    assert!(first_file.0.starts_with(&root) && second_file.0.starts_with(&root));
+    assert!(settings.show_f3);
+    assert_eq!(second.galaxy.seed, 12345);
+    assert_eq!(second.current_body.id, "p2");
+    assert_eq!(
+        second.world.terrain.config.generation,
+        Generation::Continents
+    );
+    assert_eq!(second.player.x, spawn);
+    assert!(second.player.inventory.slots.iter().all(Option::is_none));
+    assert_ne!(second.world.get_block(8, 200, 8), block::ALUMINUM_BLOCK);
+    let fresh = VoyageStore::load_from_file(&second_file.0).unwrap();
+    assert_eq!(fresh.galaxies["12345"].generation, Generation::Continents);
+    assert_eq!(fs::read(&normal.0).unwrap(), b"untouched");
+
+    let (restored, _) = GameSession::bootstrap(&first_file.options()).unwrap();
+    assert_eq!(restored.player.x, spawn + 17.0);
+    assert_eq!(restored.player.inventory.count_of(item::COPPER_INGOT), 6);
+    assert_eq!(restored.world.get_block(8, 200, 8), block::ALUMINUM_BLOCK);
+    drop((first_file, second_file));
+    fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn existing_desktop_saves_keep_their_terrain_when_adding_a_new_galaxy() {
+    let file = Scratch::new("generation");
+    let old = r#"{"v":1,"latest_seed":12345,"galaxies":{"12345":{
+        "revision":2,"simulation_seconds":0.0,
+        "current":{"system_id":"home","body_id":"p2"}
+    }}}"#;
+    fs::write(&file.0, old).unwrap();
+    let (old_session, _) = GameSession::bootstrap(&file.options()).unwrap();
+    assert_eq!(
+        old_session.world.terrain.config.generation,
+        Generation::Legacy
+    );
+    let mut opts = file.options();
+    opts.seed = Some(42);
+    let (mut new_session, settings) = GameSession::bootstrap(&opts).unwrap();
+    assert_eq!(
+        new_session.world.terrain.config.generation,
+        Generation::Continents
+    );
+    new_session.save(&settings, &UiState::default()).unwrap();
+    let store = VoyageStore::load_from_file(&file.0).unwrap();
+    assert_eq!(store.galaxies["12345"].generation, Generation::Legacy);
+    assert_eq!(store.galaxies["42"].generation, Generation::Continents);
+}
+
+#[test]
+fn import_does_not_overwrite_existing_progress() {
+    let file = Scratch::new("import");
+    let source =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../voxorb_core/tests/fixtures/web-v1.json");
+    VoyageStore::import_web(&source, &file.0).unwrap();
+    assert!(VoyageStore::import_web(&source, &file.0).is_err());
+    let (game, settings) = GameSession::bootstrap(&file.options()).unwrap();
+    assert_eq!(game.world.terrain.config.generation, Generation::Legacy);
+    assert_eq!(game.player.z, 76840.5);
+    assert_eq!(game.player.inventory.count_of(item::COPPER_INGOT), 6);
+    assert!(!settings.spawn_passive);
+}
+
+#[test]
+fn torch_propagates_in_open_sky_across_a_chunk_edge_and_clears() {
+    use voxorb_core::terrain_common::CHUNK_VOLUME;
+    let file = Scratch::new("light");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    let world = &mut game.world;
+    for cx in [12, 13] {
+        world.insert_generated_chunk((cx, 0), vec![block::AIR; CHUNK_VOLUME]);
+    }
+    let x = 13 * 16 - 1;
+    world.set_block(x + 1, 199, 7, block::STONE, 0);
+    world.set_block(x, 200, 7, block::TORCH, 0);
+    world.relight_dirty();
+    assert_eq!(world.get_light(x, 200, 7), (15, 14));
+    assert_eq!(world.get_light(x + 1, 200, 7), (15, 13));
+    assert_eq!(world.get_light(x, 202, 7), (15, 12));
+    for smooth in [false, true] {
+        world.smooth_lighting = smooth;
+        let mesh = world.build_chunk_mesh(13, 0, 0.14).unwrap();
+        assert_eq!(mesh.opaque.positions.len(), mesh.opaque.light.len());
+        assert!(mesh
+            .opaque
+            .light
+            .iter()
+            .any(|[sky, b]| *sky == 1. && *b > 0.70));
+        let mesh = world.build_chunk_mesh(12, 0, 0.14).unwrap();
+        assert!(mesh.cutout.light.iter().any(|v| v[1] > 1.));
+    }
+    world.set_block(x, 200, 7, block::AIR, 0);
+    world.relight_dirty();
+    assert_eq!(world.get_light(x + 1, 200, 7), (15, 0));
+}
+
+#[test]
+fn orbital_observation_follows_translation_but_not_spin() {
+    use voxorb_core::{
+        orbits::{body_orientation, orbit_period},
+        player::MoveInput,
+        space_navigation::space_planet_position,
+    };
+    let file = Scratch::new("observe");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    let sys = game.current_system.clone();
+    let body = game.current_body.clone();
+    assert!(orbit_period(&sys, &sys.planets[0]) < orbit_period(&sys, &body));
+    game.warp_to_orbit(sys.clone(), body.clone());
+    let start = game.simulation_seconds;
+    let v = game.space.pos - space_planet_position(&sys, &body, start);
+    game.space.observation_rate = Some(4);
+    for _ in 0..60 {
+        crate::input_sim::step_space_flight(&mut game, MoveInput::default(), 0.05);
+    }
+    let t = game.simulation_seconds;
+    assert!((t - start - 12.).abs() < 1e-5);
+    let w = game.space.pos - space_planet_position(&sys, &body, t);
+    assert!((v - w).length() < 1e-7);
+    let a = body_orientation(&sys, &body, start).unrotate(v.normalize());
+    let b = body_orientation(&sys, &body, t).unrotate(w.normalize());
+    assert!((a - b).length() > 0.15);
+    crate::input_sim::step_space_flight(
+        &mut game,
+        MoveInput {
+            forward: 1.,
+            ..Default::default()
+        },
+        0.02,
+    );
+    assert!(game.space.observation_rate.is_none());
+}
+
+#[test]
+fn natural_flight_round_trip_keeps_pose_and_vertical_speed() {
+    use voxorb_core::{planet_frame::HANDOFF_ALTITUDE, player::MoveInput};
+    let file = Scratch::new("continuous");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    game.player.set_mode(GameMode::Spectator);
+    game.player.y = HANDOFF_ALTITUDE as f32 + 0.4;
+    game.player.pitch = -0.37;
+    game.player.roll = 0.30;
+    game.player.yaw = 0.88;
+    let x = game.player.x;
+    let z = game.player.z;
+    game.launch_to_space();
+    crate::input_sim::step_space_flight(
+        &mut game,
+        MoveInput {
+            descend: true,
+            ..Default::default()
+        },
+        0.02,
+    );
+    assert_eq!(game.scene, SceneMode::Surface);
+    assert!((game.player.x - x).abs() < 0.002 && (game.player.z - z).abs() < 0.002);
+    assert!((game.player.y - 339.05).abs() < 0.10);
+    assert!((game.player.vy + 67.5).abs() < 0.2);
+    assert!((game.player.roll - 0.30).abs() < 0.001);
+    assert!((game.player.yaw - 0.88).abs() < 0.001);
+    assert!((game.player.pitch + 0.37).abs() < 0.001);
+}
+
+#[test]
+fn boosted_forward_approach_cannot_skip_the_transition() {
+    use voxorb_core::player::MoveInput;
+    let file = Scratch::new("boost");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    game.player.set_mode(GameMode::Spectator);
+    let system = game.current_system.clone();
+    let planet = game.current_body.clone();
+    game.warp_to_orbit(system, planet);
+    let mut approach_frames = 0;
+    for _ in 0..240 {
+        crate::input_sim::step_space_flight(
+            &mut game,
+            MoveInput {
+                forward: 1.,
+                boost: true,
+                ..Default::default()
+            },
+            0.05,
+        );
+        if game.space.close_altitude < 804. {
+            approach_frames += 1;
+        }
+        if game.scene == SceneMode::Surface {
+            break;
+        }
+    }
+    assert_eq!(game.scene, SceneMode::Surface);
+    assert!(game.player.y > 329. && game.player.y < 340.);
+    assert!(game.player.vy < -120.);
+    assert!(approach_frames >= 5);
+}

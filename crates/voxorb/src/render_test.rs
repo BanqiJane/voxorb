@@ -1,0 +1,650 @@
+//! Optional end-to-end render check. Requires a desktop GPU and a window server.
+//! Uses the real Bevy plugins, an offscreen window, and an isolated temporary save.
+use super::*;
+use crate::state::{ActiveModal, PauseTab};
+use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::render::{
+    view::{window::ExtractedWindows, ViewTarget},
+    Render, RenderApp, RenderSet,
+};
+use std::path::PathBuf;
+use voxorb_core::{player::GameMode, voyage::GraphicsQuality};
+
+// A desktop focus change can pause an off-screen run. Keep the test camera
+// moving and the light at the same hour, regardless of how long loading takes.
+fn benchmark_pose(mut ui: ResMut<UiState>, mut session: ResMut<GameSession>) {
+    ui.modal = ActiveModal::None;
+    session.simulation_seconds = 12.0;
+}
+
+#[derive(Resource)]
+struct Output(PathBuf);
+
+fn output_directory() -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/render-test")
+        .join(format!("{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and a desktop session"]
+fn desktop_scenes() {
+    let dir = output_directory();
+    let mut opts = launch::Launch::default();
+    opts.save = dir.join("voyages.json");
+    opts.mode = Some(GameMode::Creative);
+    let (session, mut settings) = GameSession::bootstrap(&opts).unwrap();
+    settings.render_distance = 3;
+    // Bevy 0.15 drives updates from WM_PAINT on Windows. A fully hidden window never receives it.
+    let window = Window {
+        position: WindowPosition::At(IVec2::splat(-12000)),
+        window_level: bevy::window::WindowLevel::AlwaysOnBottom,
+        skip_taskbar: true,
+        focused: false,
+        ..default()
+    };
+    let mut app = game_app(session, settings, window);
+    app.sub_app_mut(RenderApp)
+        .add_systems(Render, include_egui_in_capture.in_set(RenderSet::Prepare));
+    app.insert_resource(bevy::winit::WinitSettings::game())
+        .insert_resource(Output(dir.clone()))
+        .add_systems(Last, visit_scenes);
+    assert!(!app.run().is_error());
+    for name in [
+        "surface",
+        "inventory",
+        "navigation",
+        "held",
+        "settings",
+        "evening",
+        "midnight",
+        "morning",
+        "graphics",
+        "map",
+        "save",
+        "low",
+        "high",
+        "open-ocean",
+        "frozen-river",
+        "underground",
+        "caves",
+        "resurfaced",
+        "space",
+        "rotation",
+    ] {
+        let path = dir.join(format!("{name}.png"));
+        let img = image::open(&path).unwrap().into_rgb8();
+        let mut colors = std::collections::HashSet::new();
+        for p in img.pixels().step_by(71) {
+            colors.insert(p.0);
+        }
+        assert!(colors.len() > 64, "blank {name} frame");
+        if ["surface", "low", "high", "resurfaced"].contains(&name) {
+            assert!(colors.len() > 700, "terrain missing from {name} frame");
+        }
+        if name == "underground" {
+            // Across the lake the ground is solid. Previously an illuminated
+            // wall and a wedge of sky filled this part of the spectator view.
+            let bright = (220..580)
+                .flat_map(|y| (320..960).map(move |x| (x, y)))
+                .filter(|&(x, y)| img.get_pixel(x, y)[1] > 100)
+                .count();
+            assert!(bright < 1000, "exposed distant terrain or sky underground");
+            let lava = img.pixels().filter(|p| p[0] > 150 && p[2] < 90).count();
+            assert!(lava > 500, "fog obscured nearby underground lava");
+        }
+        if name == "open-ocean" {
+            // A spurious wall at the edge of the full meshes used to paint a
+            // dark rectangle across this section of the open sea.
+            let blue_water = (345..560)
+                .flat_map(|y| (260..600).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let [r, _, b] = img.get_pixel(x, y).0;
+                    b > 130 && b.saturating_sub(r) > 55
+                })
+                .count();
+            assert!(blue_water > 60_000, "unexpected break in the ocean surface");
+        }
+        println!("{} ({} sampled colors)", path.display(), colors.len());
+    }
+    // The camera follows the center. A changing interior is surface motion,
+    // not merely a different location of the planet against the sky.
+    let start = image::open(dir.join("space.png")).unwrap().into_rgb8();
+    let end = image::open(dir.join("rotation.png")).unwrap().into_rgb8();
+    let mut moved = 0;
+    for x in 510..770 {
+        for y in 250..510 {
+            moved += usize::from(start.get_pixel(x, y)[1].abs_diff(end.get_pixel(x, y)[1]) > 10);
+        }
+    }
+    assert!(
+        moved > 6000,
+        "stationary planet texture ({moved} changed pixels)"
+    );
+}
+
+// Bevy redirects the camera to the capture attachment, whereas bevy_egui 0.33
+// normally targets the swap chain directly. Keep both on the same output.
+fn include_egui_in_capture(
+    views: Query<(&ViewTarget, &bevy::render::camera::ExtractedCamera)>,
+    mut windows: ResMut<ExtractedWindows>,
+) {
+    let window_view = views.iter().find(|(_, c)| {
+        matches!(
+            c.target,
+            Some(bevy::render::camera::NormalizedRenderTarget::Window(_))
+        )
+    });
+    if let (Some(entity), Some((view, _))) = (windows.primary, window_view) {
+        if let Some(w) = windows.windows.get_mut(&entity) {
+            w.swap_chain_texture_view = Some(view.out_texture().clone());
+        }
+    }
+}
+
+fn visit_scenes(
+    mut frame: Local<u32>,
+    mut commands: Commands,
+    out: Res<Output>,
+    mut exit: EventWriter<AppExit>,
+    mut session: ResMut<GameSession>,
+    mut ui: ResMut<UiState>,
+    mut settings: ResMut<GameSettings>,
+) {
+    *frame += 1;
+    // A focus change can pause the offscreen window between scripted scenes.
+    if ui.modal == ActiveModal::Pause && !(97..122).contains(&*frame) {
+        ui.modal = ActiveModal::None;
+    }
+    let mut capture = |name: &str| {
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(out.0.join(format!("{name}.png"))));
+    };
+    match *frame {
+        1 => {
+            session.player.pitch = -0.2;
+        }
+        48 => capture("surface"),
+        53 => {
+            ui.modal = ActiveModal::Inventory { workbench: false };
+            ui.show_item_library = true;
+            session.player.inventory.add(256, 4, None);
+        }
+        60 => capture("inventory"),
+        65 => {
+            ui.modal = ActiveModal::StarMap;
+        }
+        73 => capture("navigation"),
+        78 => {
+            ui.modal = ActiveModal::None;
+            session
+                .player
+                .inventory
+                .add(voxorb_core::block_ids::item::IRON_PICKAXE, 1, None);
+            session.player.selected_slot = 1;
+        }
+        90 => capture("held"),
+        97 => {
+            ui.modal = ActiveModal::Pause;
+            session.set_local_hour(12);
+        }
+        103 => capture("settings"),
+        104 => session.set_local_hour(18),
+        106 => capture("evening"),
+        107 => session.set_local_hour(0),
+        109 => capture("midnight"),
+        110 => session.set_local_hour(7),
+        112 => capture("morning"),
+        113 => ui.pause_tab = PauseTab::Graphics,
+        115 => capture("graphics"),
+        116 => ui.pause_tab = PauseTab::Map,
+        118 => capture("map"),
+        119 => ui.pause_tab = PauseTab::Save,
+        121 => capture("save"),
+        122 => {
+            ui.modal = ActiveModal::None;
+            settings.apply_quality(GraphicsQuality::Low);
+        }
+        135 => capture("low"),
+        140 => settings.apply_quality(GraphicsQuality::High),
+        212 => capture("high"),
+        219 => {
+            let (x, z, _) = session
+                .world
+                .find_nearest_region(8., 8., "热带海洋")
+                .unwrap();
+            let (px, py, pz) = session.world.find_teleport_landing(x, z);
+            session.player.x = px;
+            session.player.y = py + 6.;
+            session.player.z = pz;
+            session.player.flying = true;
+            session.player.pitch = -0.24;
+            session.player.yaw = 0.;
+            settings.apply_quality(GraphicsQuality::Medium);
+            settings.distant_distance = 64;
+        }
+        309 => capture("open-ocean"),
+        316 => {
+            // The HUD samples the block under the camera, even past a pole.
+            settings.apply_quality(GraphicsQuality::Medium);
+            session.player.x = 1957.36;
+            session.player.z = 78095.41;
+            session.player.y = 130.8;
+            session.player.pitch = -0.44;
+            session.player.yaw = -1.71;
+            session.player.selected_slot = 2;
+        }
+        394 => {
+            let p = &session.player;
+            let col = session
+                .world
+                .terrain
+                .column_at(p.x.floor() as i32, p.z.floor() as i32);
+            assert_eq!(col.biome_name, "冰封河道");
+            capture("frozen-river");
+        }
+        401 => {
+            settings.apply_quality(GraphicsQuality::Medium);
+            session.player.set_mode(GameMode::Spectator);
+            session.player.x = -115.2;
+            session.player.y = 97.3;
+            session.player.z = -619.6;
+            session.player.yaw = -2.14;
+            session.player.pitch = -0.46;
+            session.simulation_seconds = 104.2;
+        }
+        505 => capture("underground"),
+        508 => {
+            session.player.y = 70.;
+            session.player.yaw = 0.45;
+            session.player.pitch = -0.56;
+        }
+        512 => capture("caves"),
+        516 => {
+            session.player.y = 145.;
+            session.player.yaw = -2.14;
+            session.player.pitch = -0.46;
+        }
+        522 => capture("resurfaced"),
+        529 => {
+            let system = session.current_system.clone();
+            let planet = session.current_body.clone();
+            session.warp_to_orbit(system, planet);
+        }
+        612 => capture("space"),
+        617 => session.space.observation_rate = Some(12),
+        659 => capture("rotation"),
+        672 => {
+            exit.send(AppExit::Success);
+        }
+        _ => {}
+    }
+}
+
+/// Fixed aerial view. Measure wall time, including presentation and both Bevy worlds.
+#[test]
+#[ignore = "requires a graphics adapter and a desktop session"]
+fn desktop_performance() {
+    let dir = output_directory();
+    let mut opts = launch::Launch::default();
+    opts.save = dir.join("benchmark.json");
+    opts.mode = Some(GameMode::Spectator);
+    let (mut session, mut settings) = GameSession::bootstrap(&opts).unwrap();
+    session.player.y = 155.0;
+    session.player.pitch = -0.55;
+    match std::env::var("VOXORB_BENCH").as_deref() {
+        Ok("low") => settings.apply_quality(GraphicsQuality::Low),
+        Ok("low-far") => {
+            settings.apply_quality(GraphicsQuality::Low);
+            settings.distant_distance = 64;
+        }
+        Ok("high") => settings.apply_quality(GraphicsQuality::High),
+        Ok("12") => settings.render_distance = 12,
+        Ok("far") => {
+            settings.distant_distance = 64;
+            session.player.y = 195.0;
+            session.player.yaw += 2.7;
+            session.player.pitch = -0.35;
+        }
+        Ok("ground") => {
+            session.player.set_mode(GameMode::Creative);
+            session.player.y = session.player.spawn[1];
+            session.player.pitch = -0.1;
+        }
+        Ok("cap") => {
+            settings.apply_quality(GraphicsQuality::Low);
+            settings.max_fps = 45;
+        }
+        _ => (),
+    }
+    settings.show_f3 = true;
+    let window = Window {
+        position: WindowPosition::At(IVec2::splat(-12000)),
+        window_level: bevy::window::WindowLevel::AlwaysOnBottom,
+        skip_taskbar: true,
+        focused: false,
+        ..default()
+    };
+    let mut app = game_app(session, settings, window);
+    app.sub_app_mut(RenderApp)
+        .add_systems(Render, include_egui_in_capture.in_set(RenderSet::Prepare));
+    app.insert_resource(bevy::winit::WinitSettings::game())
+        .insert_resource(Output(dir))
+        .add_systems(First, benchmark_pose)
+        .add_systems(Last, measure);
+    assert!(!app.run().is_error());
+}
+
+#[derive(Default)]
+struct Samples {
+    last: Option<std::time::Instant>,
+    loading: Vec<f32>,
+    steady: Vec<f32>,
+    flight: Vec<f32>,
+    ready: usize,
+}
+
+fn report(label: &str, samples: &mut [f32]) {
+    samples.sort_by(f32::total_cmp);
+    let secs = samples.iter().sum::<f32>() / 1000.0;
+    println!(
+        "{label}: {} frames in {secs:.2}s, {:.1} FPS, median {:.1} ms, p95 {:.1} ms",
+        samples.len(),
+        samples.len() as f32 / secs,
+        samples[samples.len() / 2],
+        samples[samples.len() * 95 / 100]
+    );
+}
+
+fn measure(
+    mut samples: Local<Samples>,
+    mut commands: Commands,
+    out: Res<Output>,
+    mut exit: EventWriter<AppExit>,
+    mut session: ResMut<GameSession>,
+    settings: Res<GameSettings>,
+    distant: Res<crate::distant::DistantTerrain>,
+) {
+    let now = std::time::Instant::now();
+    let Some(last) = samples.last.replace(now) else {
+        return;
+    };
+    let ms = (now - last).as_secs_f32() * 1000.0;
+    if samples.ready == 0 {
+        samples.loading.push(ms);
+        let target = (settings.render_distance * 2 + 1).pow(2) as usize;
+        if samples.loading.len().is_multiple_of(50) {
+            println!(
+                "loading {} / {target}, {:.1} ms",
+                session.chunk_entities.len(),
+                ms
+            );
+        }
+        assert!(samples.loading.len() < 3000);
+        if !distant.ready()
+            || session.chunk_entities.len() < target
+            || session.world.chunks.values().any(|c| c.mesh_dirty)
+        {
+            return;
+        }
+        report("loading", &mut samples.loading);
+        println!(
+            "chunks {}, sun {:.2}",
+            session.world.chunks.len(),
+            session.sun_dir.y
+        );
+        println!(
+            "quality {:?}, near {}, far {}, scale {}%, screenshots {}",
+            settings.quality,
+            settings.render_distance,
+            settings.distant_distance,
+            settings.render_scale,
+            out.0.display()
+        );
+    }
+    samples.ready += 1;
+    if samples.ready > 106 {
+        match samples.ready {
+            107 => {
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(out.0.join("aerial.png")));
+            }
+            120.. if session.player.mode == GameMode::Spectator => {
+                samples.flight.push(ms);
+                session.player.z -= 0.8;
+                if samples.flight.len() == 120 {
+                    report("flight", &mut samples.flight);
+                    exit.send(AppExit::Success);
+                }
+            }
+            120.. => {
+                exit.send(AppExit::Success);
+            }
+            _ => {}
+        }
+    } else if samples.ready > 16 {
+        samples.steady.push(ms);
+        if samples.steady.len() == 90 {
+            report("steady", &mut samples.steady);
+        }
+    }
+}
+
+/// Fixed poses make brightness comparisons independent of mouse capture,
+/// frame rate and the time spent compiling the GPU pipelines.
+#[test]
+#[ignore = "requires a graphics adapter and a desktop session"]
+fn desktop_flight() {
+    let dir = output_directory();
+    let mut opts = launch::Launch::default();
+    opts.save = dir.join("flight.json");
+    opts.mode = Some(GameMode::Creative);
+    let (mut session, mut settings) = GameSession::bootstrap(&opts).unwrap();
+    settings.render_distance = 3;
+    settings.show_minimap = false;
+    session.player.flying = true;
+    let window = Window {
+        position: WindowPosition::At(IVec2::splat(-12000)),
+        window_level: bevy::window::WindowLevel::AlwaysOnBottom,
+        skip_taskbar: true,
+        focused: false,
+        ..default()
+    };
+    println!("flight images {}", dir.display());
+    let mut app = game_app(session, settings, window);
+    app.sub_app_mut(RenderApp)
+        .add_systems(Render, include_egui_in_capture.in_set(RenderSet::Prepare));
+    app.insert_resource(bevy::winit::WinitSettings::game())
+        .insert_resource(Output(dir.clone()))
+        .add_systems(Last, flight_frames);
+    assert!(!app.run().is_error());
+    let frame = |name: &str| {
+        image::open(dir.join(format!("{name}.png")))
+            .unwrap()
+            .into_rgb8()
+    };
+    let brightness = |name: &str| {
+        let img = frame(name);
+        let mut sum = 0.;
+        for y in 410..580 {
+            for x in 480..800 {
+                sum += img.get_pixel(x, y)[0] as f64;
+            }
+        }
+        sum / (170. * 320.)
+    };
+    let dark = brightness("dark");
+    for name in ["held-light", "torch", "lava"] {
+        let level = brightness(name);
+        println!("{name} red {level:.1}, unlit {dark:.1}");
+        assert!(level > dark + 12., "{name} did not light the platform");
+    }
+    assert!((brightness("removed") - dark).abs() < 2., "residual light");
+    let sun = frame("sun");
+    assert!(sun.get_pixel(640, 365)[0] > 220, "missing solar disc");
+    let volcanic = frame("scorched");
+    assert!(
+        volcanic
+            .pixels()
+            .filter(|p| p[0] > 170 && p[0] > p[2].saturating_add(80))
+            .count()
+            > 1000,
+        "missing natural lava emission"
+    );
+    let a = frame("edge");
+    for other in ["orbit", "return"] {
+        let b = frame(other);
+        let mut difference = 0.;
+        for y in 100..650 {
+            for x in 0..1280 {
+                for channel in 0..3 {
+                    difference +=
+                        a.get_pixel(x, y)[channel].abs_diff(b.get_pixel(x, y)[channel]) as f64;
+                }
+            }
+        }
+        let mean = difference / (1280. * 550. * 3.);
+        println!("{other} boundary mean RGB delta {mean:.3}");
+        assert!(mean < 6.);
+    }
+}
+
+fn flight_frames(
+    mut frame: Local<u32>,
+    mut commands: Commands,
+    out: Res<Output>,
+    mut exit: EventWriter<AppExit>,
+    mut s: ResMut<GameSession>,
+    mut ui: ResMut<UiState>,
+    mut settings: ResMut<GameSettings>,
+) {
+    use voxorb_core::{block_ids::block, blocks::ItemStack, planet_frame::vector_heading};
+    *frame += 1;
+    let mut capture = |name: &str| {
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(out.0.join(format!("{name}.png"))));
+    };
+    ui.modal = ActiveModal::None;
+    let f = *frame;
+    if f < 374 {
+        s.simulation_seconds = if f < 205 { 165. } else { 20. };
+    }
+    if f == 1 {
+        s.player.x = 8.5;
+        s.player.z = 13.5;
+        s.player.y = 193.;
+        s.player.pitch = -0.53;
+        s.player.yaw = 0.;
+        for z in 0..16 {
+            for x in 0..16 {
+                s.world.set_block(x, 191, z, block::STONE, 0);
+            }
+        }
+        s.player.inventory.slots[0] = Some(ItemStack::new(block::TORCH as u16, 1, None));
+        settings.dynamic_lights = false;
+    }
+    match f {
+        85 => capture("dark"),
+        90 => settings.dynamic_lights = true,
+        102 => capture("held-light"),
+        109 => {
+            settings.dynamic_lights = false;
+            s.player.inventory.slots[0] = None;
+            s.world.set_block(8, 192, 8, block::TORCH, 0);
+        }
+        134 => capture("torch"),
+        139 => s.world.set_block(8, 192, 8, block::LAVA, 0),
+        166 => capture("lava"),
+        171 => s.world.set_block(8, 192, 8, block::AIR, 0),
+        194 => capture("removed"),
+        205 => {
+            s.update_astronomy();
+            let (yaw, pitch) = vector_heading(s.sun_dir);
+            s.player.yaw = yaw as f32;
+            s.player.pitch = pitch as f32;
+        }
+        225 => capture("sun"),
+        230 => {
+            s.player.z = -15.;
+            s.player.pitch = -0.37;
+            s.player.yaw = 0.;
+            s.player.y = 200.;
+        }
+        283 => capture("low-sky"),
+        288 => s.player.y = 230.,
+        300 => capture("rise"),
+        305 => s.player.y = 260.,
+        317 => capture("middle"),
+        322 => s.player.y = 290.,
+        334 => capture("upper"),
+        339 => s.player.y = 320.,
+        351 => capture("top"),
+        356 => s.player.y = 339.99,
+        369 => capture("edge"),
+        374 => {
+            s.player.y = 340.;
+            s.launch_to_space();
+        }
+        386 => capture("orbit"),
+        391 => {
+            crate::input_sim::step_space_flight(
+                &mut s,
+                voxorb_core::player::MoveInput {
+                    descend: true,
+                    ..default()
+                },
+                0.02,
+            );
+            assert_eq!(s.scene, state::SceneMode::Surface);
+        }
+        395 => capture("return"),
+        407 => {
+            let options = launch::Launch::parse(["--planet".to_string(), "scorched".to_string()])
+                .unwrap()
+                .unwrap();
+            let (system, body) = options.destination(&mut s.galaxy, None).unwrap();
+            s.land_on_body(system, body);
+            s.player.set_mode(GameMode::Spectator);
+            let sea = s.world.terrain.config.sea_level;
+            let mut shore = None;
+            'search: for r in 0..200 {
+                for z in -r..=r {
+                    for x in [-r, r] {
+                        if s.world.terrain.column_at(x, z).height < sea - 2 {
+                            shore = Some((x, z));
+                            break 'search;
+                        }
+                    }
+                }
+            }
+            let (x, z) = shore.unwrap();
+            s.player.x = x as f32;
+            s.player.z = z as f32 + 14.;
+            s.player.y = sea as f32 + 15.;
+            s.player.pitch = -0.8;
+            s.player.yaw = 0.;
+            for _ in 0..100 {
+                s.update_astronomy();
+                if s.sun_dir.y < -0.5 {
+                    break;
+                }
+                s.simulation_seconds += 7.;
+            }
+            assert!(s.sun_dir.y < -0.5);
+        }
+        491 => capture("scorched"),
+        505 => {
+            exit.send(AppExit::Success);
+        }
+        _ => {}
+    }
+}

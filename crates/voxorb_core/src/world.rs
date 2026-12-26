@@ -1,0 +1,1600 @@
+//! Voxel world, chunk lifecycle, 0..15 sky+block BFS lighting, and smooth+AO meshing.
+
+use crate::block_ids::{block, is_leaves_block, is_sapling_block};
+use crate::blocks::{block_def, light_emit, light_opacity};
+use crate::container::Container;
+use crate::leaf_textures::{leaf_cube_uv, leaf_frond_uv, leaf_slot_for_block};
+use crate::planets::{
+    life_region_band, regions_for_planet_type, Generation, PlanetTerrain, RegionGroup, HOME_X,
+    HOME_Z,
+};
+use crate::shapes::mirror_block_facing;
+use crate::shapes::{get_chest_pair, get_shape_boxes, BlockAccess};
+use crate::surface_topology::{nearest_surface_point, surface_block};
+use crate::terrain_common::{CHUNK, CHUNK_USIZE, CHUNK_VOLUME, HEIGHT, HEIGHT_USIZE};
+use crate::textures::{block_tile_index, tile_uv, FaceRole};
+use crate::water::{fluid_corner_heights, water_tint, FluidWorld, WATER_TINT_DEPTH};
+use std::collections::{HashMap, HashSet, VecDeque};
+
+mod regions;
+use regions::RegionMask;
+pub use regions::{RegionLanding, RegionVisits};
+
+pub type ChunkKey = (i32, i32);
+pub type BlockPos = (i32, i32, i32);
+
+pub struct Chunk {
+    pub cx: i32,
+    pub cz: i32,
+    pub data: Vec<u8>,
+    pub sky_light: Vec<u8>,
+    pub block_light: Vec<u8>,
+    pub light_ready: bool,
+    pub max_y: i32,
+    pub mesh_dirty: bool,
+    pub mesh_revision: u32,
+    pub mesh_image: Option<ChunkKey>,
+    pub(crate) tick_counts: [u16; HEIGHT_USIZE.div_ceil(16)],
+}
+
+impl Chunk {
+    pub fn new(cx: i32, cz: i32, data: Vec<u8>) -> Self {
+        let mut max_y = 0i32;
+        for y in (0..HEIGHT_USIZE).rev() {
+            let base = y * 256;
+            if data[base..base + 256].iter().any(|&b| b != block::AIR) {
+                max_y = y as i32;
+                break;
+            }
+        }
+        let mut tick_counts = [0; HEIGHT_USIZE.div_ceil(16)];
+        for (i, &id) in data.iter().enumerate().take((max_y as usize + 1) * 256) {
+            if World::is_crop_or_sapling_or_leaf(id) {
+                tick_counts[i / 4096] += 1;
+            }
+        }
+        Self {
+            tick_counts,
+            cx,
+            cz,
+            data,
+            sky_light: vec![0; CHUNK_VOLUME],
+            block_light: vec![0; CHUNK_VOLUME],
+            light_ready: false,
+            max_y,
+            mesh_dirty: true,
+            mesh_revision: 0,
+            mesh_image: None,
+        }
+    }
+
+    #[inline]
+    pub fn idx(lx: usize, y: usize, lz: usize) -> usize {
+        y * 256 + lz * 16 + lx
+    }
+
+    pub fn snapshot_map_column(&self) -> Vec<u16> {
+        let mut cols = vec![0u16; 256];
+        for lz in 0..16 {
+            for lx in 0..16 {
+                for y in (0..HEIGHT_USIZE).rev() {
+                    let id = self.data[Self::idx(lx, y, lz)];
+                    if id != block::AIR {
+                        cols[lz * 16 + lx] = (id as u16) | ((y as u16) << 8);
+                        break;
+                    }
+                }
+            }
+        }
+        cols
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MeshBuffer {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub colors: Vec<[f32; 4]>,
+    /// Sky exposure and emitted / propagated light, independent of face tint and texture alpha.
+    pub light: Vec<[f32; 2]>,
+    pub indices: Vec<u32>,
+}
+
+impl MeshBuffer {
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+
+    pub fn push_quad(
+        &mut self,
+        p: [[f32; 3]; 4],
+        normal: [f32; 3],
+        uv: [[f32; 2]; 4],
+        col: [[f32; 4]; 4],
+        flip_diag: bool,
+    ) {
+        let base = self.positions.len() as u32;
+        self.positions.extend_from_slice(&p);
+        self.normals.extend_from_slice(&[normal; 4]);
+        self.uvs.extend_from_slice(&uv);
+        self.colors.extend_from_slice(&col);
+        if flip_diag {
+            self.indices
+                .extend_from_slice(&[base, base + 1, base + 3, base, base + 3, base + 2]);
+        } else {
+            self.indices.extend_from_slice(&[
+                base,
+                base + 1,
+                base + 2,
+                base + 2,
+                base + 1,
+                base + 3,
+            ]);
+        }
+    }
+}
+
+/// Values above one tag an emitter's own faces. Interpolation stays within a
+/// single face, so this never mixes an emitter with a neighboring block.
+pub fn voxel_light(sky: f32, block: f32, emission: u8) -> [f32; 2] {
+    [
+        sky,
+        if emission > 0 {
+            1.0 + emission as f32 / 15.0
+        } else {
+            block
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ChunkMeshData {
+    pub opaque: MeshBuffer,
+    pub transparent: MeshBuffer,
+    pub cutout: MeshBuffer,
+    pub leaves: MeshBuffer,
+}
+
+pub struct World {
+    pub terrain: PlanetTerrain,
+    pub(crate) region_visits: RegionVisits,
+    region_mask: RegionMask,
+    pub chunks: HashMap<ChunkKey, Chunk>,
+    pub map_columns: HashMap<ChunkKey, Vec<u16>>,
+    pub edits: HashMap<ChunkKey, HashMap<(u8, u16, u8), u8>>,
+    pub meta: HashMap<BlockPos, u8>,
+    pub containers: HashMap<BlockPos, Container>,
+    pub signs: HashMap<BlockPos, [String; 4]>,
+    pub persistent_leaves: HashSet<BlockPos>,
+    pub smooth_lighting: bool,
+    pub light_dirty: HashSet<ChunkKey>,
+}
+
+impl World {
+    pub fn new(terrain: PlanetTerrain) -> Self {
+        Self {
+            terrain,
+            region_visits: RegionVisits::default(),
+            region_mask: RegionMask::default(),
+            chunks: HashMap::new(),
+            map_columns: HashMap::new(),
+            edits: HashMap::new(),
+            meta: HashMap::new(),
+            containers: HashMap::new(),
+            signs: HashMap::new(),
+            persistent_leaves: HashSet::new(),
+            smooth_lighting: true,
+            light_dirty: HashSet::new(),
+        }
+    }
+
+    #[inline]
+    pub fn canonical_xz(&self, wx: i32, wz: i32) -> (i32, i32) {
+        if let Some(size) = self.terrain.surface_size {
+            let b = surface_block(wx, wz, size);
+            (b.x, b.z)
+        } else {
+            (wx, wz)
+        }
+    }
+
+    #[inline]
+    pub fn chunk_of(wx: i32, wz: i32) -> (ChunkKey, usize, usize) {
+        let cx = wx.div_euclid(CHUNK);
+        let cz = wz.div_euclid(CHUNK);
+        let lx = wx.rem_euclid(CHUNK) as usize;
+        let lz = wz.rem_euclid(CHUNK) as usize;
+        ((cx, cz), lx, lz)
+    }
+
+    /// Storage always uses one canonical chunk. Rendering and physics can use
+    /// any unwrapped chart, including the reversed rows on the other side of a pole.
+    pub fn chunk_key(&self, cx: i32, cz: i32) -> ChunkKey {
+        let Some(size) = self.terrain.surface_size else {
+            return (cx, cz);
+        };
+        let p = surface_block(cx, cz, size / CHUNK);
+        (p.x, p.z)
+    }
+
+    pub fn chunk_image(&self, key: ChunkKey, center: ChunkKey) -> ChunkKey {
+        let Some(size) = self.terrain.surface_size else {
+            return key;
+        };
+        let p = nearest_surface_point(
+            key.0 as f64 + 0.5,
+            key.1 as f64 + 0.5,
+            center.0 as f64 + 0.5,
+            center.1 as f64 + 0.5,
+            (size / CHUNK) as f64,
+        );
+        (p.x.floor() as i32, p.z.floor() as i32)
+    }
+
+    pub fn canonical_pos(&self, x: i32, y: i32, z: i32) -> BlockPos {
+        let (x, z) = self.canonical_xz(x, z);
+        (x, y, z)
+    }
+
+    pub fn ensure_chunk(&mut self, cx: i32, cz: i32) -> bool {
+        let key = self.chunk_key(cx, cz);
+        if self.chunks.contains_key(&key) {
+            return false;
+        }
+        self.insert_generated_chunk(key, self.terrain.generate_chunk(key.0, key.1))
+    }
+
+    /// Accept terrain from a worker only once. Apply the current edits here,
+    /// including any made while the terrain was being generated.
+    pub fn insert_generated_chunk(&mut self, key: ChunkKey, mut data: Vec<u8>) -> bool {
+        let (cx, cz) = key;
+        if self.chunks.contains_key(&key) || data.len() != CHUNK_VOLUME {
+            return false;
+        }
+        if let Some(chunk_edits) = self.edits.get(&key) {
+            for (&(lx, y, lz), &id) in chunk_edits {
+                if (y as usize) < HEIGHT_USIZE
+                    && (lx as usize) < CHUNK_USIZE
+                    && (lz as usize) < CHUNK_USIZE
+                {
+                    data[Chunk::idx(lx as usize, y as usize, lz as usize)] = id;
+                }
+            }
+        }
+        let chunk = Chunk::new(cx, cz, data);
+        self.map_columns.insert(key, chunk.snapshot_map_column());
+        self.chunks.insert(key, chunk);
+        self.init_chunk_light(key);
+        self.seed_cross_chunk_light(key);
+        // Mark already-meshed cardinal neighbors dirty so chunk-edge AO & face culling stay seamless
+        for (dcx, dcz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let neighbor = self.chunk_key(cx + dcx, cz + dcz);
+            if let Some(n) = self.chunks.get_mut(&neighbor) {
+                if n.mesh_revision > 0 {
+                    n.mesh_dirty = true;
+                }
+            }
+        }
+        true
+    }
+
+    pub fn evict_far_chunks(
+        &mut self,
+        center_cx: i32,
+        center_cz: i32,
+        keep_radius: i32,
+    ) -> Vec<ChunkKey> {
+        let mut removed = Vec::new();
+        let keys: Vec<ChunkKey> = self
+            .chunks
+            .keys()
+            .copied()
+            .filter(|&k| {
+                let (cx, cz) = self.chunk_image(k, (center_cx, center_cz));
+                (cx - center_cx).abs() > keep_radius || (cz - center_cz).abs() > keep_radius
+            })
+            .collect();
+        for key in keys {
+            if let Some(c) = self.chunks.remove(&key) {
+                self.map_columns
+                    .entry(key)
+                    .or_insert_with(|| c.snapshot_map_column());
+                for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    let neighbor = self.chunk_key(key.0 + dx, key.1 + dz);
+                    if let Some(n) = self.chunks.get_mut(&neighbor) {
+                        n.mesh_dirty = true;
+                    }
+                }
+                removed.push(key);
+            }
+        }
+        removed
+    }
+
+    pub fn get_block_raw(&self, wx: i32, wy: i32, wz: i32) -> u8 {
+        if !(0..HEIGHT).contains(&wy) {
+            return block::AIR;
+        }
+        let (cx_w, cz_w) = self.canonical_xz(wx, wz);
+        let (ckey, lx, lz) = Self::chunk_of(cx_w, cz_w);
+        if let Some(c) = self.chunks.get(&ckey) {
+            c.data[Chunk::idx(lx, wy as usize, lz)]
+        } else {
+            block::AIR
+        }
+    }
+
+    pub fn get_light(&self, wx: i32, wy: i32, wz: i32) -> (u8, u8) {
+        if wy >= HEIGHT {
+            return (15, 0);
+        }
+        if wy < 0 {
+            return (0, 0);
+        }
+        let (cx_w, cz_w) = self.canonical_xz(wx, wz);
+        let (ckey, lx, lz) = Self::chunk_of(cx_w, cz_w);
+        if let Some(c) = self.chunks.get(&ckey) {
+            let i = Chunk::idx(lx, wy as usize, lz);
+            (c.sky_light[i], c.block_light[i])
+        } else {
+            (15, 0)
+        }
+    }
+
+    pub fn set_block(&mut self, wx: i32, wy: i32, wz: i32, id: u8, meta_val: u8) {
+        if !(0..HEIGHT).contains(&wy) {
+            return;
+        }
+        let pos = surface_block(wx, wz, self.terrain.surface_size.unwrap_or_default());
+        let (cx_w, cz_w) = (pos.x, pos.z);
+        let meta_val = if pos.flip_z {
+            mirror_block_facing(id, meta_val)
+        } else {
+            meta_val
+        };
+        let (ckey, lx, lz) = Self::chunk_of(cx_w, cz_w);
+        let old_id = self.get_block_raw(cx_w, wy, cz_w);
+
+        self.edits
+            .entry(ckey)
+            .or_default()
+            .insert((lx as u8, wy as u16, lz as u8), id);
+
+        if meta_val == 0 {
+            self.meta.remove(&(cx_w, wy, cz_w));
+        } else {
+            self.meta.insert((cx_w, wy, cz_w), meta_val);
+        }
+
+        if !is_leaves_block(id) {
+            self.persistent_leaves.remove(&(cx_w, wy, cz_w));
+        }
+        if (old_id == block::CHEST || old_id == block::BARREL) && id != old_id {
+            self.containers.remove(&(cx_w, wy, cz_w));
+        }
+        if old_id == block::SIGN && id != block::SIGN {
+            self.signs.remove(&(cx_w, wy, cz_w));
+        }
+
+        if let Some(c) = self.chunks.get_mut(&ckey) {
+            let count = &mut c.tick_counts[wy as usize / 16];
+            *count = *count - u16::from(Self::is_crop_or_sapling_or_leaf(old_id))
+                + u16::from(Self::is_crop_or_sapling_or_leaf(id));
+            c.data[Chunk::idx(lx, wy as usize, lz)] = id;
+            if id != block::AIR && wy > c.max_y {
+                c.max_y = wy;
+            }
+            c.mesh_dirty = true;
+        }
+
+        if let (Some(c), Some(cols)) = (self.chunks.get(&ckey), self.map_columns.get_mut(&ckey)) {
+            let col = &mut cols[lz * CHUNK_USIZE + lx];
+            if wy >= (*col >> 8) as i32 {
+                *col = (0..=wy as usize)
+                    .rev()
+                    .find_map(|y| {
+                        let id = c.data[Chunk::idx(lx, y, lz)];
+                        (id != block::AIR).then_some((y as u16) << 8 | id as u16)
+                    })
+                    .unwrap_or_default();
+            }
+        }
+        // Face culling needs the neighbor even where two chart edges meet.
+        for (touch, dx, dz) in [
+            (lx == 0, -1, 0),
+            (lx == 15, 1, 0),
+            (lz == 0, 0, -1),
+            (lz == 15, 0, 1),
+        ] {
+            if touch {
+                let key = self.chunk_key(ckey.0 + dx, ckey.1 + dz);
+                if let Some(n) = self.chunks.get_mut(&key) {
+                    n.mesh_dirty = true;
+                }
+            }
+        }
+
+        if light_opacity(old_id) != light_opacity(id) || light_emit(old_id) != light_emit(id) {
+            self.light_dirty.insert(ckey);
+        }
+    }
+
+    pub fn init_chunk_light(&mut self, key: ChunkKey) {
+        let Some(c) = self.chunks.get_mut(&key) else {
+            return;
+        };
+        let max_y = (c.max_y as usize).min(HEIGHT_USIZE - 1);
+        c.sky_light.fill(0);
+        c.block_light.fill(0);
+
+        // Above max_y: full sky light
+        if max_y + 1 < HEIGHT_USIZE {
+            let start = (max_y + 1) * 256;
+            c.sky_light[start..].fill(15);
+        }
+
+        // Top-down vertical sky pass
+        for lz in 0..16 {
+            for lx in 0..16 {
+                let mut lv = 15u8;
+                for y in (0..=max_y).rev() {
+                    let i = Chunk::idx(lx, y, lz);
+                    let op = light_opacity(c.data[i]);
+                    if op >= 15 {
+                        break;
+                    }
+                    lv = lv.saturating_sub(op);
+                    c.sky_light[i] = lv;
+                }
+            }
+        }
+
+        // Local horizontal BFS for sky light
+        let mut sky_q: VecDeque<(usize, usize, usize)> = VecDeque::new();
+        let mut blk_q: VecDeque<(usize, usize, usize)> = VecDeque::new();
+        for y in 0..=max_y {
+            for lz in 0..16 {
+                for lx in 0..16 {
+                    let i = Chunk::idx(lx, y, lz);
+                    let sl = c.sky_light[i];
+                    if sl > 1 {
+                        let has_darker = (lx > 0 && c.sky_light[i - 1] + 1 < sl)
+                            || (lx < 15 && c.sky_light[i + 1] + 1 < sl)
+                            || (lz > 0 && c.sky_light[i - 16] + 1 < sl)
+                            || (lz < 15 && c.sky_light[i + 16] + 1 < sl);
+                        if has_darker {
+                            sky_q.push_back((lx, y, lz));
+                        }
+                    }
+                    let em = light_emit(c.data[i]);
+                    if em > 0 {
+                        c.block_light[i] = em;
+                        blk_q.push_back((lx, y, lz));
+                    }
+                }
+            }
+        }
+
+        Self::bfs_local(&c.data, &mut c.sky_light, &mut sky_q, max_y);
+        // The highest torch can illuminate air above the chunk's tallest block.
+        Self::bfs_local(
+            &c.data,
+            &mut c.block_light,
+            &mut blk_q,
+            (max_y + 14).min(HEIGHT_USIZE - 1),
+        );
+        c.light_ready = true;
+    }
+
+    fn bfs_local(
+        data: &[u8],
+        light: &mut [u8],
+        q: &mut VecDeque<(usize, usize, usize)>,
+        max_y: usize,
+    ) {
+        while let Some((lx, y, lz)) = q.pop_front() {
+            let lv = light[Chunk::idx(lx, y, lz)];
+            if lv <= 1 {
+                continue;
+            }
+            let dirs: [(isize, isize, isize); 6] = [
+                (-1, 0, 0),
+                (1, 0, 0),
+                (0, -1, 0),
+                (0, 1, 0),
+                (0, 0, -1),
+                (0, 0, 1),
+            ];
+            for (dx, dy, dz) in dirs {
+                let nx = lx as isize + dx;
+                let ny = y as isize + dy;
+                let nz = lz as isize + dz;
+                if !(0..16).contains(&nx) || !(0..16).contains(&nz) || ny < 0 || ny as usize > max_y
+                {
+                    continue;
+                }
+                let ni = Chunk::idx(nx as usize, ny as usize, nz as usize);
+                let op = light_opacity(data[ni]).max(1);
+                let nl = lv.saturating_sub(op);
+                if nl > light[ni] {
+                    light[ni] = nl;
+                    q.push_back((nx as usize, ny as usize, nz as usize));
+                }
+            }
+        }
+    }
+
+    pub fn seed_cross_chunk_light(&mut self, key: ChunkKey) {
+        let mut sky_q: VecDeque<(i32, i32, i32)> = VecDeque::new();
+        let mut blk_q: VecDeque<(i32, i32, i32)> = VecDeque::new();
+        let (cx, cz) = key;
+        let Some(c_max) = self.chunks.get(&key).map(|c| c.max_y) else {
+            return;
+        };
+
+        for (dcx, dcz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+            let nkey = self.chunk_key(cx + dcx, cz + dcz);
+            let Some(n_max) = self.chunks.get(&nkey).map(|c| c.max_y) else {
+                continue;
+            };
+            let top = (c_max.max(n_max) + 14).min(HEIGHT - 1);
+            for k in 0..16 {
+                let (ax, az, bx, bz) = match (dcx, dcz) {
+                    (-1, 0) => (cx * 16, cz * 16 + k, cx * 16 - 1, cz * 16 + k),
+                    (1, 0) => (cx * 16 + 15, cz * 16 + k, cx * 16 + 16, cz * 16 + k),
+                    (0, -1) => (cx * 16 + k, cz * 16, cx * 16 + k, cz * 16 - 1),
+                    _ => (cx * 16 + k, cz * 16 + 15, cx * 16 + k, cz * 16 + 16),
+                };
+                for y in 0..=top {
+                    let (sa, ba) = self.get_light(ax, y, az);
+                    let (sb, bb) = self.get_light(bx, y, bz);
+                    if sa > sb + 1 {
+                        sky_q.push_back((ax, y, az));
+                    } else if sb > sa + 1 {
+                        sky_q.push_back((bx, y, bz));
+                    }
+                    if ba > bb + 1 {
+                        blk_q.push_back((ax, y, az));
+                    } else if bb > ba + 1 {
+                        blk_q.push_back((bx, y, bz));
+                    }
+                }
+            }
+        }
+        self.propagate_global_light(&mut sky_q, true);
+        self.propagate_global_light(&mut blk_q, false);
+    }
+
+    fn propagate_global_light(&mut self, q: &mut VecDeque<(i32, i32, i32)>, is_sky: bool) {
+        while let Some((x, y, z)) = q.pop_front() {
+            let (sl, bl) = self.get_light(x, y, z);
+            let lv = if is_sky { sl } else { bl };
+            if lv <= 1 {
+                continue;
+            }
+            for (dx, dy, dz) in [
+                (-1, 0, 0),
+                (1, 0, 0),
+                (0, -1, 0),
+                (0, 1, 0),
+                (0, 0, -1),
+                (0, 0, 1),
+            ] {
+                let nx = x + dx;
+                let ny = y + dy;
+                let nz = z + dz;
+                if !(0..HEIGHT).contains(&ny) {
+                    continue;
+                }
+                let (cx, cz) = self.canonical_xz(nx, nz);
+                let (ckey, lx, lz) = Self::chunk_of(cx, cz);
+                let Some(c) = self.chunks.get_mut(&ckey) else {
+                    continue;
+                };
+                let i = Chunk::idx(lx, ny as usize, lz);
+                let op = light_opacity(c.data[i]).max(1);
+                let nl = lv.saturating_sub(op);
+                let dst = if is_sky {
+                    &mut c.sky_light[i]
+                } else {
+                    &mut c.block_light[i]
+                };
+                if nl > *dst {
+                    *dst = nl;
+                    c.mesh_dirty = true;
+                    q.push_back((nx, ny, nz));
+                }
+            }
+        }
+    }
+
+    pub fn relight_dirty(&mut self) {
+        if self.light_dirty.is_empty() {
+            return;
+        }
+        let dirty: Vec<ChunkKey> = self.light_dirty.drain().collect();
+        let mut region = HashSet::new();
+        for (cx, cz) in dirty {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let k = self.chunk_key(cx + dx, cz + dz);
+                    if self.chunks.contains_key(&k) {
+                        region.insert(k);
+                    }
+                }
+            }
+        }
+        for &k in &region {
+            self.init_chunk_light(k);
+        }
+        for &k in &region {
+            self.seed_cross_chunk_light(k);
+            if let Some(c) = self.chunks.get_mut(&k) {
+                c.mesh_dirty = true;
+            }
+        }
+    }
+
+    /// Finds a dry solid spawn point near `(HOME_X, HOME_Z)`.
+    pub fn find_spawn(&mut self) -> (f32, f32, f32) {
+        self.ensure_chunk(0, 0);
+        let sea = self.terrain.config.sea_level;
+        for r in (0i32..=32).step_by(2) {
+            for dz in (-r..=r).step_by(2) {
+                for dx in (-r..=r).step_by(2) {
+                    if r > 0 && dx.abs() < r && dz.abs() < r {
+                        continue;
+                    }
+                    let wx = HOME_X + dx;
+                    let wz = HOME_Z + dz;
+                    let (ckey, _, _) = Self::chunk_of(wx, wz);
+                    self.ensure_chunk(ckey.0, ckey.1);
+                    for y in (sea.max(10)..HEIGHT - 3).rev() {
+                        let b = self.get_block_raw(wx, y, wz);
+                        let def = block_def(b);
+                        if def.solid
+                            && !def.liquid
+                            && !def.foliage
+                            && !crate::block_ids::is_log_block(b)
+                        {
+                            let a1 = self.get_block_raw(wx, y + 1, wz);
+                            let a2 = self.get_block_raw(wx, y + 2, wz);
+                            if (a1 == block::AIR || a1 == block::SNOW_LAYER) && a2 == block::AIR {
+                                return (wx as f32 + 0.5, (y + 1) as f32, wz as f32 + 0.5);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let col = self.terrain.column_at(HOME_X, HOME_Z);
+        (
+            HOME_X as f32 + 0.5,
+            (col.height + 2) as f32,
+            HOME_Z as f32 + 0.5,
+        )
+    }
+
+    /// Pick an open sight line when arriving on a new surface.
+    pub fn spawn_heading(&self, [x, y, z]: [f32; 3]) -> f32 {
+        let mut best = (0, 0.0);
+        for i in 0..16 {
+            let yaw = i as f32 * std::f32::consts::TAU / 16.0;
+            let mut score = 0;
+            for j in -2..=2i32 {
+                let (sx, sz) = (yaw + j as f32 * 0.22).sin_cos();
+                for d in 1..=7 {
+                    let wx = (x - sx * d as f32).floor() as i32;
+                    let wz = (z - sz * d as f32).floor() as i32;
+                    if block_def(self.get_block_raw(wx, y as i32 + 1, wz)).solid {
+                        break;
+                    }
+                    score += 3 - j.abs();
+                }
+            }
+            if score > best.0 {
+                best = (score, yaw);
+            }
+        }
+        best.1
+    }
+
+    /// Returns all grouped biome/region labels available on this planet for two-level biome teleportation.
+    pub fn available_regions(&self) -> &'static [RegionGroup] {
+        regions_for_planet_type(self.terrain.config.planet_type)
+    }
+
+    /// Searches for the nearest `(wx, wz, distance)` matching `target_region` on this planet.
+    /// Mirrors web `findNearestRegion`:
+    /// - Direct lookup for waterfall micro-biomes (`山涧`, `瀑布崖`, `瀑布深潭`)
+    /// - Stage 1: multi-step concentric rings around player
+    /// - Stage 2: global latitude-band scan on spherical planets (so cross-climate-zone teleport always succeeds)
+    /// - Stage 3: local refinement around the best hit
+    pub fn find_nearest_region(
+        &self,
+        from_x: f32,
+        from_z: f32,
+        target_region: &str,
+    ) -> Option<(i32, i32, i32)> {
+        self.find_region_excluding(from_x, from_z, target_region, &RegionMask::default())
+    }
+
+    fn find_region_excluding(
+        &self,
+        from_x: f32,
+        from_z: f32,
+        target_region: &str,
+        excluded: &RegionMask,
+    ) -> Option<(i32, i32, i32)> {
+        if self.terrain.config.generation == Generation::Continents
+            && self.terrain.config.planet_type == crate::planets::PlanetType::Life
+            && matches!(target_region, "热带海洋" | "温带海洋" | "冰封海洋")
+        {
+            if let Some(hit) = self.find_open_ocean(from_x, from_z, target_region, excluded) {
+                return Some(hit);
+            }
+        }
+        self.find_nearest_region_inner(from_x, from_z, target_region, true, excluded)
+    }
+
+    /// Prefer a true offshore landing, even if a nearby bay shares the biome.
+    /// Search from the closest suitable latitude instead of scanning the planet.
+    fn find_open_ocean(
+        &self,
+        x: f32,
+        z: f32,
+        region: &str,
+        excluded: &RegionMask,
+    ) -> Option<(i32, i32, i32)> {
+        // Aim for open water over at least 4,096 blocks, twice the diameter
+        // of the maximum view. Smaller moons can fall back to a local bay.
+        const RADIUS: i32 = 2048;
+        let t = &self.terrain;
+        let size = t.surface_size?;
+        let half = size / 2;
+        let start = surface_block(x.floor() as i32, z.floor() as i32, size);
+        let (min, max) = match region {
+            "热带海洋" => (0.0, 0.27),
+            "温带海洋" => (0.325, 0.65),
+            "冰封海洋" => (0.705, 1.0),
+            _ => return None,
+        };
+        let low = if min == 0.0 {
+            0
+        } else {
+            (min * half as f64) as i32 + RADIUS
+        };
+        let high = (max * half as f64) as i32 - RADIUS;
+        if high < low {
+            return None;
+        }
+        let sea = t.config.sea_level;
+        let clear = |x: i32, z: i32| {
+            // Cheap rejection on the rim before inspecting the full disk. The
+            // underlying bed also works for frozen oceans covered with ice.
+            let wet = |dx, dz| t.life_polar_unfrozen_height_at(x + dx, z + dz) <= sea - 3;
+            for (a, b) in [
+                (RADIUS, 0),
+                (0, RADIUS),
+                (1448, 1448),
+                (1448, -1448),
+                (RADIUS / 2, 0),
+                (0, RADIUS / 2),
+            ] {
+                if !wet(a, b) || !wet(-a, -b) {
+                    return false;
+                }
+            }
+            for dz in (-RADIUS..=RADIUS).step_by(64) {
+                for dx in (-RADIUS..=RADIUS).step_by(64) {
+                    if dx * dx + dz * dz <= RADIUS * RADIUS && !wet(dx, dz) {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+        let sign = if start.z < 0 { -1 } else { 1 };
+        for hemisphere in [sign, -sign] {
+            let center_z = start.z.abs().clamp(low, high) * hemisphere;
+            for r in 0i32..=48 {
+                let mut nearest = None;
+                for j in -r..=r {
+                    let wz = center_z + j * 384;
+                    if !(low..=high).contains(&wz.abs()) {
+                        continue;
+                    }
+                    for i in -r..=r {
+                        if i.abs().max(j.abs()) != r {
+                            continue;
+                        }
+                        let dx = i * 384;
+                        let distance = (dx as f64).hypot((wz - start.z) as f64);
+                        if distance < 32.0 || nearest.is_some_and(|(_, _, d)| distance >= d as f64)
+                        {
+                            continue;
+                        }
+                        let wx = surface_block(start.x + dx, wz, size).x;
+                        if !excluded.contains(wx, wz)
+                            && t.life_polar_unfrozen_height_at(wx, wz) <= sea - 32
+                            && t.column_at(wx, wz).biome_name == region
+                            && clear(wx, wz)
+                        {
+                            nearest = Some((wx, wz, distance.round() as i32));
+                        }
+                    }
+                }
+                if nearest.is_some() {
+                    return nearest;
+                }
+            }
+            if low == 0 {
+                break;
+            }
+        }
+        None
+    }
+
+    fn find_nearest_region_inner(
+        &self,
+        from_x: f32,
+        from_z: f32,
+        target_region: &str,
+        allow_ocean_fallback: bool,
+        excluded: &RegionMask,
+    ) -> Option<(i32, i32, i32)> {
+        let sx = from_x.floor() as i32;
+        let sz = from_z.floor() as i32;
+        let cur_biome = self.terrain.column_at(sx, sz).biome_name;
+        let min_d2: i64 = if cur_biome == target_region {
+            32 * 32
+        } else {
+            0
+        };
+        let ocean_target = allow_ocean_fallback
+            && self.terrain.config.planet_type == crate::planets::PlanetType::Life
+            && matches!(target_region, "热带海洋" | "温带海洋" | "冰封海洋");
+        let sea = self.terrain.config.sea_level;
+
+        // Direct lookup for waterfall micro-biomes
+        if matches!(target_region, "山涧" | "瀑布崖" | "瀑布深潭") {
+            let mut best_wf: Option<(i64, i32, i32)> = None;
+            for wf in &self.terrain.waterfalls {
+                let along = match target_region {
+                    "山涧" => -2,
+                    "瀑布深潭" => 3,
+                    _ => 0,
+                };
+                let (wx, wz) = wf.point(along, 0);
+                let dx = (wx - sx) as i64;
+                let dz = (wz - sz) as i64;
+                let d2 = dx * dx + dz * dz;
+                if d2 < min_d2 || excluded.contains(wx, wz) {
+                    continue;
+                }
+                if best_wf.map(|b| d2 < b.0).unwrap_or(true) {
+                    best_wf = Some((d2, wx, wz));
+                }
+            }
+            return best_wf.map(|(d2, wx, wz)| (wx, wz, (d2 as f64).sqrt().round() as i32));
+        }
+
+        let half_size = self.terrain.surface_size.filter(|&s| s > 0).map(|s| s / 2);
+
+        let is_ocean_interior = |wx: i32, wz: i32| -> bool {
+            if target_region == "冰封海洋" {
+                if self.terrain.life_polar_unfrozen_height_at(wx, wz) > sea - 6 {
+                    return false;
+                }
+            } else if self.terrain.height_at(wx, wz) > sea - 6 {
+                return false;
+            }
+            let reach = 40;
+            self.terrain.column_at(wx + reach, wz).biome_name == target_region
+                && self.terrain.column_at(wx - reach, wz).biome_name == target_region
+                && self.terrain.column_at(wx, wz + reach).biome_name == target_region
+                && self.terrain.column_at(wx, wz - reach).biome_name == target_region
+        };
+
+        let mut best: Option<(i64, i32, i32)> = None;
+        let consider = |wx: i32, wz: i32, best: &mut Option<(i64, i32, i32)>| {
+            if let Some(hs) = half_size {
+                if wx.abs() > hs || wz.abs() > hs {
+                    return;
+                }
+            }
+            let dx = (wx - sx) as i64;
+            let dz = (wz - sz) as i64;
+            let d2 = dx * dx + dz * dz;
+            if d2 < min_d2 {
+                return;
+            }
+            if best.map(|b| d2 >= b.0).unwrap_or(false) {
+                return;
+            }
+            if excluded.contains(wx, wz)
+                || self.terrain.column_at(wx, wz).biome_name != target_region
+            {
+                return;
+            }
+            if ocean_target && !is_ocean_interior(wx, wz) {
+                return;
+            }
+            *best = Some((d2, wx, wz));
+        };
+
+        // Stage 1: multi-step concentric square rings
+        let max_local = half_size.map(|hs| hs.min(3072)).unwrap_or(3072);
+        let stages = [(256i32, 8i32), (1024, 24), (max_local, 64)];
+        let mut prev_r = 0i32;
+        for (max_r, step) in stages {
+            if max_r <= prev_r {
+                continue;
+            }
+            let start_r = (prev_r / step + 1) * step;
+            let mut r = start_r;
+            while r <= max_r {
+                let mut offset = -r;
+                while offset <= r {
+                    consider(sx + offset, sz - r, &mut best);
+                    consider(sx + offset, sz + r, &mut best);
+                    if offset > -r && offset < r {
+                        consider(sx - r, sz + offset, &mut best);
+                        consider(sx + r, sz + offset, &mut best);
+                    }
+                    offset += step;
+                }
+                if best.is_some() {
+                    break;
+                }
+                r += step;
+            }
+            if best.is_some() {
+                break;
+            }
+            prev_r = max_r;
+        }
+
+        // Stage 2: targeted global latitude-band scan on spherical planets
+        if best.is_none() {
+            if let Some(hs) = half_size {
+                let (lat_min, lat_max) = life_region_band(target_region).unwrap_or((0.0, 1.0));
+                let z_min = (lat_min * hs as f64).floor() as i32;
+                let z_max = (lat_max * hs as f64).ceil() as i32;
+                // Bound the number of probes even on multi-million-block worlds.
+                let step = (hs / 48).clamp(32, 128).max(hs / 256);
+                let signs = if sz >= 0 { [1, -1] } else { [-1, 1] };
+                for sign in signs {
+                    let mut az = z_min;
+                    while az <= z_max {
+                        let wz = (az * sign).clamp(-hs, hs);
+                        let mut wx = -hs;
+                        while wx <= hs {
+                            consider(wx, wz, &mut best);
+                            wx += step;
+                        }
+                        az += step;
+                    }
+                    if best.is_some() {
+                        break;
+                    }
+                }
+                if best.is_none() && (lat_min > 0.0 || lat_max < 1.0) {
+                    let coarse = (hs / 36).clamp(48, 160).max(hs / 192);
+                    let mut wz = -hs;
+                    while wz <= hs {
+                        let mut wx = -hs;
+                        while wx <= hs {
+                            consider(wx, wz, &mut best);
+                            wx += coarse;
+                        }
+                        wz += coarse;
+                    }
+                }
+            }
+        }
+
+        if best.is_none() && ocean_target {
+            return self.find_nearest_region_inner(from_x, from_z, target_region, false, excluded);
+        }
+
+        // Stage 3: local refinement around the best hit
+        if let Some((_, bx, bz)) = best {
+            for &(rad, step) in &[(48i32, 8i32), (12, 2)] {
+                let mut dz = -rad;
+                while dz <= rad {
+                    let mut dx = -rad;
+                    while dx <= rad {
+                        consider(bx + dx, bz + dz, &mut best);
+                        dx += step;
+                    }
+                    dz += step;
+                }
+            }
+        }
+
+        best.map(|(d2, wx, wz)| (wx, wz, (d2 as f64).sqrt().round() as i32))
+    }
+
+    /// Ensures the chunk at `(wx, wz)` is loaded and returns a safe landing `(x, y, z)`.
+    pub fn find_teleport_landing(&mut self, wx: i32, wz: i32) -> (f32, f32, f32) {
+        let (ckey, _, _) = Self::chunk_of(wx, wz);
+        self.ensure_chunk(ckey.0, ckey.1);
+        for y in (10..HEIGHT - 3).rev() {
+            let b = self.get_block_raw(wx, y, wz);
+            // A spring or curtain can be higher than sea level. Do not
+            // continue down through the water and land in a cave below it.
+            if b == block::WATER && self.get_block_raw(wx, y + 1, wz) == block::AIR {
+                return (wx as f32 + 0.5, (y + 2) as f32, wz as f32 + 0.5);
+            }
+            let def = block_def(b);
+            if def.solid && !def.foliage {
+                let a1 = self.get_block_raw(wx, y + 1, wz);
+                let a2 = self.get_block_raw(wx, y + 2, wz);
+                if (a1 == block::AIR || a1 == block::SNOW_LAYER) && a2 == block::AIR {
+                    return (wx as f32 + 0.5, (y + 1) as f32, wz as f32 + 0.5);
+                }
+            }
+        }
+        let col = self.terrain.column_at(wx, wz);
+        let water = col.fluid_level(self.terrain.config.sea_level);
+        (
+            wx as f32 + 0.5,
+            (col.height.max(water) + 2) as f32,
+            wz as f32 + 0.5,
+        )
+    }
+
+    /// Builds opaque, transparent/cross, and leaves meshes for chunk `(cx, cz)` with smooth lighting + AO.
+    /// Note: Day/night sunlight intensity is driven dynamically by Bevy's real-time `DirectionalLight` and
+    /// `AmbientLight`, so vertex colors bake only the static voxel lightfield (sky exposure, block light,
+    /// face shade, and AO) — preventing chunk-border brightness seams when time of day changes.
+    pub fn build_chunk_mesh(&self, cx: i32, cz: i32, _sun_factor: f32) -> Option<ChunkMeshData> {
+        let address = surface_block(
+            cx,
+            cz,
+            self.terrain.surface_size.unwrap_or_default() / CHUNK,
+        );
+        let c = self.chunks.get(&(address.x, address.z))?;
+        let mut out = ChunkMeshData::default();
+        let x0 = cx * CHUNK;
+        let z0 = cz * CHUNK;
+        let max_y = (c.max_y as usize).min(HEIGHT_USIZE - 1);
+
+        // A face and all its corner AO samples fit inside a one-block halo.
+        // Resolve the chart (including pole reflections) and hash table once per
+        // column, then use the same direct offsets for blocks and both lights.
+        const STRIDE: usize = CHUNK_USIZE + 2;
+        let columns: [_; STRIDE * STRIDE] = std::array::from_fn(|i| {
+            let (x, z) =
+                self.canonical_xz(x0 + (i % STRIDE) as i32 - 1, z0 + (i / STRIDE) as i32 - 1);
+            let (key, x, z) = Self::chunk_of(x, z);
+            self.chunks
+                .get(&key)
+                .map(|chunk| (chunk, Chunk::idx(x, 0, z)))
+        });
+        let sample = |x: i32, y: i32, z: i32| {
+            if !(0..HEIGHT).contains(&y) {
+                return (block::AIR, if y < 0 { 0 } else { 15 }, 0);
+            }
+            let index = (z - z0 + 1) as usize * STRIDE + (x - x0 + 1) as usize;
+            let Some((chunk, col)) = columns[index] else {
+                return (block::AIR, 15, 0);
+            };
+            let i = col + y as usize * CHUNK_USIZE * CHUNK_USIZE;
+            (chunk.data[i], chunk.sky_light[i], chunk.block_light[i])
+        };
+        let definitions = &*crate::blocks::BLOCKS;
+        let block_def = |id: u8| &definitions[id as usize];
+
+        const AO_F: [f32; 4] = [0.50, 0.68, 0.84, 1.0];
+        // Face definitions: (dir, shade, role, corners in [0..1] CCW looking from outside)
+        type Face = ([i32; 3], f32, FaceRole, [[f32; 3]; 4], [[i32; 3]; 2]);
+        const FACES: [Face; 6] = [
+            // -X
+            (
+                [-1, 0, 0],
+                0.65,
+                FaceRole::Side,
+                [
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [0.0, 1.0, 0.0],
+                    [0.0, 1.0, 1.0],
+                ],
+                [[0, 0, 1], [0, 1, 0]],
+            ),
+            // +X
+            (
+                [1, 0, 0],
+                0.65,
+                FaceRole::Side,
+                [
+                    [1.0, 0.0, 1.0],
+                    [1.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                    [1.0, 1.0, 0.0],
+                ],
+                [[0, 0, -1], [0, 1, 0]],
+            ),
+            // -Y
+            (
+                [0, -1, 0],
+                0.50,
+                FaceRole::Bottom,
+                [
+                    [0.0, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 1.0],
+                ],
+                [[1, 0, 0], [0, 0, 1]],
+            ),
+            // +Y
+            (
+                [0, 1, 0],
+                1.00,
+                FaceRole::Top,
+                [
+                    [0.0, 1.0, 1.0],
+                    [1.0, 1.0, 1.0],
+                    [0.0, 1.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                ],
+                [[1, 0, 0], [0, 0, -1]],
+            ),
+            // -Z
+            (
+                [0, 0, -1],
+                0.82,
+                FaceRole::Side,
+                [
+                    [1.0, 0.0, 0.0],
+                    [0.0, 0.0, 0.0],
+                    [1.0, 1.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ],
+                [[-1, 0, 0], [0, 1, 0]],
+            ),
+            // +Z
+            (
+                [0, 0, 1],
+                0.82,
+                FaceRole::Side,
+                [
+                    [0.0, 0.0, 1.0],
+                    [1.0, 0.0, 1.0],
+                    [0.0, 1.0, 1.0],
+                    [1.0, 1.0, 1.0],
+                ],
+                [[1, 0, 0], [0, 1, 0]],
+            ),
+        ];
+
+        let tint = |shade: f32, ao: f32| {
+            let v = shade * ao;
+            [v, v, v, 1.0]
+        };
+
+        for y in 0..=max_y {
+            for lz in 0..CHUNK_USIZE {
+                for lx in 0..CHUNK_USIZE {
+                    let data_z = if address.flip_z {
+                        CHUNK_USIZE - 1 - lz
+                    } else {
+                        lz
+                    };
+                    let id = c.data[Chunk::idx(lx, y, data_z)];
+                    if id == block::AIR {
+                        continue;
+                    }
+                    let def = block_def(id);
+                    let wx = x0 + lx as i32;
+                    let wy = y as i32;
+                    let wz = z0 + lz as i32;
+
+                    // Cross-quad vegetation / torch
+                    if def.cross {
+                        let [u0, v0, u1, v1] = tile_uv(block_tile_index(id, FaceRole::Side));
+                        let (sl, bl) = self.get_light(wx, wy, wz);
+                        let col = tint(0.95, 1.0);
+                        let h = def.cross_height;
+                        let fx = wx as f32;
+                        let fy = wy as f32;
+                        let fz = wz as f32;
+                        let uvs = [[u0, v1], [u1, v1], [u0, v0], [u1, v0]];
+                        // Two crossed diagonals (rendered via main-atlas alpha-cutout material with cull_mode: None)
+                        for &(p0, p1) in &[
+                            ([fx + 0.12, fy, fz + 0.12], [fx + 0.88, fy, fz + 0.88]),
+                            ([fx + 0.88, fy, fz + 0.12], [fx + 0.12, fy, fz + 0.88]),
+                        ] {
+                            let q1 = [p0, p1, [p0[0], fy + h, p0[2]], [p1[0], fy + h, p1[2]]];
+                            out.cutout.light.extend(
+                                [voxel_light(sl as f32 / 15.0, bl as f32 / 15.0, def.light); 4],
+                            );
+                            out.cutout
+                                .push_quad(q1, [0.0, 1.0, 0.0], uvs, [col; 4], false);
+                        }
+                        continue;
+                    }
+
+                    // Non-full shaped blocks
+                    if def.shape.is_some() {
+                        let meta = self.get_meta(wx, wy, wz);
+                        let boxes = get_shape_boxes(id, meta, Some(self), wx, wy, wz);
+                        let pair = if id == block::CHEST {
+                            get_chest_pair(self, wx, wy, wz)
+                        } else {
+                            None
+                        };
+                        let (sl, bl) = self.get_light(wx, wy, wz);
+                        for b in boxes {
+                            for (fi, &(dir, shade, role, corners, _)) in FACES.iter().enumerate() {
+                                if (b.skip_mask & (1 << fi)) != 0 {
+                                    continue;
+                                }
+                                let tile = if id == block::CHEST {
+                                    crate::textures::chest_tile(meta, dir, pair)
+                                } else {
+                                    block_tile_index(id, role)
+                                };
+                                let [u0, v0, u1, v1] = tile_uv(tile);
+                                let col = tint(shade, 1.0);
+                                out.opaque.light.extend(
+                                    [voxel_light(sl as f32 / 15.0, bl as f32 / 15.0, def.light); 4],
+                                );
+                                let mut pts = [[0.0_f32; 3]; 4];
+                                for ci in 0..4 {
+                                    let c0 = corners[ci];
+                                    pts[ci] = [
+                                        wx as f32 + if c0[0] > 0.5 { b.x1 } else { b.x0 },
+                                        wy as f32 + if c0[1] > 0.5 { b.y1 } else { b.y0 },
+                                        wz as f32 + if c0[2] > 0.5 { b.z1 } else { b.z0 },
+                                    ];
+                                }
+                                let uvs = [[u0, v1], [u1, v1], [u0, v0], [u1, v0]];
+                                let nrm = [dir[0] as f32, dir[1] as f32, dir[2] as f32];
+                                out.opaque.push_quad(pts, nrm, uvs, [col; 4], false);
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Standard cube or fluid
+                    let is_water = id == block::WATER;
+                    let is_lava = id == block::LAVA;
+                    let is_foliage = def.foliage;
+                    let leaf_slot = if is_foliage {
+                        leaf_slot_for_block(id)
+                    } else {
+                        0
+                    };
+                    let (leaf_hash, leaf_tint) = if is_foliage {
+                        let h = ((wx.wrapping_mul(374_761_393))
+                            ^ (wy.wrapping_mul(668_265_263))
+                            ^ (wz.wrapping_mul(2_147_483_647)))
+                            as u32;
+                        let shade_var = 0.95 + ((h & 255) as f32 / 255.0) * 0.10;
+                        let warm_var = (((h >> 8) & 255) as f32 / 255.0 - 0.5) * 0.04;
+                        (
+                            h,
+                            [
+                                shade_var * (1.0 + warm_var),
+                                shade_var * (1.0 + warm_var * 0.35),
+                                shade_var * (1.0 - warm_var * 0.7),
+                            ],
+                        )
+                    } else {
+                        (0u32, [1.0, 1.0, 1.0])
+                    };
+                    let mut leaf_exposed = false;
+                    let mut leaf_solid_below = false;
+                    let mut leaf_max_sky = 0u8;
+                    let mut leaf_max_blk = 0u8;
+
+                    let target = if is_foliage {
+                        &mut out.leaves
+                    } else if def.transparent && !is_lava {
+                        &mut out.transparent
+                    } else {
+                        &mut out.opaque
+                    };
+
+                    let mut fluid_h = None;
+
+                    for &(dir, shade, role, corners, tangents) in &FACES {
+                        let nx = wx + dir[0];
+                        let ny = wy + dir[1];
+                        let nz = wz + dir[2];
+                        let (nb, f_sky, f_blk) = sample(nx, ny, nz);
+                        let ndef = block_def(nb);
+
+                        // Face culling
+                        let nb_full_opaque =
+                            !ndef.transparent && !ndef.foliage && ndef.shape.is_none();
+                        let mut leaf_shell = true;
+                        if is_foliage {
+                            if nb_full_opaque {
+                                if dir[1] == -1 {
+                                    leaf_solid_below = true;
+                                }
+                                continue;
+                            }
+                            if ndef.foliage {
+                                if (dir[0] + dir[1] + dir[2]) <= 0 {
+                                    continue;
+                                }
+                                leaf_shell = false;
+                            } else {
+                                leaf_exposed = true;
+                            }
+                        } else if def.transparent {
+                            if nb == id {
+                                continue;
+                            }
+                            // Beyond the full-mesh boundary, the distant mesh
+                            // continues the sea at the same level. A missing
+                            // column is not an air pocket. Its vertical face
+                            // would blend over the ocean all the way to the bed.
+                            if is_water && dir[1] == 0 && wy <= self.terrain.config.sea_level {
+                                let index =
+                                    (nz - z0 + 1) as usize * STRIDE + (nx - x0 + 1) as usize;
+                                if columns[index].is_none() {
+                                    continue;
+                                }
+                            }
+                            if nb_full_opaque && !((is_water || is_lava) && dir == [0, 1, 0]) {
+                                continue;
+                            }
+                        } else if nb_full_opaque {
+                            continue;
+                        }
+
+                        let [u0, v0, u1, v1] = if is_foliage {
+                            leaf_cube_uv(leaf_slot)
+                        } else {
+                            tile_uv(block_tile_index(id, role))
+                        };
+                        let uvs = [[u0, v1], [u1, v1], [u0, v0], [u1, v0]];
+                        let nrm = [dir[0] as f32, dir[1] as f32, dir[2] as f32];
+                        let face_shade = if is_foliage {
+                            0.78 + shade * 0.22
+                        } else {
+                            shade
+                        };
+
+                        let mut pts = [[0.0_f32; 3]; 4];
+                        let mut cols = [[1.0_f32; 4]; 4];
+                        let mut aos = [3u8; 4];
+                        let mut lights = [[0.0; 2]; 4];
+
+                        if (is_water || is_lava) && fluid_h.is_none() {
+                            fluid_h = Some(fluid_corner_heights(self, wx, wy, wz, id));
+                        }
+                        if is_foliage && leaf_shell {
+                            leaf_max_sky = leaf_max_sky.max(f_sky);
+                            leaf_max_blk = leaf_max_blk.max(f_blk);
+                        }
+
+                        for ci in 0..4 {
+                            let cc = corners[ci];
+                            let mut py = cc[1];
+                            if let Some(fh) = fluid_h {
+                                if py > 0.5 {
+                                    let idx = (if cc[0] > 0.5 { 1 } else { 0 })
+                                        + (if cc[2] > 0.5 { 2 } else { 0 });
+                                    py = fh[idx];
+                                }
+                            }
+                            pts[ci] = [wx as f32 + cc[0], wy as f32 + py, wz as f32 + cc[2]];
+
+                            if self.smooth_lighting && !is_lava {
+                                // Tangent signs for this corner: ci 0=(-,-), 1=(+,-), 2=(-,+), 3=(+,+)
+                                let su = if (ci & 1) != 0 { 1 } else { -1 };
+                                let sv = if (ci & 2) != 0 { 1 } else { -1 };
+                                let t1 = [
+                                    tangents[0][0] * su,
+                                    tangents[0][1] * su,
+                                    tangents[0][2] * su,
+                                ];
+                                let t2 = [
+                                    tangents[1][0] * sv,
+                                    tangents[1][1] * sv,
+                                    tangents[1][2] * sv,
+                                ];
+
+                                let (b1, sl1, bl1) = sample(nx + t1[0], ny + t1[1], nz + t1[2]);
+                                let (b2, sl2, bl2) = sample(nx + t2[0], ny + t2[1], nz + t2[2]);
+                                let (bc, slc, blc) = sample(
+                                    nx + t1[0] + t2[0],
+                                    ny + t1[1] + t2[1],
+                                    nz + t1[2] + t2[2],
+                                );
+                                let s1 = !block_def(b1).transparent;
+                                let s2 = !block_def(b2).transparent;
+                                let co = !block_def(bc).transparent;
+                                let ao = if s1 && s2 {
+                                    0
+                                } else {
+                                    3 - (s1 as u8 + s2 as u8 + co as u8)
+                                };
+                                aos[ci] = ao;
+
+                                let mut sky_sum = f_sky as f32;
+                                let mut blk_sum = f_blk as f32;
+                                let mut cnt = 1.0_f32;
+                                if !s1 {
+                                    sky_sum += sl1 as f32;
+                                    blk_sum += bl1 as f32;
+                                    cnt += 1.0;
+                                }
+                                if !s2 {
+                                    sky_sum += sl2 as f32;
+                                    blk_sum += bl2 as f32;
+                                    cnt += 1.0;
+                                }
+                                if !(s1 && s2) && !co {
+                                    sky_sum += slc as f32;
+                                    blk_sum += blc as f32;
+                                    cnt += 1.0;
+                                }
+                                let l_sky = sky_sum / (cnt * 15.0);
+                                let l_blk = blk_sum / (cnt * 15.0);
+                                lights[ci] = voxel_light(l_sky, l_blk, def.light);
+                                cols[ci] = tint(face_shade, AO_F[ao as usize]);
+                            } else {
+                                lights[ci] = voxel_light(
+                                    f_sky as f32 / 15.0,
+                                    f_blk as f32 / 15.0,
+                                    def.light,
+                                );
+                                cols[ci] = tint(face_shade, 1.0);
+                            }
+                            if is_foliage {
+                                for (ch, factor) in cols[ci].iter_mut().zip(leaf_tint) {
+                                    *ch *= factor;
+                                }
+                            }
+                        }
+                        if is_water {
+                            let mut depth = 1;
+                            while depth < WATER_TINT_DEPTH
+                                && sample(wx, wy - depth, wz).0 == block::WATER
+                            {
+                                depth += 1;
+                            }
+                            let tint = water_tint(depth);
+                            for color in &mut cols {
+                                for (channel, factor) in color.iter_mut().zip(tint) {
+                                    *channel *= factor;
+                                }
+                            }
+                        }
+                        target.light.extend(lights);
+                        let flip_diag = (aos[0] + aos[3]) > (aos[1] + aos[2]);
+                        target.push_quad(pts, nrm, uvs, cols, flip_diag);
+                    }
+
+                    // Better Leaves fluffy crossed diagonal fronds on exposed leaf blocks
+                    if is_foliage && leaf_exposed {
+                        let frond_a = leaf_frond_uv(leaf_slot, false);
+                        let frond_b = leaf_frond_uv(leaf_slot, true);
+                        let cell_i = Chunk::idx(lx, y, data_z);
+                        let f_sky = leaf_max_sky.max(c.sky_light[cell_i]) as f32 / 15.0;
+                        let f_blk = leaf_max_blk.max(c.block_light[cell_i]) as f32 / 15.0;
+                        let y_top = wy as f32 + 1.3125;
+                        let y_bot = if leaf_solid_below {
+                            wy as f32
+                        } else {
+                            wy as f32 - 0.1875
+                        };
+                        let fcx = wx as f32 + 0.5;
+                        let fcz = wz as f32 + 0.5;
+                        let yaw_jitter = (((leaf_hash >> 16) & 255) as f32 / 255.0 - 0.5) * 0.34;
+                        let flip_a = ((leaf_hash >> 24) & 1) != 0;
+                        let flip_b = ((leaf_hash >> 25) & 1) != 0;
+                        let tilt_sign = if ((leaf_hash >> 26) & 1) != 0 {
+                            1.0_f32
+                        } else {
+                            -1.0_f32
+                        };
+
+                        for &(angle, fuv, flip_u, tilt_amt, b_top, b_bot) in &[
+                            (
+                                std::f32::consts::FRAC_PI_4 + yaw_jitter,
+                                frond_a,
+                                flip_a,
+                                0.08 * tilt_sign,
+                                0.98_f32,
+                                0.84_f32,
+                            ),
+                            (
+                                std::f32::consts::FRAC_PI_4 * 3.0 + yaw_jitter,
+                                frond_b,
+                                flip_b,
+                                -0.08 * tilt_sign,
+                                0.96_f32,
+                                0.82_f32,
+                            ),
+                        ] {
+                            let ca = angle.cos();
+                            let sa = angle.sin();
+                            let px = -sa * tilt_amt;
+                            let pz = ca * tilt_amt;
+                            let ax = fcx - ca;
+                            let az = fcz - sa;
+                            let bx2 = fcx + ca;
+                            let bz2 = fcz + sa;
+                            let (u_l, u_r) = if flip_u {
+                                (fuv.u1, fuv.u0)
+                            } else {
+                                (fuv.u0, fuv.u1)
+                            };
+                            let v_b = if leaf_solid_below {
+                                fuv.v_bot_floor
+                            } else {
+                                fuv.v_bot_air
+                            };
+                            let v_t = fuv.v_top;
+                            let pts = [
+                                [ax - px, y_bot, az - pz],
+                                [bx2 - px, y_bot, bz2 - pz],
+                                [ax + px, y_top, az + pz],
+                                [bx2 + px, y_top, bz2 + pz],
+                            ];
+                            let uvs = [[u_l, v_b], [u_r, v_b], [u_l, v_t], [u_r, v_t]];
+                            let mut ct = tint(b_top, 1.0);
+                            let mut cb = tint(b_bot, 1.0);
+                            out.leaves.light.extend([[f_sky, f_blk]; 4]);
+                            for k in 0..3 {
+                                ct[k] *= leaf_tint[k];
+                                cb[k] *= leaf_tint[k];
+                            }
+                            out.leaves.push_quad(
+                                pts,
+                                [0.0, 1.0, 0.0],
+                                uvs,
+                                [cb, cb, ct, ct],
+                                false,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        Some(out)
+    }
+
+    pub fn is_crop_or_sapling_or_leaf(id: u8) -> bool {
+        id == block::CROP1 || id == block::CROP2 || is_sapling_block(id) || is_leaves_block(id)
+    }
+}
+
+impl BlockAccess for World {
+    fn get_block(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.get_block_raw(x, y, z)
+    }
+
+    fn get_meta(&self, x: i32, y: i32, z: i32) -> u8 {
+        let p = surface_block(x, z, self.terrain.surface_size.unwrap_or_default());
+        let meta = self.meta.get(&(p.x, y, p.z)).copied().unwrap_or(0);
+        if p.flip_z {
+            mirror_block_facing(self.get_block_raw(p.x, y, p.z), meta)
+        } else {
+            meta
+        }
+    }
+
+    fn surface_size(&self) -> Option<i32> {
+        self.terrain.surface_size
+    }
+}
+
+impl FluidWorld for World {
+    fn set_block_and_meta(&mut self, x: i32, y: i32, z: i32, id: u8, meta: u8) {
+        self.set_block(x, y, z, id, meta);
+    }
+}

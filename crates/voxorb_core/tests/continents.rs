@@ -1,0 +1,166 @@
+use voxorb_core::{
+    block_ids::block,
+    galaxy::{Galaxy, MAX_PLANET_SIZE, SIZE_STEP},
+    planets::{Generation, PlanetTerrain, PlanetType, HOME_X, HOME_Z},
+    shapes::BlockAccess,
+    world::World,
+};
+
+fn home(seed: i32) -> PlanetTerrain {
+    let galaxy = Galaxy::new(seed);
+    let body = galaxy.home_system().find_body("p2").unwrap();
+    assert_eq!(body.size_blocks, 153_600);
+    assert_eq!(body.config.generation, Generation::Continents);
+    PlanetTerrain::new(body.seed, body.config, Some(body.size_blocks))
+}
+
+#[test]
+fn extra_size_range_is_reachable_only_on_new_life_planets() {
+    assert_eq!(MAX_PLANET_SIZE, 2_304_000);
+    let mut above_legacy = false;
+    for seed in 0..24 {
+        let new = Galaxy::new(seed);
+        let old = Galaxy::with_generation(seed, Generation::Legacy);
+        for (system, prior) in new.starter_systems.iter().zip(&old.starter_systems) {
+            for b in &system.planets {
+                assert_eq!(b.size_blocks % SIZE_STEP, 0);
+                assert!(b.size_blocks <= MAX_PLANET_SIZE);
+                let before = prior.find_body(&b.id).unwrap();
+                assert!(before.size_blocks <= 2_048_000);
+                if b.config.planet_type == PlanetType::Life && system.id != "home" {
+                    above_legacy |= b.size_blocks > 2_048_000;
+                } else {
+                    assert_eq!(b.size_blocks, before.size_blocks);
+                }
+            }
+            for moon in &system.moons {
+                assert_eq!(moon.config.generation, Generation::Continents);
+            }
+        }
+    }
+    assert!(above_legacy);
+}
+
+#[test]
+fn planet_wide_survey_includes_ice_and_weights_by_surface_area() {
+    let mut ratios = Vec::new();
+    for seed in [12345, 9, 42, -1] {
+        let terrain = home(seed);
+        let sea = terrain.config.sea_level;
+        assert!(terrain.height_at(HOME_X, HOME_Z) > sea);
+        let mut wet = 0.;
+        let mut total = 0.;
+        let mut deep = 0;
+        let mut trench = 0;
+        for z in (-76_000..76_800).step_by(1600) {
+            let area = (z as f64 * std::f64::consts::PI / 153_600.).cos();
+            for x in (-76_400..76_800).step_by(800) {
+                let depth = sea - terrain.life_polar_unfrozen_height_at(x, z);
+                total += area;
+                if depth > 0 {
+                    wet += area;
+                }
+                if depth >= 32 {
+                    deep += 1;
+                }
+                if depth >= 65 {
+                    trench += 1;
+                }
+            }
+        }
+        let ratio = wet / total;
+        assert!((0.40..=0.75).contains(&ratio), "seed {seed}, water {ratio}");
+        assert!(deep > 1200 && trench > 20);
+        ratios.push(ratio);
+    }
+    assert!(ratios[2] - ratios[1] > 0.15);
+}
+
+#[test]
+fn freezing_keeps_river_lake_and_ocean_names_distinct() {
+    let t = home(12345);
+    for (x, z, expected) in [
+        (-74_843, 75_504, "冰封河道"),
+        (1_957, 78_095, "冰封河道"), // same block on the reflected polar chart
+        (-74_833, 75_504, "冰封河道"),
+        (-74_843, 75_513, "冰封河道"), // one block of ice all the way to the bed
+        (1_278, 55_900, "冰封湖泊"),
+        (-8_824, 56_192, "冰封海洋"),
+    ] {
+        let col = t.column_at(x, z);
+        assert_eq!(col.biome_name, expected, "{x}, {z}");
+        assert!(col.has_ice_cap);
+        assert_eq!(col.surface_block, block::ICE);
+        assert_eq!(col.height, t.config.sea_level);
+        assert_eq!(
+            col.height - col.ice_depth - col.under_water_depth,
+            t.life_polar_unfrozen_height_at(x, z)
+        );
+    }
+    let river = t.column_at(1_957, 78_095);
+    assert_eq!((river.ice_depth, river.under_water_depth), (1, 3));
+    // A channel crossing an existing inlet must not rename the inlet.
+    let mut config = t.config;
+    config.generation = Generation::Legacy;
+    let legacy = PlanetTerrain::new(t.seed, config, t.surface_size);
+    assert_eq!(legacy.column_at(-74_843, 75_504).biome_name, "冰封河道");
+    assert_eq!(legacy.column_at(-849, -74_252).biome_name, "冰封海洋");
+}
+
+#[test]
+fn open_ocean_landings_have_a_continuous_water_column_and_a_clear_horizon() {
+    let mut world = World::new(home(12345));
+    let sea = world.terrain.config.sea_level;
+    for region in ["热带海洋", "温带海洋", "冰封海洋"] {
+        let (x, z, _) = world.find_nearest_region(8., 8., region).unwrap();
+        let col = world.terrain.column_at(x, z);
+        assert_eq!(col.biome_name, region);
+        let bed = world.terrain.life_polar_unfrozen_height_at(x, z);
+        assert!(sea - bed >= 32);
+        let (_, y, _) = world.find_teleport_landing(x, z);
+        assert!(y > sea as f32);
+        for h in bed + 1..=sea - col.ice_depth {
+            assert_eq!(world.get_block(x, h, z), block::WATER);
+        }
+        if region == "冰封海洋" {
+            assert_eq!(world.get_block(x, sea, z), block::ICE);
+        }
+        // Sample independently of the search grid, including beyond the far clip.
+        for dz in (-2048..=2048).step_by(43) {
+            for dx in (-2048..=2048).step_by(43) {
+                if dx * dx + dz * dz <= 2048 * 2048 {
+                    assert!(world.terrain.life_polar_unfrozen_height_at(x + dx, z + dz) < sea);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn water_surface_ends_without_a_vertical_wall_at_the_distant_mesh() {
+    let mut world = World::new(home(12345));
+    let (x, z, _) = world.find_nearest_region(8., 8., "热带海洋").unwrap();
+    let (cx, cz) = (x.div_euclid(16), z.div_euclid(16));
+    world.ensure_chunk(cx, cz);
+    let surface = world.build_chunk_mesh(cx, cz, 1.).unwrap().transparent;
+    assert_eq!(surface.positions.len(), 16 * 16 * 4);
+    assert!(surface.normals.iter().all(|n| *n == [0., 1., 0.]));
+    assert!(surface.colors.iter().all(|c| c[2] > c[1] && c[1] > c[0]));
+}
+
+#[test]
+fn new_continents_wrap_at_the_date_line_and_over_the_poles() {
+    let t = home(12345);
+    for z in [-76_800, -60_000, -5_020, 0, 38_522, 76_799] {
+        let west = t.column_at(-76_800, z);
+        let east = t.column_at(76_800, z);
+        assert_eq!(
+            (west.height, west.biome_name),
+            (east.height, east.biome_name)
+        );
+        assert!((west.height - t.height_at(76_799, z)).abs() <= 4);
+    }
+    for x in [0, 20_123, 76_799] {
+        assert_eq!(t.height_at(x, 76_805), t.height_at(x - 76_800, 76_794));
+    }
+}

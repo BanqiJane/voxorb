@@ -1,0 +1,452 @@
+//! Shared column sampling, cave carving and six-connected ore veins.
+use super::{
+    ColumnSample, PlanetTerrain, PlanetType, LAVA_LEVEL, TUNNEL_MIN_Y, TUNNEL_SETS, TUNNEL_WALL,
+};
+use crate::block_ids::block;
+use crate::noise::{hash2, hash3, lerp, ColumnNoise3D, Mulberry32};
+use crate::terrain_common::{CHUNK, DEPTH, HEIGHT};
+
+struct Field {
+    main: ColumnNoise3D,
+    seam: Option<(ColumnNoise3D, f64)>,
+}
+impl Field {
+    fn sample(&mut self, y: i32) -> f64 {
+        let a = self.main.sample(y as f64);
+        match &mut self.seam {
+            Some((b, t)) => lerp(a, b.sample(y as f64), *t),
+            None => a,
+        }
+    }
+}
+
+struct RockColumn {
+    cave: Field,
+    tubes: [(Field, Field, f64); 3],
+}
+
+impl RockColumn {
+    fn new(t: &PlanetTerrain, x: i32, z: i32) -> Self {
+        let seam = t.longitude_blend(x);
+        let field = |scale: f64, vertical: f64, ox: f64, oy: f64, oz: f64, seed: i32| {
+            let build = |x: i32| {
+                ColumnNoise3D::new(
+                    x as f64 * scale + ox,
+                    z as f64 * scale + oz,
+                    vertical,
+                    oy,
+                    t.seed ^ seed,
+                )
+            };
+            Field {
+                main: build(x),
+                seam: (seam > 0.0).then(|| (build(x - t.surface_size.unwrap()), seam)),
+            }
+        };
+        Self {
+            cave: field(0.057, 0.085, 0.0, 0.0, 0.0, 0x8034),
+            tubes: TUNNEL_SETS.map(|p| {
+                (
+                    field(p.scale, p.y_scale, p.ax, p.ay, p.az, p.a_salt),
+                    field(p.scale, p.y_scale, p.bx, p.by, p.bz, p.b_salt),
+                    p.band,
+                )
+            }),
+        }
+    }
+
+    fn tunnel(&mut self, y: i32) -> f64 {
+        let mut best = f64::INFINITY;
+        for (a, b, band) in &mut self.tubes {
+            let da = (a.sample(y) - 0.5).abs() / *band;
+            if da >= best {
+                continue;
+            }
+            let db = (b.sample(y) - 0.5).abs() / *band;
+            best = best.min(da.max(db));
+        }
+        best
+    }
+}
+
+impl PlanetTerrain {
+    pub fn tunnel_metric_at(&self, x: i32, y: i32, z: i32) -> f64 {
+        RockColumn::new(self, x, z).tunnel(y)
+    }
+
+    pub(super) fn fill_rock(
+        &self,
+        data: &mut [u8],
+        column: usize,
+        x: i32,
+        z: i32,
+        col: &ColumnSample,
+        top: i32,
+    ) {
+        let ty = self.config.planet_type;
+        let rich = matches!(ty, PlanetType::Mineral | PlanetType::Scorched);
+        let threshold = if rich {
+            0.72
+        } else if ty.is_mine_type() {
+            0.79
+        } else {
+            0.77
+        };
+        let ceiling = if rich || (ty == PlanetType::Life && col.height >= self.config.sea_level + 6)
+        {
+            col.height - (col.cover_depth + 2).max(4)
+        } else if ty.is_mine_type() {
+            top - 4
+        } else {
+            0
+        };
+        let mut fields = RockColumn::new(self, x, z);
+        let mut basalt = ColumnNoise3D::new(
+            x as f64 * 0.052 + 17.0,
+            z as f64 * 0.052 + 43.0,
+            0.043,
+            -29.0,
+            self.seed ^ 0x6b3f,
+        );
+        let mut gravel = ColumnNoise3D::new(
+            x as f64 * 0.08 + 13.0,
+            z as f64 * 0.08 + 29.0,
+            0.12,
+            -7.0,
+            self.seed ^ 0x5f2b,
+        );
+        data[column] = block::BEDROCK;
+        for y in 1..=top {
+            let i = column + y as usize * 256;
+            let deep = self.is_deepslate_at(x, y, z);
+            let mut distance = f64::INFINITY;
+            if (3..=ceiling).contains(&y) {
+                if y >= TUNNEL_MIN_Y {
+                    distance = fields.tunnel(y);
+                }
+                let density = fields.cave.sample(y);
+                let limit = threshold - if deep { 0.03 } else { 0.0 };
+                if distance < 1.0 || density > limit {
+                    if y <= LAVA_LEVEL {
+                        data[i] = block::LAVA;
+                    }
+                    continue;
+                }
+                if y <= LAVA_LEVEL + 2
+                    && density > limit - 0.035
+                    && hash3(x, y, z, self.seed ^ 0x9a31) < 0.35
+                {
+                    data[i] = block::MAGMA_BLOCK;
+                    continue;
+                }
+            }
+            data[i] = if let Some(ore) = self.ore_at(x, y, z, deep, distance < TUNNEL_WALL) {
+                ore
+            } else if y > 2
+                && (basalt.sample(y as f64) - 0.5).abs() <= 0.028
+                && hash3(x >> 2, y >> 2, z >> 2, self.seed ^ 0x9a27) < 0.42
+            {
+                block::BASALT
+            } else if y > 2 && gravel.sample(y as f64) > 0.76 {
+                block::GRAVEL
+            } else if deep {
+                block::DEEPSLATE
+            } else {
+                block::STONE
+            };
+        }
+    }
+
+    fn ore_at(&self, x: i32, y: i32, z: i32, deepslate: bool, in_wall: bool) -> Option<u8> {
+        let vein = match (self.config.planet_type, in_wall) {
+            (PlanetType::Mineral, false) => 0.075,
+            (PlanetType::Mineral, true) => 0.095,
+            (PlanetType::Scorched, false) => 0.070,
+            (PlanetType::Scorched, true) => 0.090,
+            (PlanetType::Life, false) => 0.008,
+            (PlanetType::Life, true) => 0.050,
+            (_, false) => 0.0,
+            (_, true) => 0.075,
+        };
+        if vein <= 0.0 {
+            return None;
+        }
+        let scale = if self.config.planet_type == PlanetType::Mineral {
+            3
+        } else {
+            2
+        };
+        let r = hash3(
+            x.div_euclid(scale),
+            y >> 1,
+            z.div_euclid(scale),
+            self.seed ^ 0x6957,
+        );
+        if r >= vein || hash3(x, y, z, self.seed ^ 0xb97e) >= 0.83 {
+            return None;
+        }
+        let u = r / vein;
+        let ore = match self.config.planet_type {
+            PlanetType::Mineral => {
+                if deepslate {
+                    if u < 0.075 {
+                        block::DEEPSLATE_DIAMOND_ORE
+                    } else if u < 0.2417 {
+                        block::DEEPSLATE_GOLD_ORE
+                    } else if u < 0.46 {
+                        block::DEEPSLATE_IRON_ORE
+                    } else if u < 0.64 {
+                        block::DEEPSLATE_COPPER_ORE
+                    } else if u < 0.79 {
+                        block::DEEPSLATE_ALUMINUM_ORE
+                    } else {
+                        block::DEEPSLATE_COAL_ORE
+                    }
+                } else if u < 0.1083 && y <= 54 + DEPTH {
+                    block::GOLD_ORE
+                } else if u < 0.46 {
+                    block::IRON_ORE
+                } else if u < 0.64 {
+                    block::COPPER_ORE
+                } else if u < 0.79 {
+                    block::ALUMINUM_ORE
+                } else {
+                    block::COAL_ORE
+                }
+            }
+            PlanetType::Scorched => {
+                if deepslate {
+                    if u < 0.10 {
+                        block::DEEPSLATE_DIAMOND_ORE
+                    } else if u < 0.3182 {
+                        block::DEEPSLATE_GOLD_ORE
+                    } else if u < 0.49 {
+                        block::DEEPSLATE_IRON_ORE
+                    } else if u < 0.66 {
+                        block::DEEPSLATE_COPPER_ORE
+                    } else if u < 0.80 {
+                        block::DEEPSLATE_ALUMINUM_ORE
+                    } else {
+                        block::DEEPSLATE_COAL_ORE
+                    }
+                } else if u < 0.1364 && y <= 54 + DEPTH {
+                    block::GOLD_ORE
+                } else if u < 0.49 {
+                    block::IRON_ORE
+                } else if u < 0.66 {
+                    block::COPPER_ORE
+                } else if u < 0.80 {
+                    block::ALUMINUM_ORE
+                } else {
+                    block::COAL_ORE
+                }
+            }
+            _ => {
+                if deepslate {
+                    if u < 0.0789 {
+                        block::DEEPSLATE_DIAMOND_ORE
+                    } else if u < 0.2368 {
+                        block::DEEPSLATE_GOLD_ORE
+                    } else if u < 0.48 {
+                        block::DEEPSLATE_IRON_ORE
+                    } else if u < 0.64 {
+                        block::DEEPSLATE_COPPER_ORE
+                    } else if u < 0.78 {
+                        block::DEEPSLATE_ALUMINUM_ORE
+                    } else {
+                        block::DEEPSLATE_COAL_ORE
+                    }
+                } else if u < 0.0579 && y <= 48 + DEPTH {
+                    block::GOLD_ORE
+                } else if u < 0.30 && y <= 64 + DEPTH {
+                    block::IRON_ORE
+                } else if u < 0.54 && y <= 72 + DEPTH {
+                    block::COPPER_ORE
+                } else if u < 0.74 && y <= 68 + DEPTH {
+                    block::ALUMINUM_ORE
+                } else {
+                    block::COAL_ORE
+                }
+            }
+        };
+        Some(ore)
+    }
+
+    /// Reproduce vein walks from neighboring anchors without seams.
+    pub(super) fn place_ore_veins(&self, data: &mut [u8], cx: i32, cz: i32) {
+        let x0 = cx * CHUNK;
+        let z0 = cz * CHUNK;
+        let veins: [(u8, u8, usize, f64, i32, usize, usize); 6] = [
+            (
+                block::COAL_ORE,
+                block::DEEPSLATE_COAL_ORE,
+                7,
+                1.0,
+                72 + DEPTH,
+                5,
+                9,
+            ),
+            (
+                block::IRON_ORE,
+                block::DEEPSLATE_IRON_ORE,
+                5,
+                1.0,
+                60 + DEPTH,
+                4,
+                8,
+            ),
+            (
+                block::COPPER_ORE,
+                block::DEEPSLATE_COPPER_ORE,
+                5,
+                1.0,
+                68 + DEPTH,
+                4,
+                8,
+            ),
+            (
+                block::ALUMINUM_ORE,
+                block::DEEPSLATE_ALUMINUM_ORE,
+                4,
+                1.0,
+                64 + DEPTH,
+                4,
+                7,
+            ),
+            (
+                block::GOLD_ORE,
+                block::DEEPSLATE_GOLD_ORE,
+                2,
+                1.0,
+                46 + DEPTH,
+                3,
+                6,
+            ),
+            (
+                block::DIAMOND_ORE,
+                block::DEEPSLATE_DIAMOND_ORE,
+                1,
+                0.6,
+                22 + DEPTH,
+                3,
+                5,
+            ),
+        ];
+
+        let on_wall =
+            |[x, y, z]: [i32; 3]| y >= TUNNEL_MIN_Y && self.tunnel_metric_at(x, y, z) < TUNNEL_WALL;
+        let mut place = |[x, y, z]: [i32; 3], ore: u8, deep: u8| {
+            let (lx, lz) = (x - x0, z - z0);
+            if !(0..CHUNK).contains(&lx)
+                || !(0..CHUNK).contains(&lz)
+                || !(2..HEIGHT).contains(&y)
+                || !on_wall([x, y, z])
+            {
+                return;
+            }
+            let slot = &mut data[(y * 256 + lz * CHUNK + lx) as usize];
+            match *slot {
+                block::DEEPSLATE => *slot = deep,
+                block::STONE if ore != block::DIAMOND_ORE => *slot = ore,
+                _ => {}
+            }
+        };
+        // Every neighbor repeats the same walk. Only writes to this chunk are kept.
+        for sz in cz - 1..=cz + 1 {
+            for sx in cx - 1..=cx + 1 {
+                let mut rng =
+                    Mulberry32::new((hash2(sx, sz, self.seed ^ 0x4d17) * 4294967296.0) as u32);
+                let mut random = || rng.next_f64();
+                let (bx, bz) = (sx * CHUNK, sz * CHUNK);
+                let mut ground = HEIGHT;
+                for z in (0..=CHUNK).step_by(4) {
+                    for x in (0..=CHUNK).step_by(4) {
+                        ground = ground.min(self.height_at(bx + x, bz + z));
+                    }
+                }
+                for (ore, deep, count, chance, max_y, min_len, max_len) in veins {
+                    if chance < 1.0 && random() >= chance {
+                        continue;
+                    }
+                    for _ in 0..count {
+                        let ceiling = max_y.min((ground - 24).max(6)) as f64;
+                        let steps = min_len + (random() * (max_len - min_len + 1) as f64) as usize;
+                        let mut dir = [
+                            random() * 2.0 - 1.0,
+                            (random() * 2.0 - 1.0) * 0.6,
+                            random() * 2.0 - 1.0,
+                        ];
+                        normalize(&mut dir);
+                        let anchor = (0..6).find_map(|_| {
+                            let x = bx as f64 + random() * CHUNK as f64;
+                            let z = bz as f64 + random() * CHUNK as f64;
+                            let y = 5.0 + random() * (ceiling - 5.0);
+                            let point = [x, y, z];
+                            on_wall(floor(point)).then_some(point)
+                        });
+                        let Some(mut pos) = anchor else {
+                            continue;
+                        };
+                        let mut cell = floor(pos);
+                        let mut misses = 0;
+                        for _ in 0..steps {
+                            if misses >= 2 {
+                                break;
+                            }
+                            if on_wall(cell) {
+                                misses = 0;
+                                place(cell, ore, deep);
+                                if random() < 0.55 {
+                                    let mut neighbor = cell;
+                                    // The order of the axis and sign draws affects every vein.
+                                    let axis = (random() * 3.0) as usize;
+                                    let sign = if random() < 0.5 { -1 } else { 1 };
+                                    neighbor[axis] += sign;
+                                    place(neighbor, ore, deep);
+                                }
+                            } else {
+                                misses += 1;
+                            }
+                            for (d, s) in dir.iter_mut().zip([0.5, 0.32, 0.5]) {
+                                *d += (random() - 0.5) * s;
+                            }
+                            normalize(&mut dir);
+                            for i in 0..3 {
+                                pos[i] += dir[i];
+                            }
+                            if pos[1] < 3.0 {
+                                pos[1] = 3.0;
+                                dir[1] = dir[1].abs();
+                            }
+                            if pos[1] > ceiling {
+                                pos[1] = ceiling;
+                                dir[1] = -dir[1].abs();
+                            }
+                            // Fill each intermediate voxel on a diagonal step.
+                            let next = floor(pos);
+                            for i in [0, 2, 1] {
+                                if next[i] != cell[i] {
+                                    cell[i] = next[i];
+                                    place(cell, ore, deep);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn floor(point: [f64; 3]) -> [i32; 3] {
+    point.map(|v| v.floor() as i32)
+}
+
+fn normalize(v: &mut [f64; 3]) {
+    let len = v[0].hypot(v[1]).hypot(v[2]);
+    if len > 0.0 {
+        for d in v {
+            *d /= len;
+        }
+    }
+}

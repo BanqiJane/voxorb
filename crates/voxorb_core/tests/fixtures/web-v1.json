@@ -1,0 +1,103 @@
+{
+  "v": 1,
+  "latestSeed": 12345,
+  "galaxies": {
+    "12345": {
+      "revision": 1,
+      "simulationSeconds": 45.25,
+      "current": {
+        "systemId": "home",
+        "bodyId": "p2"
+      },
+      "waypoint": {
+        "systemId": "home",
+        "planetId": "p5"
+      },
+      "traveler": {
+        "inventory": [
+          {
+            "id": 256,
+            "count": 6
+          },
+          null,
+          {
+            "id": 112,
+            "count": 1,
+            "dur": 48
+          }
+        ],
+        "armor": [
+          {
+            "id": 148,
+            "count": 1,
+            "dur": 17
+          },
+          null,
+          null,
+          null
+        ],
+        "settings": {
+          "renderDist": 3,
+          "fov": 80,
+          "minimap": false,
+          "passiveSpawn": false
+        },
+        "player": {
+          "hp": 16,
+          "air": 12,
+          "gamemode": "creative",
+          "slotIndex": 2
+        }
+      },
+      "surfaces": {
+        "home/p2": {
+          "time": 0.65,
+          "edits": {
+            "-1|2": {
+              "14,165,0": 39,
+              "13,165,0": 41,
+              "12,165,0": 70
+            }
+          },
+          "meta": {
+            "-1|2": {
+              "14,165,0": 2
+            }
+          },
+          "containers": {
+            "-2,165,32": [
+              {
+                "id": 257,
+                "count": 9
+              }
+            ]
+          },
+          "signs": {
+            "-3,165,32": "青屿\n矿场\n铜和铝"
+          },
+          "boats": [
+            {
+              "x": 10.5,
+              "y": 108.1,
+              "z": -6.75,
+              "yaw": 1.1
+            }
+          ],
+          "persistentLeaves": [
+            "-4,165,32"
+          ],
+          "player": {
+            "x": -76796.5,
+            "y": 155,
+            "z": 76759.5,
+            "polarChart": true,
+            "yaw": 0.5,
+            "pitch": -0.8,
+            "flying": true,
+            "roll": 0.2
+          }
+        }
+      }
+    }
+  }
+}
