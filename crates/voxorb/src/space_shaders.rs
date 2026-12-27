@@ -2,7 +2,7 @@
 
 //! Custom Bevy 0.15 WGSL materials for realistic orbital planets & volumetric atmospheric scattering:
 //! - `PlanetSurfaceMaterial`: planetary surface shader
-//!   (256x128 terrain map + 3D procedural micro-detail + drifting 3D clouds + Fresnel rim + real-time eclipse cones)
+//!   (terrain atlas and polar caps + 3D micro-detail + drifting clouds + Fresnel rim + real-time eclipse cones)
 //! - `AtmosphereMaterial`: volumetric atmosphere mesh shader
 //!   (analytical ray-sphere optical-depth Rayleigh scattering with seamless outside & inside-atmosphere flight)
 //! - `build_z_pole_sphere`: Z-pole UV sphere aligning 1:1 with `body_orientation` and `surface_coordinates`.
@@ -55,6 +55,7 @@ pub struct PlanetUniforms {
     pub eclipse_tint_sun_ang: Vec4,
     pub flags: Vec4,
     pub detail: Vec4,
+    pub detail_grid: Vec4,
     pub occluders: [Vec4; 5],
 }
 
@@ -67,6 +68,8 @@ pub struct PlanetSurfaceMaterial {
     pub surface_map: Handle<Image>,
     #[texture(3)]
     pub detail_map: Handle<Image>,
+    #[texture(4)]
+    pub polar_map: Handle<Image>,
 }
 
 impl Material for PlanetSurfaceMaterial {

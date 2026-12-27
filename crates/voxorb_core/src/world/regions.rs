@@ -2,7 +2,7 @@
 //! actually crossed and reconstruct the surrounding patch when teleporting.
 
 use super::World;
-use crate::planets::{Generation, PlanetTerrain, PlanetType};
+use crate::planets::{PlanetTerrain, PlanetType};
 use crate::surface_topology::surface_block;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
@@ -27,7 +27,7 @@ fn sample_step(terrain: &PlanetTerrain, name: &str) -> i32 {
         | "砾石山顶" => 1,
         "热带海洋" | "温带海洋" | "冰封海洋"
             if terrain.config.planet_type == PlanetType::Life
-                && terrain.config.generation == Generation::Continents =>
+                && terrain.config.generation.has_continents() =>
         {
             200
         }

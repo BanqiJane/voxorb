@@ -2,6 +2,7 @@
 //! oak boats, item drops, and the third-person player model.
 
 use crate::state::{GameSession, SceneMode};
+use crate::tools::ToolModels;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssetUsages;
@@ -196,7 +197,14 @@ fn setup_entity_render_assets(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    // Share the colored mesh pipeline with tools so the first equip in
+    // third person doesn't have to wait for another shader variant.
+    let mut cube = Mesh::from(Cuboid::new(1.0, 1.0, 1.0));
+    cube.insert_attribute(
+        Mesh::ATTRIBUTE_COLOR,
+        vec![[1.0_f32; 4]; cube.count_vertices()],
+    );
+    let cube = meshes.add(cube);
     let quad = meshes.add(Rectangle::new(1.0, 1.0));
     let hurt_mat = materials.add(StandardMaterial {
         base_color: Color::srgb(1.0, 0.22, 0.22),
@@ -1075,8 +1083,12 @@ fn sync_drop_models(
     session: Res<GameSession>,
     (mut assets, mut materials): (ResMut<EntityRenderAssets>, ResMut<Assets<StandardMaterial>>),
     mut store: ResMut<DropModelStore>,
-    mut tf_q: Query<&mut Transform>,
-    mut mat_q: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    tools: Res<ToolModels>,
+    mut models: Query<(
+        &mut Transform,
+        &mut Mesh3d,
+        &mut MeshMaterial3d<StandardMaterial>,
+    )>,
 ) {
     if session.scene != SceneMode::Surface {
         for (e, _) in store.entries.drain(..) {
@@ -1085,16 +1097,27 @@ fn sync_drop_models(
         return;
     }
 
+    let appearance =
+        |id, assets: &mut EntityRenderAssets, materials: &mut Assets<StandardMaterial>| {
+            if let Some(mesh) = tools.meshes.get(&id) {
+                (mesh.clone(), tools.material.clone())
+            } else {
+                (
+                    assets.cube.clone(),
+                    assets.color_mat(materials, display_color(id)),
+                )
+            }
+        };
     let want = session.drops.drops.len();
     while store.entries.len() < want {
         let idx = store.entries.len();
         let id = session.drops.drops[idx].id;
-        let mat = assets.color_mat(&mut materials, display_color(id));
+        let (mesh, mat) = appearance(id, &mut assets, &mut materials);
         let e = commands
             .spawn((
-                Mesh3d(assets.cube.clone()),
+                Mesh3d(mesh),
                 MeshMaterial3d(mat),
-                Transform::from_scale(Vec3::splat(0.28)),
+                drop_pose(&session.drops.drops[idx], tools.meshes.contains_key(&id)),
             ))
             .id();
         store.entries.push((e, id));
@@ -1106,20 +1129,31 @@ fn sync_drop_models(
     }
 
     for (d, (e, cached_id)) in session.drops.drops.iter().zip(store.entries.iter_mut()) {
-        if *cached_id != d.id {
-            *cached_id = d.id;
-            let mat = assets.color_mat(&mut materials, display_color(d.id));
-            if let Ok(mut mm) = mat_q.get_mut(*e) {
-                mm.0 = mat;
+        if let Ok((mut tf, mut mesh, mut mat)) = models.get_mut(*e) {
+            if *cached_id != d.id {
+                *cached_id = d.id;
+                (mesh.0, mat.0) = appearance(d.id, &mut assets, &mut materials);
+                commands
+                    .entity(*e)
+                    .remove::<bevy::render::primitives::Aabb>();
             }
-        }
-        if let Ok(mut tf) = tf_q.get_mut(*e) {
-            let bob = (d.spin * 1.5).sin() * 0.06;
-            tf.translation = Vec3::new(d.x, d.y + 0.18 + bob, d.z);
-            tf.rotation = Quat::from_rotation_y(d.spin);
-            tf.scale = Vec3::splat(0.28);
+            *tf = drop_pose(d, tools.meshes.contains_key(&d.id));
         }
     }
+}
+
+fn drop_pose(d: &voxorb_core::drops::ItemDrop, tool: bool) -> Transform {
+    let bob = (d.spin * 1.5).sin() * 0.06;
+    let mut tf = Transform::from_xyz(d.x, d.y + 0.18 + bob, d.z)
+        .with_rotation(Quat::from_rotation_y(d.spin));
+    if tool {
+        tf.rotate_local_z(-0.58);
+        tf.translation -= tf.rotation * Vec3::Y * 0.046;
+        tf.scale = Vec3::splat(0.86);
+    } else {
+        tf.scale = Vec3::splat(0.28);
+    }
+    tf
 }
 
 // ============================================================
@@ -1134,6 +1168,7 @@ struct PlayerRig {
     leg_l: Entity,
     leg_r: Entity,
     walk_phase: f32,
+    held: Option<(Entity, u16)>,
 }
 
 #[derive(Resource, Default)]
@@ -1290,6 +1325,7 @@ fn spawn_player_rig(
         leg_l,
         leg_r,
         walk_phase: 0.0,
+        held: None,
     }
 }
 
@@ -1297,7 +1333,11 @@ fn sync_player_model(
     mut commands: Commands,
     time: Res<Time>,
     session: Res<GameSession>,
-    (mut assets, mut materials): (ResMut<EntityRenderAssets>, ResMut<Assets<StandardMaterial>>),
+    (mut assets, mut materials, tools): (
+        ResMut<EntityRenderAssets>,
+        ResMut<Assets<StandardMaterial>>,
+        Res<ToolModels>,
+    ),
     mut store: ResMut<PlayerModelStore>,
     mut tf_q: Query<&mut Transform>,
     mut vis_q: Query<&mut Visibility>,
@@ -1324,6 +1364,35 @@ fn sync_player_model(
     }
 
     let p = &session.player;
+    let selected = p.inventory.slots[p.selected_slot]
+        .as_ref()
+        .map(|s| s.id)
+        .filter(|id| tools.meshes.contains_key(id));
+    if rig.held.map(|(_, id)| id) != selected {
+        if let Some((entity, _)) = rig.held.take() {
+            commands.entity(entity).despawn_recursive();
+        }
+        if let Some(id) = selected {
+            let mut pose = Transform::from_xyz(0., -0.56, -0.06).with_scale(Vec3::splat(1.55));
+            if voxorb_core::blocks::item_def(id).is_some_and(|def| def.bucket) {
+                pose.rotation = Quat::from_rotation_x(-0.58);
+                pose.translation -= pose.rotation * (pose.scale * crate::tools::BUCKET_GRIP);
+            } else {
+                pose.rotation = Quat::from_rotation_z(-0.42)
+                    * Quat::from_rotation_x(-1.24)
+                    * Quat::from_rotation_y(-0.54);
+            }
+            let entity = commands
+                .spawn((
+                    Mesh3d(tools.meshes[&id].clone()),
+                    MeshMaterial3d(tools.material.clone()),
+                    pose,
+                ))
+                .id();
+            commands.entity(rig.arm_r).add_child(entity);
+            rig.held = Some((entity, id));
+        }
+    }
     let dt = time.delta_secs().min(0.1);
     let speed = p.vx.hypot(p.vz);
     let in_boat = p.mounted_boat.is_some();
@@ -1361,6 +1430,11 @@ fn sync_player_model(
         tf.rotation = Quat::from_rotation_x(arm_l);
     }
     if let Ok(mut tf) = tf_q.get_mut(rig.arm_r) {
-        tf.rotation = Quat::from_rotation_x(arm_r);
+        let angle = if selected.is_some() {
+            0.58 + arm_r * 0.35 - 0.48 * (p.swing_timer * std::f32::consts::PI).sin()
+        } else {
+            arm_r
+        };
+        tf.rotation = Quat::from_rotation_x(angle);
     }
 }

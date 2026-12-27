@@ -32,10 +32,7 @@ fn output_directory() -> PathBuf {
     path
 }
 
-#[test]
-#[ignore = "requires a graphics adapter and a desktop session"]
-fn desktop_scenes() {
-    let dir = output_directory();
+fn desktop_app(dir: &std::path::Path) -> App {
     let mut opts = launch::Launch::default();
     opts.save = dir.join("voyages.json");
     opts.mode = Some(GameMode::Creative);
@@ -53,8 +50,177 @@ fn desktop_scenes() {
     app.sub_app_mut(RenderApp)
         .add_systems(Render, include_egui_in_capture.in_set(RenderSet::Prepare));
     app.insert_resource(bevy::winit::WinitSettings::game())
-        .insert_resource(Output(dir.clone()))
-        .add_systems(Last, visit_scenes);
+        .insert_resource(Output(dir.to_owned()));
+    app
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and a desktop session"]
+fn desktop_tools() {
+    let dir = output_directory();
+    let mut app = desktop_app(&dir);
+    // Drive both projections before PostUpdate, as an OS resize would.
+    // Mutating Window in Last would resize the target after camera updates.
+    app.add_systems(First, resize_tool_window);
+    app.add_systems(Last, tool_frames);
+    assert!(!app.run().is_error());
+    let read = |name: &str| {
+        image::open(dir.join(format!("{name}.png")))
+            .unwrap()
+            .into_rgb8()
+    };
+    let empty = read("empty");
+    for name in [
+        "pick", "axe", "sword", "spade", "hoe", "pail", "lava", "wood", "swing",
+    ] {
+        let frame = read(name);
+        let changed = (290..575)
+            .flat_map(|y| (735..1180).map(move |x| (x, y)))
+            .filter(|&(x, y)| frame.get_pixel(x, y)[2].abs_diff(empty.get_pixel(x, y)[2]) > 30)
+            .count();
+        assert!(changed > 900, "missing {name} model ({changed} pixels)");
+    }
+    // Detect the blue steel of the idle pick against the green terrain.
+    // A stale projection or a clipped head can otherwise pass a whole-frame check.
+    for (name, aspect) in [("narrow", 4. / 3.), ("wide", 21. / 9.)] {
+        let frame = read(name);
+        let (w, h) = frame.dimensions();
+        assert!((w as f32 / h as f32 - aspect).abs() < 0.01);
+        let mut steel = 0;
+        let mut right = 0;
+        for y in h * 2 / 5..h * 7 / 10 {
+            for x in w * 3 / 5..w {
+                let [r, _, b] = frame.get_pixel(x, y).0;
+                if b > 135 && b.saturating_sub(r) > 12 {
+                    steel += 1;
+                    right = right.max(x);
+                }
+            }
+        }
+        assert!(
+            steel > 900 && right < w - 10,
+            "missing or cropped pick in {name}"
+        );
+    }
+    println!("{}", dir.display());
+}
+
+fn resize_tool_window(
+    mut frame: Local<u32>,
+    mut windows: Query<(Entity, &mut Window), With<bevy::window::PrimaryWindow>>,
+    mut resized: EventWriter<bevy::window::WindowResized>,
+) {
+    *frame += 1;
+    let width = match *frame {
+        405 => 960.,
+        440 => 1680.,
+        _ => return,
+    };
+    let (window, mut target) = windows.single_mut();
+    target.resolution.set(width, 720.);
+    resized.send(bevy::window::WindowResized {
+        window,
+        width,
+        height: 720.,
+    });
+}
+
+fn tool_frames(
+    mut frame: Local<u32>,
+    mut commands: Commands,
+    out: Res<Output>,
+    mut exit: EventWriter<AppExit>,
+    mut session: ResMut<GameSession>,
+    mut ui: ResMut<UiState>,
+) {
+    use voxorb_core::{block_ids::item::*, blocks::ItemStack, perspective::Perspective};
+    *frame += 1;
+    session.simulation_seconds = 12.;
+    if ui.modal == ActiveModal::Pause {
+        ui.modal = ActiveModal::None;
+    }
+    if *frame == 1 {
+        session.player.pitch = -0.2;
+        let ids = [
+            IRON_PICKAXE,
+            DIAMOND_AXE,
+            DIAMOND_SWORD,
+            IRON_SHOVEL,
+            STONE_HOE,
+            IRON_BUCKET_WATER,
+            WOOD_PICKAXE,
+            IRON_BUCKET_LAVA,
+        ];
+        for (i, id) in ids.into_iter().enumerate() {
+            session.player.inventory.slots[i] =
+                Some(ItemStack::new(id, 1, [185, 183].get(i).copied()));
+        }
+        session.player.selected_slot = 8;
+    }
+    let mut capture = |name: &str| {
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(out.0.join(format!("{name}.png"))));
+    };
+    match *frame {
+        50 => capture("empty"),
+        51..=242 => {
+            let n = (*frame - 51) as usize;
+            session.player.selected_slot = n / 24;
+            if n % 24 == 23 {
+                capture(
+                    [
+                        "pick", "axe", "sword", "spade", "hoe", "pail", "wood", "lava",
+                    ][n / 24],
+                );
+            }
+        }
+        243 => session.player.selected_slot = 0,
+        264..=268 => session.player.swing_timer = 0.56,
+        269 => capture("swing"),
+        274 => session.perspective = Perspective::ThirdFront,
+        290 => capture("third"),
+        305 => {
+            session.perspective = Perspective::First;
+            let p = &session.player;
+            let (x, y, z, yaw) = (p.x - p.yaw.sin() * 2.9, p.y, p.z - p.yaw.cos() * 2.9, p.yaw);
+            session.drops.spawn_drop(x, y + 0.5, z, DIAMOND_PICKAXE, 1);
+            let d = session.drops.drops.last_mut().unwrap();
+            d.vx = 0.;
+            d.vz = 0.;
+            d.spin = yaw - 0.95;
+        }
+        341 => capture("drop"),
+        350 => {
+            ui.modal = ActiveModal::Inventory { workbench: false };
+            ui.show_item_library = true;
+            ui.library_category = 2;
+        }
+        362 => capture("tools"),
+        370 => {
+            ui.modal = ActiveModal::None;
+            session.player.set_mode(GameMode::Survival);
+            session.player.hp = 14;
+            session.player.air = 4.;
+            session.player.selected_slot = 1;
+        }
+        398 => capture("survival"),
+        405 => session.player.selected_slot = 0,
+        435 => capture("narrow"),
+        470 => capture("wide"),
+        490 => {
+            exit.send(AppExit::Success);
+        }
+        _ => {}
+    }
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and a desktop session"]
+fn desktop_scenes() {
+    let dir = output_directory();
+    let mut app = desktop_app(&dir);
+    app.add_systems(Last, visit_scenes);
     assert!(!app.run().is_error());
     for name in [
         "surface",
@@ -77,6 +243,9 @@ fn desktop_scenes() {
         "resurfaced",
         "space",
         "rotation",
+        "pole-positive",
+        "pole-negative",
+        "polar-detail",
     ] {
         let path = dir.join(format!("{name}.png"));
         let img = image::open(&path).unwrap().into_rgb8();
@@ -85,7 +254,17 @@ fn desktop_scenes() {
             colors.insert(p.0);
         }
         assert!(colors.len() > 64, "blank {name} frame");
-        if ["surface", "low", "high", "resurfaced"].contains(&name) {
+        if [
+            "surface",
+            "low",
+            "high",
+            "resurfaced",
+            "pole-positive",
+            "pole-negative",
+            "polar-detail",
+        ]
+        .contains(&name)
+        {
             assert!(colors.len() > 700, "terrain missing from {name} frame");
         }
         if name == "underground" {
@@ -234,8 +413,8 @@ fn visit_scenes(
         316 => {
             // The HUD samples the block under the camera, even past a pole.
             settings.apply_quality(GraphicsQuality::Medium);
-            session.player.x = 1957.36;
-            session.player.z = 78095.41;
+            session.player.x = -68772.64;
+            session.player.z = 80199.41;
             session.player.y = 130.8;
             session.player.pitch = -0.44;
             session.player.yaw = -1.71;
@@ -281,7 +460,38 @@ fn visit_scenes(
         612 => capture("space"),
         617 => session.space.observation_rate = Some(12),
         659 => capture("rotation"),
-        672 => {
+        665 | 683 | 701 => {
+            // Observe each cap in summer, then descend over the frozen river.
+            use voxorb_core::{
+                orbits::body_orientation,
+                planet_frame::{
+                    orbit_radius_at_height, space_planet_radius, surface_frame, vector_heading,
+                },
+                space_navigation::{space_planet_entry_radius, space_planet_position},
+            };
+            let time = if *frame == 683 { 1650. } else { 750. };
+            let body = &session.current_body;
+            let center = space_planet_position(&session.current_system, body, time);
+            let q = body_orientation(&session.current_system, body, time);
+            let half = body.size_blocks as f64 / 2.;
+            let (x, z, r) = match *frame {
+                665 => (0., half, space_planet_radius(body) * 1.65),
+                683 => (0., -half, space_planet_radius(body) * 1.65),
+                _ => (8027., 73400., orbit_radius_at_height(body, 580.)),
+            };
+            let normal = surface_frame(x, z, body.size_blocks as f64, Some(q)).normal;
+            let (yaw, pitch) = vector_heading(normal.scale(-1.));
+            session.space.nearest_clearance = r - space_planet_entry_radius(body);
+            session.simulation_seconds = time;
+            session.space.observation_rate = Some(0);
+            session.space.pos = center + normal.scale(r);
+            session.space.yaw = yaw;
+            session.space.pitch = pitch;
+        }
+        679 => capture("pole-positive"),
+        697 => capture("pole-negative"),
+        760 => capture("polar-detail"),
+        770 => {
             exit.send(AppExit::Success);
         }
         _ => {}
@@ -515,6 +725,27 @@ fn desktop_flight() {
         println!("{other} boundary mean RGB delta {mean:.3}");
         assert!(mean < 6.);
     }
+    for name in ["polar-219", "polar-179", "polar-168", "polar-153"] {
+        let img = frame(name);
+        // The same sand bar stays in the upper right as the orbital patch
+        // gives way to the voxel mesh. Haze adds blue at the highest pose.
+        let sand = (115..310)
+            .flat_map(|y| (780..970).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let [r, _, b] = img.get_pixel(x, y).0;
+                r.saturating_add(10) > b
+            })
+            .count();
+        assert!(sand > 1000, "shore shifted in {name}: {sand}");
+        if name != "polar-219" {
+            // This region was empty sky outside the diagonal strip.
+            let edges = (480..580)
+                .flat_map(|y| (850..1150).map(move |x| (x, y)))
+                .filter(|&(x, y)| img.get_pixel(x, y)[0].abs_diff(img.get_pixel(x + 1, y)[0]) > 2)
+                .count();
+            assert!(edges > 500, "missing polar terrain in {name}: {edges}");
+        }
+    }
 }
 
 fn flight_frames(
@@ -608,6 +839,25 @@ fn flight_frames(
         }
         395 => capture("return"),
         407 => {
+            // Descend over the reflected chart beyond the north pole.
+            s.player.set_mode(GameMode::Spectator);
+            s.player.x = -882.;
+            s.player.z = 86630.;
+            s.player.y = 323.;
+            s.player.pitch = -1.51;
+            s.player.yaw = 1.16;
+            s.player.roll = 0.;
+            s.player.vy = 0.;
+            s.simulation_seconds = 204.3;
+        }
+        495 => capture("polar-219"),
+        500 => s.player.y = 283.,
+        506 => capture("polar-179"),
+        510 => s.player.y = 272.,
+        516 => capture("polar-168"),
+        520 => s.player.y = 257.,
+        526 => capture("polar-153"),
+        532 => {
             let options = launch::Launch::parse(["--planet".to_string(), "scorched".to_string()])
                 .unwrap()
                 .unwrap();
@@ -641,8 +891,8 @@ fn flight_frames(
             }
             assert!(s.sun_dir.y < -0.5);
         }
-        491 => capture("scorched"),
-        505 => {
+        616 => capture("scorched"),
+        630 => {
             exit.send(AppExit::Success);
         }
         _ => {}

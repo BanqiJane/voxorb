@@ -12,6 +12,8 @@
 - **无缝地表—大气—轨道飞行**：在地面按 **F** 升空并持续爬升，高层大气中会自然浮现弧形地平线、体积大气散射与星空，平滑过渡至 3D 球形行星与星际航行视角，无需加载切换界面。
 - **统一星区天文系统**：太阳方向、地表投影、昼夜交替、卫星潮汐锁定与实时日食/凌日遮挡共享同一星区时钟；内置无限 3D 星区星图与真实比例 2D 恒星系轨道图。
 - **完整体素生存与建造**：支持生存、创造、旁观三种模式，包含 2×2 / 3×3 合成、熔炼与配方书、水与岩浆流体反应、地下洞穴与瀑布、生物生态、木船航海、容器与告示牌。
+- **立体物品图标**　背包、快捷栏和配方书里的方块采用斜俯视视角，同时展示顶面和两个侧面。原木能看到年轮，箱子能看到锁扣，半砖和楼梯各有不同的轮廓。
+- **工具与手持动作**　镐、斧、铲、剑、锄和桶在第一人称、第三人称和掉落时共用立体模型。按 **E → 物品库 → 工具** 可按材质查找，悬停查看用途和耐久。快捷栏用金框标出当前物品，耐久条在剩余一半时变黄、剩余两成时变红。
 - **集显友好的分级视距与光照**：完整区块模拟与简化远景解耦，远景距离最高可调至 64 区块（约 1024 格）；支持方块 BFS 光照、太阳投影与手持/掉落物动态光源。
 - **零外部依赖单文件运行**：纹理图集与 WGSL 着色器均编译内嵌至可执行文件，运行时无需浏览器、Node.js 或网络连接。
 
@@ -52,7 +54,15 @@ cargo run --release -- --debug --seed 88888 --mode creative
 
 修改源码后需退出游戏重新运行，Cargo 会自动增量编译本地改动。
 
-## 探索新版青屿的大洋
+## 探索青屿的两极
+
+编译 Release 版本后，双击 [青屿极地版.cmd](青屿极地版.cmd) 可使用种子 `12345` 开始独立进度，存档位于 `saves/spherical-poles.json`。再次启动会继续该存档。
+
+新星区的六类星球都使用球面三维噪声生成极地。南北纬 57.6° 至 70° 之间逐渐过渡，70° 以外完全按球面位置计算地形和地表材质。轨道视角在两极使用独立的正射投影，避免经线汇聚造成的放射状条纹。
+
+已有星区沿用存档中的地形版本和方块改动，同样使用新的轨道投影。旧版地形中的狭长海岸可能仍然保留。
+
+## 探索青屿的大洋
 
 已有旧存档时，双击 [青屿大洋版.cmd](青屿大洋版.cmd) 即可在独立存档 `saves/continents.json` 中体验种子 `12345` 的新版青屿大陆与大洋地形，再次双击会继续该进度；直接打开 `voxorb.exe` 仍读取默认存档。也可通过命令行启动：
 
@@ -172,7 +182,7 @@ cargo run --release -- --debug --seed 88888 --mode creative
 | [Cargo.toml](Cargo.toml) | Cargo 工作区配置，具体依赖版本锁定在 `Cargo.lock` |
 | [crates/voxorb_core](crates/voxorb_core/src/lib.rs) | 独立于 Bevy 的纯 Rust 模拟引擎：区块、光照、星区轨道、日食、流体、合成、生物、船只、角色与存档 |
 | [crates/voxorb](crates/voxorb/src/main.rs) | 原生桌面端客户端：窗口与输入、第一人称手持模型、中文 egui 界面、地表与太空渲染及 WGSL 着色器 |
-| [crates/voxorb/assets](crates/voxorb/assets/) | 内嵌的 16×16 像素方块图集与物品图标图集 |
+| [crates/voxorb/assets](crates/voxorb/assets/) | 16×16 方块纹理与手持物品轮廓、48×48 物品栏图标（`inventory.png`）和 96×96 工具图标 |
 | [crates/voxorb_core/tests](crates/voxorb_core/tests/) | 地形、大陆、轨道、矿物、配方、跨极点拓扑与存档兼容性的自动化回归测试 |
 | [crates/voxorb_core/tests/fixtures](crates/voxorb_core/tests/fixtures/) | 固定回归测试样本数据 |
 
@@ -182,11 +192,12 @@ cargo run --release -- --debug --seed 88888 --mode creative
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
 cargo test --locked --workspace
+cargo test --locked --release -p voxorb desktop_tools -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_scenes -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_flight -- --ignored --nocapture
 ```
 
-常规单元测试无需图形窗口。最后两条命令会在图形桌面上运行 Bevy 端到端渲染验证（使用独立测试存档），截图输出至 `target\render-test\<进程号>-<时间戳>\`。
+常规单元测试无需图形窗口。最后三条命令分别验证工具、游戏场景和飞行画面，需要图形桌面。测试使用独立存档，截图输出至 `target\render-test\<进程号>-<时间戳>\`。
 
 如需测量本机帧率表现，可通过 `VOXORB_BENCH` 指定预设（支持 `low`、`low-far`、`medium`、`high`、`12`、`cap`、`far`、`ground`）：
 

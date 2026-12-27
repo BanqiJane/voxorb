@@ -5,8 +5,7 @@ use crate::blocks::{block_def, light_emit, light_opacity};
 use crate::container::Container;
 use crate::leaf_textures::{leaf_cube_uv, leaf_frond_uv, leaf_slot_for_block};
 use crate::planets::{
-    life_region_band, regions_for_planet_type, Generation, PlanetTerrain, RegionGroup, HOME_X,
-    HOME_Z,
+    life_region_band, regions_for_planet_type, PlanetTerrain, RegionGroup, HOME_X, HOME_Z,
 };
 use crate::shapes::mirror_block_facing;
 use crate::shapes::{get_chest_pair, get_shape_boxes, BlockAccess};
@@ -728,7 +727,7 @@ impl World {
         target_region: &str,
         excluded: &RegionMask,
     ) -> Option<(i32, i32, i32)> {
-        if self.terrain.config.generation == Generation::Continents
+        if self.terrain.config.generation.has_continents()
             && self.terrain.config.planet_type == crate::planets::PlanetType::Life
             && matches!(target_region, "热带海洋" | "温带海洋" | "冰封海洋")
         {

@@ -14,6 +14,8 @@ struct PlanetUniforms {
     // x = occluder_count (as f32), y = is_scorched (0 or 1), z = sim_time, w = contrast_boost
     flags: vec4<f32>,
     detail: vec4<f32>,
+    // xy = polar east axis or eye longitude, z = east scale adjustment, w = approach fade
+    detail_grid: vec4<f32>,
     // Up to 5 celestial occluders in local body space: xyz = relative center, w = radius
     occluders: array<vec4<f32>, 5>,
 };
@@ -22,6 +24,7 @@ struct PlanetUniforms {
 @group(2) @binding(1) var surface_map: texture_2d<f32>;
 @group(2) @binding(2) var surface_sampler: sampler;
 @group(2) @binding(3) var detail_map: texture_2d<f32>;
+@group(2) @binding(4) var polar_map: texture_2d<f32>;
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -141,17 +144,42 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let relief = noise3(n * 5.4 + vec3<f32>(2.9, 7.3, 1.6), map_seed);
     let albedo_mod = 0.78 + 0.44 * detail + (0.42 + contrast * 0.48) * (relief - 0.5)
         + (0.18 + contrast * 0.36) * (crater - 0.5);
-    var ground = textureSample(surface_map, surface_sampler, in.surface_uv).rgb * albedo_mod;
+    var albedo = textureSample(surface_map, surface_sampler, in.surface_uv).rgb;
+    // A square grid per pole keeps both texel axes finite as longitude
+    // collapses. The two halves of polar_map correspond to -Z and +Z.
+    if abs(n.z) > 0.89 {
+        let uv = vec2<f32>(n.x * 0.5 + select(0.25, 0.75, n.z > 0.0), n.y + 0.5);
+        let cap = textureSampleLevel(polar_map, surface_sampler, uv, 0.0).rgb;
+        albedo = mix(albedo, cap, smoothstep(0.89, 0.94, abs(n.z)));
+    }
+    var ground = albedo * albedo_mod;
 
-    // A local equirectangular patch follows the same block chart as the
-    // terrain below. Blend to the global atlas as it approaches the limb.
+    // Negative scale denotes an orthographic detail patch in the near hemisphere.
     var local_weight = 0.0;
     if u.detail.w > 0.0 {
         var chart = in.surface_uv - u.detail.xy;
-        chart.x -= round(chart.x);
-        let offset = chart * u.detail.z;
+        if u.detail.z < 0.0 {
+            chart = n.xy - u.detail.xy;
+        } else {
+            chart.x -= round(chart.x);
+        }
+        let offset = chart * abs(u.detail.z);
         local_weight = (1.0 - smoothstep(0.27, 0.49, length(offset))) * u.detail.w;
-        let sample = textureSampleLevel(detail_map, surface_sampler, offset + 0.5, 0.0).rgb;
+        var sample = textureSampleLevel(detail_map, surface_sampler, offset + 0.5, 0.0).rgb;
+        let grid = u.detail_grid;
+        if grid.w > 0.0 {
+            // Resample about the observer, not the patch anchor (which jumps
+            // when a new tile arrives). Cross-fade colors so a reflected
+            // longitude never interpolates through a zero-width map.
+            let east = in.surface_uv.x - grid.x;
+            var shift = vec2<f32>(east - round(east), 0.0);
+            if u.detail.z < 0.0 {
+                shift = grid.xy * dot(n.xy - eye_dir.xy, grid.xy);
+            }
+            let aligned = (chart + shift * grid.z) * abs(u.detail.z);
+            let voxel = textureSampleLevel(detail_map, surface_sampler, aligned + 0.5, 0.0).rgb;
+            sample = mix(sample, voxel, grid.w * (1.0 - smoothstep(0.40, 0.49, length(aligned))));
+        }
         ground = mix(ground, sample * albedo_mod, local_weight);
     }
 

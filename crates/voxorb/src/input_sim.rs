@@ -915,20 +915,10 @@ pub(crate) fn step_space_flight(session: &mut GameSession, input: MoveInput, dt:
     session.space.close_altitude = close_body.as_ref().map(|c| c.3).unwrap_or(f64::INFINITY);
 
     // Maintain continuous surface chart reference during close approach
-    let chart_ref = |chart: &Option<(String, String, f64, f64)>, sid: &str, bid: &str| {
-        chart.as_ref().and_then(|(cs, cb, cx, cz)| {
-            if cs == sid && cb == bid {
-                Some((*cx, *cz))
-            } else {
-                None
-            }
-        })
-    };
-
     if let Some((ref cb, bp, _, _)) = close_body {
         let orient = body_orientation(&sys, cb, t_prev);
         let rel = orient.unrotate(session.space.pos.sub(bp));
-        let cref = chart_ref(&session.space.surface_chart, &sys.id, &cb.id);
+        let cref = session.space.chart_reference(&sys.id, &cb.id);
         let (sx, sz) = surface_coordinates(rel, cb.size_blocks as f64, cref);
         session.space.surface_chart = Some((sys.id.clone(), cb.id.clone(), sx, sz));
     }
@@ -994,7 +984,7 @@ pub(crate) fn step_space_flight(session: &mut GameSession, input: MoveInput, dt:
     if let Some((ref cb, bp, _, _)) = close_body {
         if blend < 1.0 {
             let orient = body_orientation(&sys, cb, t_prev);
-            let cref = chart_ref(&session.space.surface_chart, &sys.id, &cb.id);
+            let cref = session.space.chart_reference(&sys.id, &cb.id);
             let pose = space_to_surface(
                 cb,
                 bp,
@@ -1121,7 +1111,7 @@ pub(crate) fn step_space_flight(session: &mut GameSession, input: MoveInput, dt:
         }
         carry_view(&mut session.space, carry_axis, carry_spin * frac);
         let orient = body_orientation(&sys, &body, contact_t);
-        let cref = chart_ref(&session.space.surface_chart, &sys.id, &body.id);
+        let cref = session.space.chart_reference(&sys.id, &body.id);
         let mut entry = space_to_surface(
             &body,
             contact_center,
@@ -1175,7 +1165,7 @@ pub(crate) fn step_space_flight(session: &mut GameSession, input: MoveInput, dt:
             let orient_now = body_orientation(&sys, &cb, t_next);
             let rel_now = session.space.pos.sub(center_now);
             let fixed = orient_now.unrotate(rel_now);
-            let cref = chart_ref(&session.space.surface_chart, &sys.id, &cb.id);
+            let cref = session.space.chart_reference(&sys.id, &cb.id);
             let (x, z) = surface_coordinates(fixed, cb.size_blocks as f64, cref);
 
             // Predict landing coordinates along relative velocity if descending

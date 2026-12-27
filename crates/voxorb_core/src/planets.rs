@@ -3,13 +3,15 @@
 
 mod continents;
 use continents::Continents;
+mod surface_noise;
+use surface_noise::NoisePoint;
 mod trees;
 pub use trees::DistantTree;
 mod underground;
 mod waterfalls;
 
 use crate::block_ids::block;
-use crate::noise::{fbm_2d, hash2, hash3, lerp, smooth};
+use crate::noise::{hash2, hash3, lerp, smooth};
 use crate::surface_topology::surface_block;
 use crate::terrain_common::{CHUNK, CHUNK_VOLUME, DEPTH, HEIGHT};
 use serde::{Deserialize, Serialize};
@@ -154,6 +156,15 @@ pub enum Generation {
     #[default]
     Legacy,
     Continents,
+    SphericalPoles,
+}
+
+impl Generation {
+    pub const CURRENT: Self = Self::SphericalPoles;
+
+    pub fn has_continents(self) -> bool {
+        matches!(self, Self::Continents | Self::SphericalPoles)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -299,7 +310,7 @@ pub fn create_planet(
     }
 
     PlanetConfig {
-        generation: Generation::Continents,
+        generation: Generation::CURRENT,
         planet_type,
         richness,
         sea_level,
@@ -573,86 +584,89 @@ fn smooth01(v: f64) -> f64 {
 }
 
 #[inline]
-fn frozen_relief_at(x: f64, z: f64, seed: i32) -> f64 {
-    let basin = fbm_2d(x * 0.004 + 59.0, z * 0.004 - 93.0, seed ^ 0x4c2f, 4);
-    let ridge =
-        1.0 - (2.0 * fbm_2d(x * 0.014 - 71.0, z * 0.011 + 45.0, seed ^ 0x86d3, 3) - 1.0).abs();
-    let drift = fbm_2d(x * 0.032 + 26.0, z * 0.032 + 57.0, seed ^ 0x73e5, 2) - 0.5;
+fn frozen_relief_at(p: NoisePoint, seed: i32) -> f64 {
+    let basin = p.scale(0.004).offset(59.0, -93.0).fbm(seed ^ 0x4c2f, 4);
+    let ridge = 1.0
+        - (2.0
+            * p.stretch(0.014, 0.011)
+                .offset(-71.0, 45.0)
+                .fbm(seed ^ 0x86d3, 3)
+            - 1.0)
+            .abs();
+    let drift = p.scale(0.032).offset(26.0, 57.0).fbm(seed ^ 0x73e5, 2) - 0.5;
     (basin - 0.48) * 62.0 + drift * 10.0 + ridge.powi(3) * (basin - 0.34).max(0.0) * 115.0
 }
 
 #[inline]
-fn frozen_river_offset_at(x: f64, z: f64, seed: i32) -> f64 {
-    fbm_2d(x * 0.011 + 95.0, z * 0.008 - 67.0, seed ^ 0x1ede, 2) - 0.5
+fn frozen_river_offset_at(p: NoisePoint, seed: i32) -> f64 {
+    p.stretch(0.011, 0.008)
+        .offset(95.0, -67.0)
+        .fbm(seed ^ 0x1ede, 2)
+        - 0.5
 }
 
 #[inline]
-fn snow_line_offset_at(x: f64, z: f64, seed: i32) -> f64 {
-    (fbm_2d(x * 0.021 - 63.0, z * 0.021 + 41.0, seed ^ 0x3b91, 2) - 0.5) * 8.0
+fn snow_line_offset_at(p: NoisePoint, seed: i32) -> f64 {
+    (p.scale(0.021).offset(-63.0, 41.0).fbm(seed ^ 0x3b91, 2) - 0.5) * 8.0
 }
 
 #[inline]
-fn life_warp(x: f64, z: f64, seed: i32) -> (f64, f64) {
-    let warp_x = (fbm_2d(x * 0.003 + 17.0, z * 0.003 - 31.0, seed ^ 0x3b71, 2) - 0.5) * 56.0;
-    let warp_z = (fbm_2d(x * 0.003 - 43.0, z * 0.003 + 23.0, seed ^ 0x6d93, 2) - 0.5) * 56.0;
-    (x + warp_x, z + warp_z)
+fn life_warp(p: NoisePoint, seed: i32) -> NoisePoint {
+    let warp_x = (p.scale(0.003).offset(17.0, -31.0).fbm(seed ^ 0x3b71, 2) - 0.5) * 56.0;
+    let warp_z = (p.scale(0.003).offset(-43.0, 23.0).fbm(seed ^ 0x6d93, 2) - 0.5) * 56.0;
+    p.offset(warp_x, warp_z)
 }
 
 #[inline]
-fn shore_patch_at(x: f64, z: f64, seed: i32) -> f64 {
-    fbm_2d(x * 0.038 + 83.0, z * 0.038 - 49.0, seed ^ 0x47c3, 2)
+fn shore_patch_at(p: NoisePoint, seed: i32) -> f64 {
+    p.scale(0.038).offset(83.0, -49.0).fbm(seed ^ 0x47c3, 2)
 }
 
 #[inline]
-fn shore_rock_at(x: f64, z: f64, seed: i32) -> f64 {
-    fbm_2d(x * 0.056 - 27.0, z * 0.056 + 91.0, seed ^ 0xa31f, 2)
+fn shore_rock_at(p: NoisePoint, seed: i32) -> f64 {
+    p.scale(0.056).offset(-27.0, 91.0).fbm(seed ^ 0xa31f, 2)
 }
 
 #[inline]
-fn seabed_gravel_at(x: f64, z: f64, seed: i32) -> f64 {
-    fbm_2d(x * 0.045 - 37.0, z * 0.045 + 83.0, seed ^ 0x3c7f, 2)
+fn seabed_gravel_at(p: NoisePoint, seed: i32) -> f64 {
+    p.scale(0.045).offset(-37.0, 83.0).fbm(seed ^ 0x3c7f, 2)
 }
 
 #[inline]
-fn mountain_gravel_at(x: f64, z: f64, seed: i32) -> f64 {
-    fbm_2d(x * 0.037 + 71.0, z * 0.037 - 43.0, seed ^ 0x6a1d, 3)
+fn mountain_gravel_at(p: NoisePoint, seed: i32) -> f64 {
+    p.scale(0.037).offset(71.0, -43.0).fbm(seed ^ 0x6a1d, 3)
 }
 
 #[inline]
-fn mineral_rock_at(x: f64, z: f64, seed: i32) -> f64 {
-    fbm_2d(x * 0.004 + 31.0, z * 0.004 + 17.0, seed ^ 0x8e4b, 3)
+fn mineral_rock_at(p: NoisePoint, seed: i32) -> f64 {
+    p.scale(0.004).offset(31.0, 17.0).fbm(seed ^ 0x8e4b, 3)
 }
 
 #[inline]
-fn scorched_rock_at(x: f64, z: f64, seed: i32) -> f64 {
-    fbm_2d(x * 0.0032 + 29.0, z * 0.0032 - 73.0, seed ^ 0x7c4f, 2)
+fn scorched_rock_at(p: NoisePoint, seed: i32) -> f64 {
+    p.scale(0.0032).offset(29.0, -73.0).fbm(seed ^ 0x7c4f, 2)
 }
 
 #[inline]
-fn scorched_patch_at(x: f64, z: f64, seed: i32) -> f64 {
-    fbm_2d(x * 0.009 - 47.0, z * 0.009 + 61.0, seed ^ 0x2d9b, 2)
+fn scorched_patch_at(p: NoisePoint, seed: i32) -> f64 {
+    p.scale(0.009).offset(-47.0, 61.0).fbm(seed ^ 0x2d9b, 2)
 }
 
 #[inline]
-fn scorched_vent_at(x: f64, z: f64, seed: i32) -> f64 {
-    fbm_2d(x * 0.015 + 83.0, z * 0.015 - 31.0, seed ^ 0x9e27, 2)
+fn scorched_vent_at(p: NoisePoint, seed: i32) -> f64 {
+    p.scale(0.015).offset(83.0, -31.0).fbm(seed ^ 0x9e27, 2)
 }
 
 #[inline]
-fn polar_edge_noise_at(x: f64, z: f64, seed: i32) -> f64 {
-    fbm_2d(x * 0.0085 + 31.0, z * 0.0085 - 57.0, seed ^ 0x4e91, 3) - 0.5
+fn climate_edge_noise_at(p: NoisePoint, seed: i32) -> f64 {
+    p.scale(0.0020).offset(-37.0, 71.0).fbm(seed ^ 0x5d1b, 2) - 0.5
 }
 
 #[inline]
-fn climate_edge_noise_at(x: f64, z: f64, seed: i32) -> f64 {
-    fbm_2d(x * 0.0020 - 37.0, z * 0.0020 + 71.0, seed ^ 0x5d1b, 2) - 0.5
-}
-
-#[inline]
-fn life_biome_warp_at(x: f64, z: f64, seed: i32) -> (f64, f64) {
-    let wx = (fbm_2d(x * 0.0020 + 41.0, z * 0.0020 - 67.0, seed ^ 0x4a7d, 2) - 0.5) * 180.0;
-    let wz = (fbm_2d(x * 0.0020 - 59.0, z * 0.0020 + 29.0, seed ^ 0x91c3, 2) - 0.5) * 180.0;
-    (x + wx, z + wz)
+fn life_biome_warp_at(p: NoisePoint, seed: i32) -> NoisePoint {
+    let wx = (p.scale(0.0020).offset(41.0, -67.0).fbm(seed ^ 0x4a7d, 2) - 0.5) * 180.0;
+    let wz = (p.scale(0.0020).offset(-59.0, 29.0).fbm(seed ^ 0x91c3, 2) - 0.5) * 180.0;
+    p.offset(wx, wz)
 }
 
 #[inline]
@@ -661,30 +675,31 @@ fn stretch_biome_noise(value: f64) -> f64 {
 }
 
 #[inline]
-fn life_moisture_at(x: f64, z: f64, seed: i32) -> f64 {
-    let (wx, wz) = life_biome_warp_at(x, z, seed);
-    stretch_biome_noise(fbm_2d(
-        wx * 0.00145 + 113.0,
-        wz * 0.00145 - 145.0,
-        seed ^ 0xbd27,
-        2,
-    ))
+fn life_moisture_at(p: NoisePoint, seed: i32) -> f64 {
+    let warped = life_biome_warp_at(p, seed);
+    stretch_biome_noise(
+        warped
+            .scale(0.00145)
+            .offset(113.0, -145.0)
+            .fbm(seed ^ 0xbd27, 2),
+    )
 }
 
 #[inline]
-fn life_variant_at(x: f64, z: f64, seed: i32) -> f64 {
-    let (wx, wz) = life_biome_warp_at(x, z, seed ^ 0x1357);
-    stretch_biome_noise(fbm_2d(
-        wx * 0.00165 - 83.0,
-        wz * 0.00165 + 47.0,
-        seed ^ 0x2e6f,
-        2,
-    ))
+fn life_variant_at(p: NoisePoint, seed: i32) -> f64 {
+    let warped = life_biome_warp_at(p, seed ^ 0x1357);
+    stretch_biome_noise(
+        warped
+            .scale(0.00165)
+            .offset(-83.0, 47.0)
+            .fbm(seed ^ 0x2e6f, 2),
+    )
 }
 
 // Each lattice point hosts a small, offset pool. Its reach including jitter
 // and shoreline noise stays below the spacing, so four candidates suffice.
-fn swamp_pool_at(x: f64, z: f64, seed: i32) -> f64 {
+fn swamp_pool_at(p: NoisePoint, seed: i32) -> f64 {
+    let (x, z) = (p.x, p.z);
     const SPACING: f64 = 8.0;
     let gx = (x / SPACING).floor() as i32;
     let gz = (z / SPACING).floor() as i32;
@@ -697,13 +712,13 @@ fn swamp_pool_at(x: f64, z: f64, seed: i32) -> f64 {
             edge = edge.max(radius - ((x - cx).powi(2) + (z - cz).powi(2)).sqrt());
         }
     }
-    edge + (fbm_2d(x * 0.32, z * 0.32, seed ^ 0xd73a, 2) - 0.5) * 2.2
+    edge + (p.scale(0.32).fbm(seed ^ 0xd73a, 2) - 0.5) * 2.2
 }
 
 #[inline]
-fn polar_undulation_at(x: f64, z: f64, seed: i32) -> f64 {
-    let swell = fbm_2d(x * 0.009 - 47.0, z * 0.009 + 63.0, seed ^ 0x72c5, 3) - 0.5;
-    let drift = fbm_2d(x * 0.026 + 19.0, z * 0.026 - 37.0, seed ^ 0x3a8d, 2) - 0.5;
+fn polar_undulation_at(p: NoisePoint, seed: i32) -> f64 {
+    let swell = p.scale(0.009).offset(-47.0, 63.0).fbm(seed ^ 0x72c5, 3) - 0.5;
+    let drift = p.scale(0.026).offset(19.0, -37.0).fbm(seed ^ 0x3a8d, 2) - 0.5;
     swell * 12.5 + drift * 4.2
 }
 
@@ -731,14 +746,19 @@ impl PlanetTerrain {
         let seam_width = surface_size
             .map(|s| (s as f64 / 8.0).min(64.0))
             .unwrap_or(0.0);
-        let polar_climate_width = surface_size.map(|s| (s / 6).clamp(4, 224)).unwrap_or(0);
+        let polar_climate_width = surface_size
+            .map(|s| match config.generation {
+                Generation::SphericalPoles => (s / 9).max(1), // last 20 degrees
+                _ => (s / 6).clamp(4, 224),
+            })
+            .unwrap_or(0);
         let mut t = Self {
             seed,
             config,
             surface_size,
             continents: (config.planet_type == PlanetType::Life
-                && config.generation == Generation::Continents)
-                .then(|| Continents::new(seed, surface_size)),
+                && config.generation.has_continents())
+            .then(|| Continents::new(seed, surface_size)),
             half_size,
             seam_width,
             polar_climate_width,
@@ -748,7 +768,9 @@ impl PlanetTerrain {
             desert_has_life,
             waterfalls: Vec::new(),
         };
-        t.polar_height = t.compute_polar_heights();
+        if config.generation != Generation::SphericalPoles {
+            t.polar_height = t.compute_polar_heights();
+        }
         if config.planet_type == PlanetType::Life {
             t.init_waterfalls();
         }
@@ -785,18 +807,6 @@ impl PlanetTerrain {
             return 0.0;
         }
         smooth01((x as f64 - start) / (self.seam_width - 1.0))
-    }
-
-    #[inline]
-    fn sample_across_longitude<F: Fn(f64, f64, i32) -> f64>(&self, x: i32, z: i32, f: F) -> f64 {
-        let seam = self.longitude_blend(x);
-        let val = f(x as f64, z as f64, self.seed);
-        if seam > 0.0 {
-            if let Some(sz) = self.surface_size {
-                return lerp(val, f((x - sz) as f64, z as f64, self.seed), seam);
-            }
-        }
-        val
     }
 
     fn compute_polar_heights(&self) -> [i32; 2] {
@@ -843,12 +853,7 @@ impl PlanetTerrain {
             for i in 0..count {
                 let x = -self.half_size
                     + (((i as f64 + 0.5) * sz as f64 / count as f64).floor() as i32);
-                let seam = self.longitude_blend(x);
-                let mut h = self.raw_height_f64(x as f64, z as f64);
-                if seam > 0.0 {
-                    h = lerp(h, self.raw_height_f64((x - sz) as f64, z as f64), seam);
-                }
-                samples.push(h);
+                samples.push(self.profile_at(x, z).height);
             }
             samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             let median = samples[samples.len() / 2];
@@ -910,7 +915,14 @@ impl PlanetTerrain {
             return 0.0;
         }
         let u = distance as f64 / self.polar_climate_width as f64;
-        let edge = self.sample_across_longitude(x, z, polar_edge_noise_at);
+        let edge = self.sample_field(x, z, |p, seed| {
+            let rate = if p.is_flat() {
+                0.0085
+            } else {
+                5.0 / self.polar_climate_width as f64
+            };
+            p.scale(rate).offset(31.0, -57.0).fbm(seed ^ 0x4e91, 3) - 0.5
+        });
         (u + 4.0 * u * (1.0 - u) * 0.36 * edge).clamp(0.0, 1.0)
     }
 
@@ -924,7 +936,7 @@ impl PlanetTerrain {
     }
 
     fn polar_material_weight_at(&self, x: i32, z: i32) -> f64 {
-        if self.polar_climate_width <= 0 {
+        if self.polar_climate_width <= 0 || self.config.generation == Generation::SphericalPoles {
             return 1.0;
         }
         let u = self.polar_progress_at(x, z);
@@ -937,7 +949,11 @@ impl PlanetTerrain {
 
     fn shape_polar_height(&self, x: i32, z: i32, raw_height: f64) -> f64 {
         let distance = (z + self.half_size).min(self.half_size - 1 - z);
-        if distance >= self.polar_climate_width {
+        // The old chart needs a synthetic plateau to join different longitudes.
+        // A spherical field already has a single height at each pole.
+        if self.config.generation == Generation::SphericalPoles
+            || distance >= self.polar_climate_width
+        {
             return raw_height;
         }
         let pole_cap = self.polar_height[usize::from(z >= 0)];
@@ -949,7 +965,7 @@ impl PlanetTerrain {
         let sea = self.config.sea_level as f64;
         let core_width = (self.polar_climate_width as f64 * 0.1).clamp(2.0, 20.0);
         let core_fade = smooth01(distance as f64 / core_width);
-        let undulation = self.sample_across_longitude(x, z, polar_undulation_at) * core_fade;
+        let undulation = self.sample_field(x, z, polar_undulation_at) * core_fade;
 
         match self.config.planet_type {
             PlanetType::Life => {
@@ -1024,13 +1040,7 @@ impl PlanetTerrain {
 
     pub fn life_polar_unfrozen_height_at(&self, x: i32, z: i32) -> i32 {
         let (x, z) = self.canonical_xz(x, z);
-        let seam = self.longitude_blend(x);
-        let mut raw = self.raw_height_f64(x as f64, z as f64);
-        if seam > 0.0 {
-            if let Some(sz) = self.surface_size {
-                raw = lerp(raw, self.raw_height_f64((x - sz) as f64, z as f64), seam);
-            }
-        }
+        let raw = self.profile_at(x, z).height;
         let shaped = if self.polar_climate_width > 0 {
             self.shape_polar_height(x, z, raw)
         } else {
@@ -1053,8 +1063,7 @@ impl PlanetTerrain {
         if edge_fade == 0.0 {
             raw_lat
         } else {
-            (raw_lat
-                + self.sample_across_longitude(x, z, climate_edge_noise_at) * 0.045 * edge_fade)
+            (raw_lat + self.sample_field(x, z, climate_edge_noise_at) * 0.045 * edge_fade)
                 .clamp(0.0, 1.0)
         }
     }
@@ -1118,7 +1127,7 @@ impl PlanetTerrain {
         climate: ClimateZone,
         continent: f64,
     ) -> f64 {
-        let mut moisture = self.sample_across_longitude(x, z, life_moisture_at);
+        let mut moisture = self.sample_field(x, z, life_moisture_at);
         moisture -= (continent - 0.48) * 0.16;
         if climate == ClimateZone::Tropical && self.surface_size.is_some() {
             let raw_lat = (z as f64 + 0.5).abs() / self.half_size as f64;
@@ -1163,7 +1172,7 @@ impl PlanetTerrain {
         let line = if pw == 0.0 {
             base
         } else {
-            base + self.sample_across_longitude(x, z, snow_line_offset_at) * pw
+            base + self.sample_field(x, z, snow_line_offset_at) * pw
         };
         if self.polar_climate_width <= 0 || self.config.planet_type != PlanetType::Life {
             return line;
@@ -1190,33 +1199,25 @@ impl PlanetTerrain {
     pub fn climate_at(&self, wx: i32, wz: i32) -> (ClimateZone, f64) {
         let (x, z) = self.canonical_xz(wx, wz);
         let zone = self.climate_zone_at(x, z);
-        let cont = self.sample_across_longitude(x, z, |x, z, s| {
-            let (wx, wz) = life_warp(x, z, s);
-            self.continentality(x, z, wx, wz)
-        });
+        let cont = self.sample_field(x, z, |p, s| self.continentality(p, life_warp(p, s)));
         let moisture = self.life_effective_moisture_at(x, z, zone, cont);
         (zone, moisture)
     }
 
-    fn continentality(&self, x: f64, z: f64, wx: f64, wz: f64) -> f64 {
-        let detail = fbm_2d(
-            wx * 0.0028 + 43.0,
-            wz * 0.0028 - 91.0,
-            self.seed ^ 0x57a1,
-            4,
-        );
+    fn continentality(&self, p: NoisePoint, warped: NoisePoint) -> f64 {
+        let detail = warped
+            .scale(0.0028)
+            .offset(43.0, -91.0)
+            .fbm(self.seed ^ 0x57a1, 4);
         self.continents
             .as_ref()
-            .map_or(detail, |c| c.sample(x, z, detail))
-    }
-
-    fn raw_height_f64(&self, x: f64, z: f64) -> f64 {
-        self.terrain_profile(x, z).height
+            .map_or(detail, |c| c.sample(p, detail))
     }
 
     // Keep biome selection and elevation on exactly the same coastline, including
     // at the longitude seam. A column only needs to evaluate the large fields once.
-    fn terrain_profile(&self, x: f64, z: f64) -> TerrainProfile {
+    fn terrain_profile(&self, p: NoisePoint) -> TerrainProfile {
+        let (x, z) = (p.x, p.z);
         let mut land = 0.0;
         let mut lake_cut = 0.0;
         let mut river_cut = 0.0;
@@ -1226,56 +1227,65 @@ impl PlanetTerrain {
 
         let height = match self.config.planet_type {
             PlanetType::Mineral => {
-                let warp_x =
-                    (fbm_2d(x * 0.005 + 13.0, z * 0.005 - 29.0, s ^ 0x2f1a, 2) - 0.5) * 42.0;
-                let warp_z =
-                    (fbm_2d(x * 0.005 - 41.0, z * 0.005 + 17.0, s ^ 0x7c3b, 2) - 0.5) * 42.0;
-                let uplift = fbm_2d(
-                    (x + warp_x) * 0.007 + 81.0,
-                    (z + warp_z) * 0.007 - 92.0,
-                    s ^ 0xc538,
-                    4,
-                );
+                let warp_x = (p.scale(0.005).offset(13.0, -29.0).fbm(s ^ 0x2f1a, 2) - 0.5) * 42.0;
+                let warp_z = (p.scale(0.005).offset(-41.0, 17.0).fbm(s ^ 0x7c3b, 2) - 0.5) * 42.0;
+                let uplift = p
+                    .offset(warp_x, warp_z)
+                    .scale(0.007)
+                    .offset(81.0, -92.0)
+                    .fbm(s ^ 0xc538, 4);
                 let fold = 1.0
-                    - (2.0 * fbm_2d((x + warp_x) * 0.015, (z + warp_z) * 0.014, s ^ 0xb2f5, 3)
+                    - (2.0
+                        * p.offset(warp_x, warp_z)
+                            .stretch(0.015, 0.014)
+                            .fbm(s ^ 0xb2f5, 3)
                         - 1.0)
                         .abs();
-                let erosion = fbm_2d(x * 0.048, z * 0.048, s ^ 0xb58e, 2) - 0.5;
+                let erosion = p.scale(0.048).fbm(s ^ 0xb58e, 2) - 0.5;
                 let rock = 34.0 + d + uplift * 44.0 + fold * fold * fold * 42.0;
                 let step = (rock / 7.0).floor() * 7.0;
                 step + (rock - step - 2.5).max(0.0) * 1.55 + erosion * 6.0
             }
             PlanetType::Scorched => {
-                let warp_x =
-                    (fbm_2d(x * 0.004 + 19.0, z * 0.004 - 61.0, s ^ 0x4f2b, 2) - 0.5) * 34.0;
-                let warp_z =
-                    (fbm_2d(x * 0.004 - 53.0, z * 0.004 + 37.0, s ^ 0xa1d7, 2) - 0.5) * 34.0;
-                let wx = x + warp_x;
-                let wz = z + warp_z;
-                let basin = fbm_2d(wx * 0.0048 + 73.0, wz * 0.0048 - 59.0, s ^ 0x1c9d, 4);
+                let warp_x = (p.scale(0.004).offset(19.0, -61.0).fbm(s ^ 0x4f2b, 2) - 0.5) * 34.0;
+                let warp_z = (p.scale(0.004).offset(-53.0, 37.0).fbm(s ^ 0xa1d7, 2) - 0.5) * 34.0;
+                let warped = p.offset(warp_x, warp_z);
+                let basin = warped.scale(0.0048).offset(73.0, -59.0).fbm(s ^ 0x1c9d, 4);
                 let ridge = 1.0
-                    - (2.0 * fbm_2d(wx * 0.012 - 31.0, wz * 0.011 + 47.0, s ^ 0xb7e3, 3) - 1.0)
+                    - (2.0
+                        * warped
+                            .stretch(0.012, 0.011)
+                            .offset(-31.0, 47.0)
+                            .fbm(s ^ 0xb7e3, 3)
+                        - 1.0)
                         .abs();
-                let flow = fbm_2d(x * 0.027 + 17.0, z * 0.027 - 83.0, s ^ 0x6a4d, 2) - 0.5;
-                let crater = smooth01(
-                    (fbm_2d(x * 0.006 - 49.0, z * 0.006 + 29.0, s ^ 0x3e71, 3) - 0.62) / 0.2,
-                );
+                let flow = p.scale(0.027).offset(17.0, -83.0).fbm(s ^ 0x6a4d, 2) - 0.5;
+                let crater =
+                    smooth01((p.scale(0.006).offset(-49.0, 29.0).fbm(s ^ 0x3e71, 3) - 0.62) / 0.2);
                 let mut h =
                     20.0 + d + basin * 36.0 + ridge.powf(2.4) * 50.0 + flow * 8.0 - crater * 14.0;
                 let distance = (x - HOME_X as f64).hypot(z - HOME_Z as f64);
-                let pad = smooth01(1.0 - distance / 38.0);
+                let pad = if p.is_flat() {
+                    smooth01(1.0 - distance / 38.0)
+                } else {
+                    0.0
+                };
                 h = lerp(h, sea + 10.0 + flow * 4.0, pad * 0.94);
                 h
             }
             PlanetType::Ocean => {
-                let basin = fbm_2d(x * 0.004 + 47.0, z * 0.004 + 79.0, s ^ 0xdce5, 4);
-                let chain = fbm_2d(x * 0.005 - 82.0, z * 0.005 + 39.0, s ^ 0x86cd, 3);
-                let peak = 1.0
-                    - (2.0 * fbm_2d(x * 0.012 + 19.0, z * 0.012 - 23.0, s ^ 0x41a7, 3) - 1.0).abs();
-                let reef = fbm_2d(x * 0.028, z * 0.028, s ^ 0x7aed, 3) - 0.5;
+                let basin = p.scale(0.004).offset(47.0, 79.0).fbm(s ^ 0xdce5, 4);
+                let chain = p.scale(0.005).offset(-82.0, 39.0).fbm(s ^ 0x86cd, 3);
+                let peak =
+                    1.0 - (2.0 * p.scale(0.012).offset(19.0, -23.0).fbm(s ^ 0x41a7, 3) - 1.0).abs();
+                let reef = p.scale(0.028).fbm(s ^ 0x7aed, 3) - 0.5;
                 let dx = x - HOME_X as f64;
                 let dz = z - HOME_Z as f64;
-                let distance = (dx * 0.88 + dz * 0.24).hypot(dz * 1.15);
+                let distance = if p.is_flat() {
+                    (dx * 0.88 + dz * 0.24).hypot(dz * 1.15)
+                } else {
+                    f64::INFINITY
+                };
                 let island_weight = ((distance - 36.0) / 90.0).clamp(0.0, 1.0);
                 let mut h = 24.0
                     + d
@@ -1283,17 +1293,17 @@ impl PlanetTerrain {
                     + reef * 9.0
                     + (chain - 0.58).max(0.0) * (118.0 + peak * peak * 52.0) * island_weight;
                 if distance < 160.0 {
-                    let coast = fbm_2d(x * 0.046 + 17.0, z * 0.046 - 37.0, s ^ 0x31ad, 3) - 0.5;
+                    let coast = p.scale(0.046).offset(17.0, -37.0).fbm(s ^ 0x31ad, 3) - 0.5;
                     let island = sea + 9.0 + reef * 8.0 - distance * 0.33;
                     h = h.max(island + coast * distance.min(23.0));
                 }
                 h
             }
             PlanetType::Desert => {
-                let basin = fbm_2d(x * 0.0045 + 65.0, z * 0.0045 - 71.0, s ^ 0xa4e8, 4);
-                let warp = fbm_2d(x * 0.009, z * 0.009, s ^ 0x8ccf, 3);
+                let basin = p.scale(0.0045).offset(65.0, -71.0).fbm(s ^ 0xa4e8, 4);
+                let warp = p.scale(0.009).fbm(s ^ 0x8ccf, 3);
                 let mesa = smooth01(
-                    (fbm_2d(x * 0.0035 - 31.0, z * 0.0035 + 47.0, s ^ 0x91e2, 3) - 0.62) / 0.12,
+                    (p.scale(0.0035).offset(-31.0, 47.0).fbm(s ^ 0x91e2, 3) - 0.62) / 0.12,
                 );
                 let wind = x * self.wind_x + z * self.wind_z + warp * 1.5;
                 let phase = wind - wind.floor();
@@ -1308,28 +1318,28 @@ impl PlanetTerrain {
                     + mesa * 24.0
                     + (warp - 0.5) * 6.0
             }
-            PlanetType::Ice => FROZEN_SEA_HEIGHT as f64 + frozen_relief_at(x, z, s).max(0.0),
+            PlanetType::Ice => FROZEN_SEA_HEIGHT as f64 + frozen_relief_at(p, s).max(0.0),
             PlanetType::Life => {
-                let (wx, wz) = life_warp(x, z, s);
-                let continent = self.continentality(x, z, wx, wz);
+                let warped = life_warp(p, s);
+                let continent = self.continentality(p, warped);
                 land = continent;
                 if let Some(c) = &self.continents {
                     if continent <= 0.375 {
                         return TerrainProfile {
-                            height: sea + c.seabed(x, z, continent, 0.0),
+                            height: sea + c.seabed(p, continent, 0.0),
                             continent,
                             lake_cut,
                             river_cut,
                         };
                     }
                 }
-                let erosion = fbm_2d(wx * 0.0042 - 61.0, wz * 0.0042 + 34.0, s ^ 0xfa94, 3);
+                let erosion = warped.scale(0.0042).offset(-61.0, 34.0).fbm(s ^ 0xfa94, 3);
                 let ridge1 = 1.0
-                    - (2.0 * fbm_2d(wx * 0.0068 + 11.0, wz * 0.0068 - 19.0, s ^ 0x8a2d, 4) - 1.0)
+                    - (2.0 * warped.scale(0.0068).offset(11.0, -19.0).fbm(s ^ 0x8a2d, 4) - 1.0)
                         .abs();
-                let ridge2 = 1.0
-                    - (2.0 * fbm_2d(x * 0.016 - 29.0, z * 0.016 + 53.0, s ^ 0x4c19, 3) - 1.0).abs();
-                let rolling = fbm_2d(x * 0.025, z * 0.025, s ^ 0x1f37, 3) - 0.5;
+                let ridge2 =
+                    1.0 - (2.0 * p.scale(0.016).offset(-29.0, 53.0).fbm(s ^ 0x4c19, 3) - 1.0).abs();
+                let rolling = p.scale(0.025).fbm(s ^ 0x1f37, 3) - 0.5;
 
                 let inland = smooth01((continent - 0.38) / 0.24);
                 let mut height =
@@ -1344,38 +1354,36 @@ impl PlanetTerrain {
                     // broad, almost flat shelf as hundreds of isolated blocks.
                     let shore = (continent - 0.43) * 175.0 + rolling * 4.0;
                     if continent < 0.43 {
-                        height = sea + c.seabed(x, z, continent, shore.max(-5.0));
+                        height = sea + c.seabed(p, continent, shore.max(-5.0));
                     } else {
                         height = lerp(sea + shore, height, smooth01((continent - 0.44) / 0.07));
                         if continent > 0.45 {
                             let before_lake = height;
-                            height = sea + c.lake(x, z, continent, height - sea);
+                            height = sea + c.lake(p, continent, height - sea);
                             lake_cut = before_lake - height;
                         }
                     }
                 }
 
                 // Two-layer river valley & U-channel carving
-                let r_warp_x =
-                    (fbm_2d(x * 0.004 + 71.0, z * 0.004 - 53.0, s ^ 0x29c4, 2) - 0.5) * 36.0;
-                let r_warp_z =
-                    (fbm_2d(x * 0.004 - 29.0, z * 0.004 + 83.0, s ^ 0x5e18, 2) - 0.5) * 36.0;
-                let river_band = (fbm_2d(
-                    (x + r_warp_x) * 0.0034 + 95.0,
-                    (z + r_warp_z) * 0.0034 - 67.0,
-                    s ^ 0x1ede,
-                    2,
-                ) - 0.5)
+                let r_warp_x = (p.scale(0.004).offset(71.0, -53.0).fbm(s ^ 0x29c4, 2) - 0.5) * 36.0;
+                let r_warp_z = (p.scale(0.004).offset(-29.0, 83.0).fbm(s ^ 0x5e18, 2) - 0.5) * 36.0;
+                let river_band = (p
+                    .offset(r_warp_x, r_warp_z)
+                    .scale(0.0034)
+                    .offset(95.0, -67.0)
+                    .fbm(s ^ 0x1ede, 2)
+                    - 0.5)
                     .abs();
                 let river_scale = 0.85
-                    + 0.55 * fbm_2d(x * 0.0022 - 19.0, z * 0.0022 + 73.0, s ^ 0x74c2, 2)
+                    + 0.55 * p.scale(0.0022).offset(-19.0, 73.0).fbm(s ^ 0x74c2, 2)
                     + (1.0 - inland) * 0.26;
                 let regional_rise = ((continent - 0.43) * 64.0).max(0.0) + mountain_mask * 44.0;
                 let valley_mask = 1.0 - smooth01((regional_rise - 26.0) / 28.0);
                 let channel_mask = 1.0 - smooth01((regional_rise - 14.0) / 19.0);
-                let bank_style = fbm_2d(x * 0.011 - 41.0, z * 0.011 + 67.0, s ^ 0x3d82, 2);
+                let bank_style = p.scale(0.011).offset(-41.0, 67.0).fbm(s ^ 0x3d82, 2);
                 let bank_detail =
-                    (fbm_2d(x * 0.065 + 19.0, z * 0.065 - 37.0, s ^ 0x91e4, 2) - 0.5) * 6.0;
+                    (p.scale(0.065).offset(19.0, -37.0).fbm(s ^ 0x91e4, 2) - 0.5) * 6.0;
                 let channel_half = 0.026 * river_scale;
                 let valley_half =
                     (0.048 + (1.0 - bank_style) * 0.018 + smooth01(regional_rise / 26.0) * 0.026)
@@ -1396,7 +1404,7 @@ impl PlanetTerrain {
                         let core_depth = smooth01(1.0 - u);
                         let channel_profile = 0.6 * rim_slope + 0.4 * core_depth;
                         let bed_ripple =
-                            (fbm_2d(x * 0.052 - 53.0, z * 0.052 + 29.0, s ^ 0x64b9, 2) - 0.5) * 3.8;
+                            (p.scale(0.052).offset(-53.0, 29.0).fbm(s ^ 0x64b9, 2) - 0.5) * 3.8;
                         let river_bed = sea - (6.6 + river_scale * 2.1) + bed_ripple;
                         let carved = lerp(height, river_bed, channel_profile * channel_mask);
                         if carved < height {
@@ -1413,7 +1421,11 @@ impl PlanetTerrain {
                 let hill = sea + 7.0 + rolling * 8.0;
                 let low = hill - distance * 0.22;
                 let high = hill + 8.0 + distance * (0.18 + distance * 0.004);
-                height.clamp(low, high)
+                if p.is_flat() {
+                    height.clamp(low, high)
+                } else {
+                    height
+                }
             }
         };
         TerrainProfile {
@@ -1434,7 +1446,7 @@ impl PlanetTerrain {
     }
 
     fn has_swamp_pool(&self, x: i32, z: i32, height: i32) -> bool {
-        if self.sample_across_longitude(x, z, swamp_pool_at) <= 0.0 || self.near_waterfall(x, z) {
+        if self.sample_field(x, z, swamp_pool_at) <= 0.0 || self.near_waterfall(x, z) {
             return false;
         }
         // Replace the top mud block with water. Leave the downhill lip dry
@@ -1450,17 +1462,7 @@ impl PlanetTerrain {
 
     // Includes the longitude, latitude and ice adjustments, before local features.
     fn natural_surface_at(&self, x: i32, z: i32) -> (i32, f64, Option<FrozenWater>) {
-        let seam = self.longitude_blend(x);
-        let mut profile = self.terrain_profile(x as f64, z as f64);
-        if seam > 0.0 {
-            if let Some(sz) = self.surface_size {
-                let other = self.terrain_profile((x - sz) as f64, z as f64);
-                profile.height = lerp(profile.height, other.height, seam);
-                profile.continent = lerp(profile.continent, other.continent, seam);
-                profile.lake_cut = lerp(profile.lake_cut, other.lake_cut, seam);
-                profile.river_cut = lerp(profile.river_cut, other.river_cut, seam);
-            }
-        }
+        let profile = self.profile_at(x, z);
         let mut height = profile.height;
         if self.config.planet_type == PlanetType::Life
             && self.surface_size.is_some()
@@ -1597,7 +1599,7 @@ impl PlanetTerrain {
                 if (height as f64) >= rock_line {
                     let gravel_peak = (height as f64) >= rock_line + 4.0
                         && self.polar_climate_at(x, z) == 0.0
-                        && self.sample_across_longitude(x, z, mountain_gravel_at) >= 0.64;
+                        && self.sample_field(x, z, mountain_gravel_at) >= 0.64;
                     return ColumnSample {
                         height,
                         biome_name: if gravel_peak {
@@ -1623,18 +1625,18 @@ impl PlanetTerrain {
 
                 let climate = self.climate_zone_at(x, z);
                 let mut moisture = self.life_effective_moisture_at(x, z, climate, continent);
-                let variant = self.sample_across_longitude(x, z, life_variant_at);
+                let variant = self.sample_field(x, z, life_variant_at);
                 let spawn_dist = ((x - HOME_X) as f64).hypot((z - HOME_Z) as f64);
                 if spawn_dist < 64.0 {
                     let safe = smooth01(1.0 - spawn_dist / 64.0);
                     moisture = lerp(moisture, moisture.clamp(0.56, 0.76), safe);
                 }
-                if (sea..=sea + 7).contains(&height) && moisture >= 0.62 {
+                if (sea..=sea + 7).contains(&height) && moisture >= 0.67 {
                     let swamp = match climate {
-                        ClimateZone::Tropical if spawn_dist >= 56.0 && variant < 0.44 => {
+                        ClimateZone::Tropical if spawn_dist >= 56.0 && variant < 0.39 => {
                             Some("热带沼泽")
                         }
-                        ClimateZone::Temperate if variant < 0.41 => Some("温带沼泽"),
+                        ClimateZone::Temperate if variant < 0.36 => Some("温带沼泽"),
                         _ => None,
                     };
                     if let Some(biome_name) = swamp {
@@ -1657,8 +1659,8 @@ impl PlanetTerrain {
 
                 // Water & shore classification
                 if height <= sea + 3 {
-                    let patch = self.sample_across_longitude(x, z, shore_patch_at);
-                    let rock = self.sample_across_longitude(x, z, shore_rock_at);
+                    let patch = self.sample_field(x, z, shore_patch_at);
+                    let rock = self.sample_field(x, z, shore_rock_at);
                     let inland_water = continent
                         >= if self.continents.is_some() {
                             0.43
@@ -1913,7 +1915,7 @@ impl PlanetTerrain {
             PlanetType::Mineral => {
                 let rocky = lerp(
                     0.5,
-                    self.sample_across_longitude(x, z, mineral_rock_at),
+                    self.sample_field(x, z, mineral_rock_at),
                     self.polar_material_weight_at(x, z),
                 );
                 let (bname, surf, depth) = if height >= 68 + DEPTH {
@@ -1948,7 +1950,7 @@ impl PlanetTerrain {
             PlanetType::Ocean => {
                 let gravel = lerp(
                     0.5,
-                    self.sample_across_longitude(x, z, seabed_gravel_at),
+                    self.sample_field(x, z, seabed_gravel_at),
                     self.polar_material_weight_at(x, z),
                 );
                 let (bname, surf, sub, depth) = if height <= sea - 16 {
@@ -2005,12 +2007,9 @@ impl PlanetTerrain {
                 let is_river = !is_sea
                     && height <= FROZEN_SEA_HEIGHT + 7
                     && self.polar_climate_at(x, z) < 0.65
-                    && self
-                        .sample_across_longitude(x, z, frozen_river_offset_at)
-                        .abs()
-                        < 0.044;
+                    && self.sample_field(x, z, frozen_river_offset_at).abs() < 0.044;
                 let water_depth = if is_sea {
-                    let relief = self.sample_across_longitude(x, z, frozen_relief_at);
+                    let relief = self.sample_field(x, z, frozen_relief_at);
                     3 + (smooth01(-relief / 14.0) * 9.0).floor() as i32
                 } else if is_river {
                     4
@@ -2054,21 +2053,9 @@ impl PlanetTerrain {
             }
             PlanetType::Scorched => {
                 let polar = self.polar_material_weight_at(x, z);
-                let rock = lerp(
-                    0.5,
-                    self.sample_across_longitude(x, z, scorched_rock_at),
-                    polar,
-                );
-                let patch = lerp(
-                    0.5,
-                    self.sample_across_longitude(x, z, scorched_patch_at),
-                    polar,
-                );
-                let vent = lerp(
-                    0.0,
-                    self.sample_across_longitude(x, z, scorched_vent_at),
-                    polar,
-                );
+                let rock = lerp(0.5, self.sample_field(x, z, scorched_rock_at), polar);
+                let patch = lerp(0.5, self.sample_field(x, z, scorched_patch_at), polar);
+                let vent = lerp(0.0, self.sample_field(x, z, scorched_vent_at), polar);
                 let (bname, surf, sub, depth) = if height < sea {
                     ("熔岩海床", block::BLACKSTONE, block::BLACKSTONE, 2)
                 } else if height <= sea + 2 && vent > 0.34 {

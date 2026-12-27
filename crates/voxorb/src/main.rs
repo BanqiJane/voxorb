@@ -16,6 +16,7 @@ mod space_shaders;
 mod star_map_ui;
 mod state;
 mod terrain_material;
+mod tools;
 mod ui;
 mod voxel_render;
 

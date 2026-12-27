@@ -156,6 +156,13 @@ pub struct SpaceFlightState {
     pub observation_rate: Option<u8>,
 }
 
+impl SpaceFlightState {
+    pub fn chart_reference(&self, system_id: &str, body_id: &str) -> Option<(f64, f64)> {
+        let (sid, bid, x, z) = self.surface_chart.as_ref()?;
+        (sid == system_id && bid == body_id).then_some((*x, *z))
+    }
+}
+
 #[derive(Default)]
 struct ApproachJobs {
     body: Option<(String, String)>,

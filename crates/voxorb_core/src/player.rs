@@ -253,6 +253,33 @@ impl PlayerState {
         self.auto_land = false;
     }
 
+    fn level_flight_view(&mut self, dt: f32) {
+        if self.roll == 0.0 {
+            return;
+        }
+        let keep = crate::planet_frame::smooth_band(
+            self.y as f64,
+            crate::planet_frame::ROLL_LEVEL_ALTITUDE - 40.0,
+            HANDOFF_ALTITUDE,
+        ) as f32;
+        let decay = (-dt * 5.7 * (1.0 - keep)).exp();
+        let limit = dt * std::f32::consts::FRAC_PI_3;
+        let removed = (self.roll * (1.0 - decay)).clamp(-limit, limit);
+        // Looking straight down, screen orientation depends on yaw + roll
+        // (yaw - roll looking up). Transfer the lost roll into yaw for steep
+        // dives, leaving normal forward flight on its original heading.
+        let steep = crate::planet_frame::smooth_band(
+            self.pitch.abs() as f64,
+            60_f64.to_radians(),
+            80_f64.to_radians(),
+        ) as f32;
+        self.yaw -= removed * self.pitch.sin() * steep;
+        self.roll -= removed;
+        if self.roll.abs() < 1e-6 {
+            self.roll = 0.0;
+        }
+    }
+
     /// Substepped physics (`<= 1/120s`) returning `true` when player crosses `HANDOFF_ALTITUDE` into space.
     pub fn step_physics(&mut self, world: &World, input: MoveInput, dt: f32) -> bool {
         let dt = dt.clamp(0.0, 0.1);
@@ -354,14 +381,7 @@ impl PlayerState {
                     }
                 }
 
-                // Smoothly level roll angle as the player descends from HANDOFF_ALTITUDE toward ground
-                let roll_keep = crate::planet_frame::smooth_band(
-                    self.y as f64,
-                    crate::planet_frame::ROLL_LEVEL_ALTITUDE - 40.0,
-                    crate::planet_frame::HANDOFF_ALTITUDE,
-                ) as f32;
-                let roll_decay = (-h * 5.7 * (1.0 - roll_keep)).exp();
-                self.roll *= roll_decay;
+                self.level_flight_view(h);
 
                 let a = 1.0 - (-10.0 * h).exp();
                 self.vx += (target_vx - self.vx) * a;

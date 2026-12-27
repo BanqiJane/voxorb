@@ -281,7 +281,7 @@ pub struct VoyageStore {
 impl Default for GalaxySave {
     fn default() -> Self {
         Self {
-            generation: Generation::Continents,
+            generation: Generation::CURRENT,
             revision: 0,
             simulation_seconds: 0.0,
             current: CurrentLocation {

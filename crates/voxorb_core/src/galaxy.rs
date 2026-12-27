@@ -178,7 +178,7 @@ fn star_heat(orbit_au: f64, zone: HabitableZone) -> f64 {
 }
 
 fn size_range(ty: PlanetType, home: bool, generation: Generation) -> (i32, i32) {
-    if ty == PlanetType::Life && !home && generation == Generation::Continents {
+    if ty == PlanetType::Life && !home && generation.has_continents() {
         return (2560 * PLANET_SIZE_SCALE, MAX_PLANET_SIZE);
     }
     let (lo, hi) = match ty {
@@ -320,7 +320,7 @@ fn create_moons(
     };
     let max_planet_size = if home {
         HOME_MAX_PLANET_SIZE
-    } else if planet.config.generation == Generation::Continents
+    } else if planet.config.generation.has_continents()
         && planet.config.planet_type == PlanetType::Life
     {
         MAX_PLANET_SIZE
@@ -636,7 +636,7 @@ pub struct Galaxy {
 
 impl Galaxy {
     pub fn new(seed: i32) -> Self {
-        Self::with_generation(seed, Generation::Continents)
+        Self::with_generation(seed, Generation::CURRENT)
     }
 
     pub fn with_generation(seed: i32, generation: Generation) -> Self {

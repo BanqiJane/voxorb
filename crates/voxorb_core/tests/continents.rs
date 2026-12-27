@@ -1,7 +1,7 @@
 use voxorb_core::{
     block_ids::block,
     galaxy::{Galaxy, MAX_PLANET_SIZE, SIZE_STEP},
-    planets::{Generation, PlanetTerrain, PlanetType, HOME_X, HOME_Z},
+    planets::{create_planet, Generation, PlanetTerrain, PlanetType, Richness, HOME_X, HOME_Z},
     shapes::BlockAccess,
     world::World,
 };
@@ -10,7 +10,7 @@ fn home(seed: i32) -> PlanetTerrain {
     let galaxy = Galaxy::new(seed);
     let body = galaxy.home_system().find_body("p2").unwrap();
     assert_eq!(body.size_blocks, 153_600);
-    assert_eq!(body.config.generation, Generation::Continents);
+    assert_eq!(body.config.generation, Generation::SphericalPoles);
     PlanetTerrain::new(body.seed, body.config, Some(body.size_blocks))
 }
 
@@ -34,7 +34,7 @@ fn extra_size_range_is_reachable_only_on_new_life_planets() {
                 }
             }
             for moon in &system.moons {
-                assert_eq!(moon.config.generation, Generation::Continents);
+                assert_eq!(moon.config.generation, Generation::SphericalPoles);
             }
         }
     }
@@ -78,7 +78,10 @@ fn planet_wide_survey_includes_ice_and_weights_by_surface_area() {
 
 #[test]
 fn freezing_keeps_river_lake_and_ocean_names_distinct() {
-    let t = home(12345);
+    // Frozen coordinates from the first continental save format.
+    let galaxy = Galaxy::with_generation(12345, Generation::Continents);
+    let b = galaxy.home_system().find_body("p2").unwrap();
+    let t = PlanetTerrain::new(b.seed, b.config, Some(b.size_blocks));
     for (x, z, expected) in [
         (-74_843, 75_504, "冰封河道"),
         (1_957, 78_095, "冰封河道"), // same block on the reflected polar chart
@@ -216,5 +219,64 @@ fn new_continents_wrap_at_the_date_line_and_over_the_poles() {
     }
     for x in [0, 20_123, 76_799] {
         assert_eq!(t.height_at(x, 76_805), t.height_at(x - 76_800, 76_794));
+    }
+}
+
+#[test]
+fn spherical_caps_share_a_pole_and_keep_lower_latitudes_unchanged() {
+    for ty in [
+        PlanetType::Life,
+        PlanetType::Desert,
+        PlanetType::Scorched,
+        PlanetType::Mineral,
+        PlanetType::Ocean,
+        PlanetType::Ice,
+    ] {
+        let mut cfg = create_planet(ty, Richness::Normal, None);
+        let terrain = PlanetTerrain::new(12345, cfg, Some(153_600));
+        cfg.generation = Generation::Continents;
+        let old = PlanetTerrain::new(12345, cfg, Some(153_600));
+        let column = |t: &PlanetTerrain, x, z| {
+            let c = t.column_at(x, z);
+            (
+                c.height,
+                c.surface_block,
+                c.biome_name,
+                c.under_water_depth,
+                c.moisture,
+            )
+        };
+        for x in [-76_800, -42_703, 0, 1_452, 76_791] {
+            for z in [-49_152, -18_009, 0, 2_343, 49_151] {
+                assert_eq!(column(&terrain, x, z), column(&old, x, z), "{ty:?}");
+            }
+            for pole in [-76_800, 76_799] {
+                assert_eq!(
+                    column(&terrain, x, pole),
+                    column(&terrain, 0, pole),
+                    "{ty:?}"
+                );
+                let sign = pole.signum();
+                assert_eq!(
+                    column(&terrain, x, pole + 602 * sign),
+                    column(&terrain, x + 76_800, pole - 601 * sign),
+                    "{ty:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn spherical_frozen_channel_retains_its_bed_on_the_reflected_chart() {
+    let t = home(12345);
+    for (x, z) in [(8027, 73_400), (-68_773, 80_199)] {
+        let c = t.column_at(x, z);
+        assert_eq!(c.biome_name, "冰封河道");
+        assert_eq!((c.ice_depth, c.under_water_depth), (2, 7));
+        assert_eq!(
+            c.height - c.ice_depth - c.under_water_depth,
+            t.life_polar_unfrozen_height_at(x, z)
+        );
     }
 }

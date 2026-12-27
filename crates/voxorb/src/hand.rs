@@ -1,14 +1,15 @@
 //! First-person view model. A separate depth buffer keeps the hand out of the terrain.
 use crate::{
-    atlas::icon_pixels,
+    atlas::hand_pixels,
     state::{ActiveModal, GameSession, SceneMode, UiState},
-    voxel_render::{to_bevy_mesh, VoxelMaterials},
+    tools::{self, ToolModels},
+    voxel_render::{sync_camera_and_lighting, to_bevy_mesh, MainCamera, VoxelMaterials},
 };
 use bevy::{prelude::*, render::view::RenderLayers};
 use std::collections::HashMap;
 use voxorb_core::{
     block_ids::is_block_id,
-    blocks::{block_def, item_def},
+    blocks::{block_def, item_def, ToolKind},
     perspective::Perspective,
     player::GameMode,
     textures::{block_tile_index, tile_uv, FaceRole, ATLAS_WIDTH, TILE_PX},
@@ -20,8 +21,10 @@ pub struct HandPlugin;
 
 impl Plugin for HandPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup)
-            .add_systems(Update, update_hand.in_set(crate::SceneSync));
+        app.add_systems(Startup, (setup, tools::setup)).add_systems(
+            Update,
+            (update_hand, light_hand.after(sync_camera_and_lighting)).in_set(crate::SceneSync),
+        );
     }
 }
 
@@ -31,11 +34,40 @@ struct Hand {
     selected: Option<u16>,
     equip: f32,
     phase: f32,
+    last_look: Option<Vec2>,
+    lag: Vec2,
+    flat_material: Handle<StandardMaterial>,
     cache: HashMap<u16, Handle<Mesh>>,
 }
 
 #[derive(Component)]
 struct HandCamera;
+
+#[derive(Component)]
+struct HandLight {
+    direction: Vec3,
+    lux: f32,
+}
+
+fn light_hand(
+    session: Res<GameSession>,
+    camera: Query<(&MainCamera, &Transform), Without<HandLight>>,
+    mut lights: Query<(&HandLight, &mut Transform, &mut DirectionalLight)>,
+) {
+    let Ok((view, camera)) = camera.get_single() else {
+        return;
+    };
+    let s = session.sun_dir;
+    let sun = camera.rotation.inverse() * Vec3::new(s.x as f32, s.y as f32, s.z as f32);
+    let daylight = session.sun_factor * (1. - view.underground);
+    for (base, mut transform, mut light) in &mut lights {
+        // Keep a soft fill in caves. Turning in sunlight moves highlights
+        // across the facets without rotating the view-model camera.
+        let from = base.direction + sun * (daylight * 0.58);
+        transform.look_to(-from, Vec3::Y);
+        light.illuminance = base.lux * (0.28 + 0.72 * daylight);
+    }
+}
 
 // Right and up form a counterclockwise local basis for each face.
 const FACES: [(Vec3, Vec3, f32); 6] = [
@@ -101,33 +133,47 @@ fn setup(
         }),
         RenderLayers::layer(LAYER),
     ));
-    let mut buf = MeshBuffer::default();
-    let skin = Vec3::new(0.67, 0.40, 0.23);
-    let sleeve = Vec3::new(0.025, 0.29, 0.28);
-    for (center, dims, rgb) in [
-        ([0.0, 0.0, -0.06], [0.16, 0.16, 0.24], sleeve),
-        ([0.0, 0.0, -0.2], [0.175, 0.175, 0.05], sleeve * 0.78),
-        ([0.0, 0.0, -0.32], [0.14, 0.14, 0.24], skin),
-        ([0.0, 0.005, -0.5], [0.17, 0.17, 0.17], skin),
-        ([0.088, 0.045, -0.49], [0.06, 0.08, 0.12], skin * 0.95),
+    // Lighting is local to the view model. In particular it never affects
+    // the terrain or casts a shadow from the hand into the world.
+    for (direction, lux, color) in [
+        (
+            Vec3::new(-0.65, 0.91, 0.56),
+            7300.,
+            Color::srgb(1., 0.97, 0.94),
+        ),
+        (
+            Vec3::new(0.64, 0.46, -0.8),
+            5400.,
+            Color::srgb(0.65, 0.84, 1.),
+        ),
     ] {
-        add_box(
-            &mut buf,
-            Vec3::from_array(center) * 0.48,
-            Vec3::from_array(dims) * 0.48,
-            rgb,
-            None,
-            0,
-        );
+        commands.spawn((
+            HandLight { direction, lux },
+            DirectionalLight {
+                illuminance: lux,
+                color,
+                shadows_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(direction).looking_at(Vec3::ZERO, Vec3::Y),
+            RenderLayers::layer(LAYER),
+        ));
     }
-    let mat = materials.add(StandardMaterial {
+    let flat_material = materials.add(StandardMaterial {
         unlit: true,
         ..default()
     });
     commands.spawn((
-        Hand::default(),
-        Mesh3d(meshes.add(to_bevy_mesh(buf).unwrap())),
-        MeshMaterial3d(mat),
+        Hand {
+            flat_material,
+            ..default()
+        },
+        Mesh3d(meshes.add(tools::glove())),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            perceptual_roughness: 0.86,
+            reflectance: 0.17,
+            ..default()
+        })),
         Visibility::Hidden,
         RenderLayers::layer(LAYER),
     ));
@@ -153,9 +199,9 @@ fn item_mesh(id: u16) -> Option<Mesh> {
             0,
         );
     } else {
-        // Extrude the same 16×16 silhouette as the inventory. Neighboring
-        // pixels share an edge, so only the outer side walls are emitted.
-        let pixels = icon_pixels();
+        // Extrude the 16×16 hand silhouette. The inventory art already has
+        // perspective and lighting baked into its pixels.
+        let pixels = hand_pixels();
         let col = id as usize % 16 * TILE_PX;
         let row = id as usize / 16 * TILE_PX;
         let pixel = |x: i32, y: i32| -> Option<Vec3> {
@@ -166,17 +212,12 @@ fn item_mesh(id: u16) -> Option<Mesh> {
             let rgba = pixels.get(i..i + 4)?;
             (rgba[3] >= 24).then(|| Vec3::new(rgba[0] as f32, rgba[1] as f32, rgba[2] as f32))
         };
-        let tool = item_def(id).is_some_and(|d| d.tool.is_some());
-        let scale = if tool { 0.020 } else { 0.014 };
+        let scale = 0.014;
         for y in 0..16 {
             for x in 0..16 {
                 let Some(rgb) = pixel(x, y) else { continue };
                 let tint = (rgb / 255.0).powf(2.2);
-                let mid = if tool {
-                    Vec3::new(x as f32 - 2.5, 13.0 - y as f32, 0.0)
-                } else {
-                    Vec3::new(x as f32 - 7.5, 10.0 - y as f32, 0.0)
-                };
+                let mid = Vec3::new(x as f32 - 7.5, 10.0 - y as f32, 0.0);
                 let mut skip = 0;
                 for (k, (dx, dy)) in [(1, 0), (-1, 0), (0, -1), (0, 1)].into_iter().enumerate() {
                     if pixel(x + dx, y + dy).is_some() {
@@ -197,22 +238,34 @@ fn item_mesh(id: u16) -> Option<Mesh> {
     to_bevy_mesh(buf)
 }
 
+// The fist closes along its local Y axis. Roll it around the bail so the
+// bucket hangs from the fingers and the wrist clears the rim.
+fn bucket_wrist() -> Quat {
+    Quat::from_rotation_x(0.53) * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
+}
+
+fn tool_pose(kind: Option<ToolKind>) -> Transform {
+    match kind {
+        None => {
+            let rotation = bucket_wrist().inverse();
+            Transform::from_rotation(rotation).with_translation(rotation * -tools::BUCKET_GRIP)
+        }
+        Some(ToolKind::Hoe) => Transform::from_rotation(Quat::from_rotation_y(0.34)),
+        Some(ToolKind::Shovel) => Transform::from_rotation(Quat::from_rotation_y(-0.28)),
+        _ => Transform::IDENTITY,
+    }
+}
+
 fn update_hand(
     mut commands: Commands,
     time: Res<Time>,
     session: Res<GameSession>,
-    (ui, mats): (Res<UiState>, Res<VoxelMaterials>),
+    (ui, mats, tools): (Res<UiState>, Res<VoxelMaterials>, Res<ToolModels>),
     mut cameras: Query<&mut Camera, With<HandCamera>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut query: Query<(
-        Entity,
-        &mut Hand,
-        &mut Transform,
-        &mut Visibility,
-        &MeshMaterial3d<StandardMaterial>,
-    )>,
+    mut query: Query<(Entity, &mut Hand, &mut Transform, &mut Visibility)>,
 ) {
-    let Ok((root, mut hand, mut transform, mut visible, skin)) = query.get_single_mut() else {
+    let Ok((root, mut hand, mut transform, mut visible)) = query.get_single_mut() else {
         return;
     };
     let p = &session.player;
@@ -222,15 +275,21 @@ fn update_hand(
         && p.mode != GameMode::Spectator
         && !p.in_shuttle()
         && ui.modal == ActiveModal::None;
-    if let Ok(mut camera) = cameras.get_single_mut() {
-        camera.is_active = active;
-    }
+    let Ok(mut camera) = cameras.get_single_mut() else {
+        return;
+    };
+    camera.is_active = active;
     if !active {
         *visible = Visibility::Hidden;
+        hand.last_look = None;
+        hand.lag = Vec2::ZERO;
         return;
     }
     *visible = Visibility::Inherited;
     let id = p.inventory.slots[p.selected_slot].as_ref().map(|s| s.id);
+    let def = id.and_then(item_def);
+    let tool = def.and_then(|d| d.tool);
+    let bucket = def.is_some_and(|d| d.bucket);
     if id != hand.selected {
         if let Some(entity) = hand.model.take() {
             commands.entity(entity).despawn_recursive();
@@ -238,36 +297,35 @@ fn update_hand(
         hand.selected = id;
         hand.equip = 1.0;
         if let Some(id) = id {
-            if let std::collections::hash_map::Entry::Vacant(e) = hand.cache.entry(id) {
-                if let Some(m) = item_mesh(id) {
-                    e.insert(meshes.add(m));
+            let model = if let Some(mesh) = tools.meshes.get(&id) {
+                Some((mesh.clone(), tools.material.clone(), tool_pose(tool)))
+            } else {
+                if let std::collections::hash_map::Entry::Vacant(e) = hand.cache.entry(id) {
+                    if let Some(m) = item_mesh(id) {
+                        e.insert(meshes.add(m));
+                    }
                 }
-            }
-            if let Some(m) = hand.cache.get(&id) {
-                let cube = full_block(id);
-                let material = if cube {
-                    mats.held.clone()
-                } else {
-                    skin.0.clone()
-                };
-                let pose = if cube {
-                    Transform::from_xyz(0.0, 0.082, -0.335).with_rotation(Quat::from_euler(
-                        EulerRot::XYZ,
-                        0.0,
-                        0.35,
-                        -0.22,
-                    ))
-                } else {
-                    Transform::from_xyz(0.0, 0.036, -0.30).with_rotation(Quat::from_euler(
-                        EulerRot::XYZ,
-                        -0.45,
-                        -0.72,
-                        0.25,
-                    ))
-                };
+                hand.cache.get(&id).map(|mesh| {
+                    let (material, pose) = if full_block(id) {
+                        (
+                            mats.held.clone(),
+                            Transform::from_xyz(0., 0.115, -0.06)
+                                .with_rotation(Quat::from_rotation_x(0.58)),
+                        )
+                    } else {
+                        (
+                            hand.flat_material.clone(),
+                            Transform::from_xyz(0., 0.085, -0.06)
+                                .with_rotation(Quat::from_rotation_y(-0.55)),
+                        )
+                    };
+                    (mesh.clone(), material, pose)
+                })
+            };
+            if let Some((mesh, material, pose)) = model {
                 let entity = commands
                     .spawn((
-                        Mesh3d(m.clone()),
+                        Mesh3d(mesh),
                         MeshMaterial3d(material),
                         pose,
                         RenderLayers::layer(LAYER),
@@ -279,6 +337,10 @@ fn update_hand(
         }
     }
     let dt = time.delta_secs().min(0.1);
+    let look = Vec2::new(p.yaw, p.pitch);
+    let delta = look - hand.last_look.replace(look).unwrap_or(look);
+    let turn = Vec2::new(delta.x.sin(), delta.y);
+    hand.lag = (hand.lag * (-14. * dt).exp() + turn * 0.32).clamp_length_max(0.09);
     let speed = if p.on_ground && p.mounted_boat.is_none() {
         p.vx.hypot(p.vz).min(7.0)
     } else {
@@ -289,18 +351,44 @@ fn update_hand(
     let walk = (speed / 3.0).min(1.0);
     let bob = hand.phase.sin() * 0.014 * walk + (session.elapsed_secs * 1.8).sin() * 0.0035;
     let sway = (hand.phase * 0.5).cos() * 0.009 * walk;
-    let swing = (p.swing_timer * std::f32::consts::PI).sin();
+    let swing = (p.swing_timer * std::f32::consts::PI).sin().max(0.);
+    let strike = swing * swing;
+    let lift = -swing * (p.swing_timer * std::f32::consts::TAU).sin();
+    let (reach, tilt, arc) = match tool {
+        Some(ToolKind::Sword) => (0.155, 0.36, 0.94),
+        Some(ToolKind::Shovel) => (0.11, 0.68, 0.35),
+        Some(_) => (0.12, 0.58, 0.64),
+        None => (0.07, 0.28, 0.28),
+    };
+    let fade = voxorb_core::planet_frame::smooth_band(p.y as f64, 208., 264.) as f32;
+    // The projection has a fixed vertical FOV. Keep the idle grip near the
+    // right quarter and leave room for the pick's outer tip in narrow windows.
+    let aspect = camera
+        .logical_viewport_size()
+        .filter(|size| size.min_element() > 0.)
+        .map_or(1.68, |size| size.x / size.y);
+    let fit = (aspect / 1.57).clamp(0.45, 1.);
+    let grip_x = (aspect * 0.245).min(0.56) + (1.68 - aspect).clamp(0., 0.36) * 0.1;
+    let grip_y = if bucket { -0.062 } else { -0.315 };
+    transform.scale = Vec3::splat(fit);
     transform.translation = Vec3::new(
-        0.43 + sway - swing * 0.05,
-        -0.38 - 0.48 * voxorb_core::planet_frame::smooth_band(p.y as f64, 208., 264.) as f32 + bob
-            - 0.07 * swing
-            - 0.20 * hand.equip,
-        -0.34 - swing * 0.06,
+        grip_x + sway - (grip_x - (0.413 - reach) * fit) * strike + 0.14 * hand.lag.x,
+        grip_y - 0.7 * fade + bob + 0.047 * lift - 0.23 * hand.equip - 0.14 * hand.lag.y,
+        -0.595 - 0.095 * strike + lift * 0.04,
     );
+    if bucket {
+        transform.rotation = Quat::from_euler(
+            EulerRot::YXZ,
+            -0.04 - hand.lag.x,
+            0.26 + bob - 0.54 * strike - hand.lag.y,
+            -0.06 + 2. * sway + 0.18 * lift - 0.25 * hand.equip,
+        ) * bucket_wrist();
+        return;
+    }
     transform.rotation = Quat::from_euler(
-        EulerRot::XYZ,
-        0.30 + 0.26 * swing,
-        0.42 + 0.22 * swing,
-        0.1 - 0.24 * swing,
+        EulerRot::ZXY,
+        -0.40 + 1.7 * sway + arc * strike - 0.18 * lift - 0.25 * hand.equip - hand.lag.x,
+        -0.29 + bob * 1.4 - tilt * strike + 0.16 * lift - hand.lag.y,
+        0.10 + 0.36 * strike + 2. * sway - hand.lag.x,
     );
 }

@@ -1,11 +1,11 @@
 //! Procedural orbital surface map generator.
-//! Samples the actual `PlanetTerrain` at equirectangular coordinates so every planet and moon
-//! rendered in 3D space faithfully reflects its real biomes, coastlines, oceans, snow caps, lava, and clouds.
+//! The longitude atlas and both orthographic polar caps sample the same voxel columns.
 
 use crate::block_ids::block;
 use crate::galaxy::CelestialBody;
-use crate::planets::{Generation, PlanetTerrain, PlanetType};
+use crate::planets::{PlanetTerrain, PlanetType};
 use crate::terrain_common::DEPTH;
+use std::f64::consts::{PI, TAU};
 
 pub const ORBITAL_MAP_WIDTH: usize = 256;
 pub const ORBITAL_MAP_HEIGHT: usize = 128;
@@ -54,13 +54,12 @@ pub fn sample_visible_terrain_rgb(terrain: &PlanetTerrain, x: i32, z: i32) -> [f
             return lerp_rgb(LAVA, 0.82);
         }
         let depth = level - elev;
-        let blend =
-            if ptype == PlanetType::Life && terrain.config.generation == Generation::Continents {
-                // Keep continental shelves distinguishable from abyssal plains from orbit.
-                1.0 - 0.45 * (depth / 12.0).min(1.0) - 0.55 * depth / 52.0
-            } else {
-                1.0 - depth / 12.0
-            };
+        let blend = if ptype == PlanetType::Life && terrain.config.generation.has_continents() {
+            // Keep continental shelves distinguishable from abyssal plains from orbit.
+            1.0 - 0.45 * (depth / 12.0).min(1.0) - 0.55 * depth / 52.0
+        } else {
+            1.0 - depth / 12.0
+        };
         return lerp_rgb(WATER, blend);
     }
 
@@ -97,16 +96,76 @@ pub fn sample_visible_terrain_rgb(terrain: &PlanetTerrain, x: i32, z: i32) -> [f
 /// are evaluated per-pixel in `planet_surface.wgsl`.
 pub fn build_orbital_surface_map(body: &CelestialBody, width: usize, height: usize) -> Vec<u8> {
     let terrain = PlanetTerrain::new(body.seed, body.config, Some(body.size_blocks));
+    longitude_map(&terrain, body.size_blocks, width, height, 0)
+}
+
+/// Inverse of the shader's local normal.xy projection. The sign of the
+/// spin axis selects the hemisphere, including at the exact pole.
+pub fn polar_block(x: f64, y: f64, positive: bool, size: i32) -> (i32, i32) {
+    let half = size / 2;
+    let lon = x.atan2(y);
+    let distance = (x.hypot(y).min(1.0).asin() * size as f64 / PI).floor() as i32;
+    let col = (lon * size as f64 / TAU).floor() as i32;
+    let row = if positive {
+        half - 1 - distance
+    } else {
+        distance - half
+    };
+    ((col + half).rem_euclid(size) - half, row)
+}
+
+pub struct OrbitalMaps {
+    pub surface: Vec<u8>,
+    /// Two square caps side by side, negative Z first.
+    pub poles: Vec<u8>,
+    pub side: usize,
+}
+
+pub fn build_orbital_maps(body: &CelestialBody, width: usize, height: usize) -> OrbitalMaps {
+    let size = body.size_blocks;
+    let terrain = PlanetTerrain::new(body.seed, body.config, Some(size));
+    // The shader switches completely to the caps before 75 degrees.
+    // Skip these unused rows, leaving a margin for bilinear sampling.
+    let surface = longitude_map(&terrain, size, width, height, height / 12);
+    // An odd side puts the spin axis at the center of a texel. Each square
+    // spans [-0.5, 0.5] on both horizontal axes of a unit sphere.
+    let side = (height / 2).max(12) | 1;
+    let mut poles = Vec::with_capacity(side * side * 8);
+    let coord = |i: usize| (i as f64 + 0.5) / side as f64 - 0.5;
+    for row in 0..side {
+        for positive in [false, true] {
+            for col in 0..side {
+                let (x, z) = polar_block(coord(col), coord(row), positive, size);
+                let rgb = sample_visible_terrain_rgb(&terrain, x, z);
+                poles.extend(rgb.map(|c| c.round() as u8));
+                poles.push(255);
+            }
+        }
+    }
+    OrbitalMaps {
+        surface,
+        poles,
+        side,
+    }
+}
+
+fn longitude_map(
+    terrain: &PlanetTerrain,
+    size: i32,
+    width: usize,
+    height: usize,
+    skip: usize,
+) -> Vec<u8> {
     let mut pixels = vec![0u8; width * height * 4];
 
-    let size_f = body.size_blocks as f64;
-    let half = body.size_blocks / 2;
+    let size_f = size as f64;
+    let half = size / 2;
     let grid_coord = |pixel: usize, count: usize| -> i32 {
         (((pixel as f64 + 0.5) / count as f64 - 0.5) * size_f).floor() as i32
     };
     let columns: Vec<i32> = (0..width).map(|c| grid_coord(c, width)).collect();
 
-    for row in 0..height {
+    for row in skip..height - skip {
         let z = if height < 2 {
             grid_coord(row, height)
         } else if row == 0 {
@@ -118,7 +177,7 @@ pub fn build_orbital_surface_map(body: &CelestialBody, width: usize, height: usi
         };
 
         for (col_i, &x) in columns.iter().enumerate() {
-            let rgb = sample_visible_terrain_rgb(&terrain, x, z);
+            let rgb = sample_visible_terrain_rgb(terrain, x, z);
             let off = (row * width + col_i) * 4;
             pixels[off] = rgb[0].round().clamp(0.0, 255.0) as u8;
             pixels[off + 1] = rgb[1].round().clamp(0.0, 255.0) as u8;
@@ -128,4 +187,58 @@ pub fn build_orbital_surface_map(body: &CelestialBody, width: usize, height: usi
     }
 
     pixels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{galaxy::Galaxy, planet_frame::surface_frame};
+
+    #[test]
+    fn polar_projection_recovers_blocks_on_both_sides_of_the_seam() {
+        for size in [25_600, 153_600, 2_304_000] {
+            let half = size / 2;
+            for x in [-half, -half / 2, -1, 0, half / 2, half - 1] {
+                for d in [0, 1, 240, size / 8] {
+                    for z in [-half + d, half - 1 - d] {
+                        let n =
+                            surface_frame(x as f64 + 0.5, z as f64 + 0.5, size as f64, None).normal;
+                        assert_eq!(polar_block(n.x, n.y, n.z > 0., size), (x, z));
+                    }
+                }
+            }
+            assert_eq!(polar_block(0., 0., false, size), (0, -half));
+            assert_eq!(polar_block(0., 0., true, size), (0, half - 1));
+        }
+    }
+
+    #[test]
+    fn polar_texels_sample_the_same_columns_as_the_voxel_surface() {
+        let galaxy = Galaxy::new(12345);
+        let body = galaxy.home_system().find_body("p2").unwrap();
+        let terrain = PlanetTerrain::new(body.seed, body.config, Some(body.size_blocks));
+        let maps = build_orbital_maps(body, 128, 64);
+        let side = maps.side;
+        assert_eq!(side % 2, 1);
+        assert_eq!(maps.poles.len(), side * side * 8);
+        for (hemisphere, sign) in [(0, -1.), (1, 1.)] {
+            for (i, j) in [(side / 2, side / 2), (5, 15), (16, 25), (28, 12)] {
+                let u = (i as f64 + 0.5) / side as f64 - 0.5;
+                let v = (j as f64 + 0.5) / side as f64 - 0.5;
+                let n = crate::eclipse::Vec3d::new(u, v, sign * (1. - u * u - v * v).sqrt());
+                let (x, z) =
+                    crate::planet_frame::surface_coordinates(n, body.size_blocks as f64, None);
+                let rgb = sample_visible_terrain_rgb(
+                    &terrain,
+                    x.floor() as i32,
+                    (z.floor() as i32).min(body.size_blocks / 2 - 1),
+                );
+                let offset = 4 * ((2 * j + hemisphere) * side + i);
+                assert_eq!(
+                    &maps.poles[offset..offset + 3],
+                    &rgb.map(|c| c.round() as u8)
+                );
+            }
+        }
+    }
 }

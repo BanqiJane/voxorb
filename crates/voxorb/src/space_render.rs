@@ -26,16 +26,17 @@ use voxorb_core::galaxy::{CelestialBody, StarSystem};
 use voxorb_core::noise::hash2;
 use voxorb_core::orbits::{body_orientation, moon_orbit_basis, planet_orbit_basis};
 use voxorb_core::planet_frame::{
-    orbit_radius_at_height, smooth_band, space_planet_radius, surface_scale, HANDOFF_ALTITUDE,
-    SURFACE_EYE,
+    orbit_radius_at_height, smooth_band, space_planet_radius, surface_coordinates, surface_scale,
+    HANDOFF_ALTITUDE, SURFACE_EYE,
 };
-use voxorb_core::planets::{Generation, PlanetTerrain, PlanetType};
+use voxorb_core::planets::{PlanetTerrain, PlanetType};
 use voxorb_core::space_navigation::{
     space_planet_orbit, space_planet_position, space_system_position, space_system_radius,
     SPACE_UNITS_PER_LY,
 };
 use voxorb_core::space_terrain::{
-    build_orbital_surface_map, sample_visible_terrain_rgb, ORBITAL_MAP_HEIGHT, ORBITAL_MAP_WIDTH,
+    build_orbital_maps, polar_block, sample_visible_terrain_rgb, ORBITAL_MAP_HEIGHT,
+    ORBITAL_MAP_WIDTH,
 };
 
 pub const SPACE_RENDER_LAYER: usize = 1;
@@ -76,7 +77,7 @@ struct PlanetMeshEntry {
     body_id: String,
     mesh_entity: Entity,
     planet_mat: Handle<PlanetSurfaceMaterial>,
-    map_job: Option<Task<Image>>,
+    map_job: Option<Task<(Image, Image)>>,
     detail: DetailPatch,
     atmo_entity: Option<Entity>,
     atmo_mat: Option<Handle<AtmosphereMaterial>>,
@@ -285,11 +286,85 @@ fn spawn_backdrop_starfield(
 const PATCH_PIXELS: i32 = 192;
 const PATCH_STEP: i32 = 12;
 const PATCH_SIZE: i32 = PATCH_PIXELS * PATCH_STEP;
+const FULL_DETAIL_Y: f64 = 650.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PatchChart {
+    Longitude,
+    Polar { positive: bool },
+}
+
+impl PatchChart {
+    fn project(eye: Vec3d, size: f64) -> (Self, IVec2) {
+        let (chart, x, z) = if eye.z.abs() > 0.89 {
+            let radius = size / std::f64::consts::PI;
+            (
+                Self::Polar {
+                    positive: eye.z > 0.,
+                },
+                eye.x * radius,
+                eye.y * radius,
+            )
+        } else {
+            let (x, z) = surface_coordinates(eye, size, None);
+            (Self::Longitude, x, z)
+        };
+        (chart, IVec2::new(x.floor() as i32, z.floor() as i32))
+    }
+
+    fn block(self, p: IVec2, size: i32) -> (i32, i32) {
+        match self {
+            Self::Longitude => (p.x, p.y),
+            Self::Polar { positive } => {
+                let scale = std::f64::consts::PI / size as f64;
+                polar_block(p.x as f64 * scale, p.y as f64 * scale, positive, size)
+            }
+        }
+    }
+
+    fn uniform(self, anchor: IVec2, size: f64, strength: f32) -> Vec4 {
+        // Match the chart and scale in planet_surface.wgsl.
+        let (scale, offset, sign) = match self {
+            Self::Longitude => (size, 0.5, 1.),
+            Self::Polar { .. } => (size / std::f64::consts::PI, 0., -1.),
+        };
+        Vec4::new(
+            (anchor.x as f64 / scale + offset) as f32,
+            (anchor.y as f64 / scale + offset) as f32,
+            (sign * scale / PATCH_SIZE as f64) as f32,
+            strength,
+        )
+    }
+
+    // Match the unit-width voxel grid in terrain.wgsl. The signed eastward
+    // scale belongs to the continuous flight chart, including past a pole.
+    fn grid_alignment(self, eye: Vec3d, size: f64, reference: (f64, f64), altitude: f64) -> Vec4 {
+        use std::f64::consts::{PI, TAU};
+        let (x, z) = surface_coordinates(eye, size, Some(reference));
+        let scale = 2. * (z * PI / size).cos();
+        if scale >= 1. {
+            return Vec4::ZERO;
+        }
+        let (a, b) = match self {
+            Self::Polar { .. } => {
+                let (sin, cos) = (x * TAU / size).sin_cos();
+                (cos, -sin)
+            }
+            Self::Longitude => (eye.x.atan2(eye.y) / TAU + 0.5, 0.),
+        };
+        Vec4::new(
+            a as f32,
+            b as f32,
+            (scale - 1.) as f32,
+            (1. - smooth_band(altitude, HANDOFF_ALTITUDE + SURFACE_EYE, FULL_DETAIL_Y)) as f32,
+        )
+    }
+}
 
 #[derive(Default)]
 struct DetailPatch {
-    anchor: Option<IVec2>,
-    pending: Option<Task<(IVec2, Image)>>,
+    anchor: Option<(PatchChart, IVec2)>,
+    pending: Option<Task<(PatchChart, IVec2, Image)>>,
 }
 
 impl DetailPatch {
@@ -298,33 +373,37 @@ impl DetailPatch {
         body: &CelestialBody,
         eye: Vec3d,
         altitude: f64,
+        reference: Option<(f64, f64)>,
         material: &mut PlanetSurfaceMaterial,
         images: &mut Assets<Image>,
     ) {
         let uniform = &mut material.uniforms.detail;
         uniform.w = 0.;
+        material.uniforms.detail_grid = Vec4::ZERO;
         if altitude > 2500. {
             return;
         }
         let size = body.size_blocks as f64;
-        let (x, z) = voxorb_core::planet_frame::surface_coordinates(eye, size, None);
-        let point = IVec2::new(x.floor() as i32, z.floor() as i32);
-        if let Some((anchor, map)) = self
+        let (chart, point) = PatchChart::project(eye, size);
+        if let Some((ready_chart, anchor, map)) = self
             .pending
             .as_mut()
             .and_then(|task| block_on(poll_once(task)))
         {
             material.detail_map = images.add(map);
-            self.anchor = Some(anchor);
+            self.anchor = Some((ready_chart, anchor));
             self.pending = None;
         }
-        if let Some(anchor) = self.anchor {
-            *uniform = Vec4::new(
-                (anchor.x as f64 / size + 0.5) as f32,
-                (anchor.y as f64 / size + 0.5) as f32,
-                (size / PATCH_SIZE as f64) as f32,
-                (1. - smooth_band(altitude, 650., 2500.)) as f32,
+        if let Some((_, anchor)) = self.anchor.filter(|(current, _)| *current == chart) {
+            *uniform = chart.uniform(
+                anchor,
+                size,
+                (1. - smooth_band(altitude, FULL_DETAIL_Y, 2500.)) as f32,
             );
+            if let Some(reference) = reference.filter(|_| altitude < FULL_DETAIL_Y) {
+                material.uniforms.detail_grid =
+                    chart.grid_alignment(eye, size, reference, altitude);
+            }
             if (anchor - point).abs().max_element() < PATCH_SIZE / 8 {
                 return;
             }
@@ -333,20 +412,23 @@ impl DetailPatch {
             return;
         }
         let anchor = point.div_euclid(IVec2::splat(PATCH_STEP)) * PATCH_STEP;
-        let terrain = PlanetTerrain::new(body.seed, body.config, Some(body.size_blocks));
+        let (seed, config, size_blocks) = (body.seed, body.config, body.size_blocks);
         self.pending = Some(AsyncComputeTaskPool::get().spawn(async move {
+            let terrain = PlanetTerrain::new(seed, config, Some(size_blocks));
             let mut pixels = Vec::with_capacity((PATCH_PIXELS * PATCH_PIXELS * 4) as usize);
             for row in 0..PATCH_PIXELS {
                 for col in 0..PATCH_PIXELS {
                     let p =
                         anchor + IVec2::new(col, row) * PATCH_STEP + (PATCH_STEP - PATCH_SIZE) / 2;
-                    let rgb = sample_visible_terrain_rgb(&terrain, p.x, p.y);
+                    let (x, z) = chart.block(p, size_blocks);
+                    let rgb = sample_visible_terrain_rgb(&terrain, x, z);
                     pixels.extend(rgb.map(|c| c.round() as u8));
                     pixels.push(255);
                 }
             }
             let size = PATCH_PIXELS as u32;
             (
+                chart,
                 anchor,
                 Image::new(
                     Extent3d {
@@ -364,7 +446,15 @@ impl DetailPatch {
     }
 }
 
-fn surface_image(body: &voxorb_core::galaxy::CelestialBody, width: usize, height: usize) -> Image {
+fn surface_images(body: &CelestialBody, width: usize, height: usize) -> (Image, Image) {
+    let maps = build_orbital_maps(body, width, height);
+    (
+        surface_image(maps.surface, width, height),
+        surface_image(maps.poles, maps.side * 2, maps.side),
+    )
+}
+
+fn surface_image(pixels: Vec<u8>, width: usize, height: usize) -> Image {
     let mut tex = Image::new(
         Extent3d {
             width: width as u32,
@@ -372,7 +462,7 @@ fn surface_image(body: &voxorb_core::galaxy::CelestialBody, width: usize, height
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        build_orbital_surface_map(body, width, height),
+        pixels,
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     );
@@ -438,12 +528,13 @@ fn spawn_local_system_rig(
     for body in sys.bodies() {
         // A tiny map is immediately available. Never block the ascent frame
         // sampling hundreds of thousands of columns for the whole system.
-        let tex_handle = images.add(surface_image(body, 16, 8));
+        let (base, poles) = surface_images(body, 16, 8);
+        let tex_handle = images.add(base);
         let target = body.clone();
         // Sample the new coastlines more densely from orbit. Bound the texture
         // and worker cost independently of the maximum surface circumference.
         let scale = if target.config.planet_type == PlanetType::Life
-            && target.config.generation == Generation::Continents
+            && target.config.generation.has_continents()
         {
             if target.size_blocks > 512_000 {
                 3
@@ -454,7 +545,7 @@ fn spawn_local_system_rig(
             1
         };
         let map_job = AsyncComputeTaskPool::get().spawn(async move {
-            surface_image(
+            surface_images(
                 &target,
                 scale * ORBITAL_MAP_WIDTH,
                 scale * ORBITAL_MAP_HEIGHT,
@@ -503,9 +594,11 @@ fn spawn_local_system_rig(
                 eclipse_tint_sun_ang: eclipse_tint.extend(0.01),
                 flags: Vec4::new(0.0, is_scorched, 0.0, contrast_boost),
                 detail: Vec4::ZERO,
+                detail_grid: Vec4::ZERO,
                 occluders: [Vec4::ZERO; 5],
             },
             detail_map: tex_handle.clone(),
+            polar_map: images.add(poles),
             surface_map: tex_handle,
         });
 
@@ -708,13 +801,14 @@ fn sync_space_scene_meshes(
         }
 
         for entry in &mut rig.bodies {
-            if let Some(map) = entry
+            if let Some((map, poles)) = entry
                 .map_job
                 .as_mut()
                 .and_then(|task| block_on(poll_once(task)))
             {
                 if let Some(mat) = planet_mats.get_mut(&entry.planet_mat) {
                     mat.surface_map = images.add(map);
+                    mat.polar_map = images.add(poles);
                 }
                 entry.map_job = None;
             }
@@ -778,9 +872,10 @@ fn sync_space_scene_meshes(
             if let Some(pmat) = planet_mats.get_mut(&entry.planet_mat) {
                 let altitude =
                     voxorb_core::planet_frame::surface_height_at_radius(body, (cam - bp).length());
+                let reference = session.space.chart_reference(&sys.id, &body.id);
                 entry
                     .detail
-                    .update(body, eye_local, altitude, pmat, &mut images);
+                    .update(body, eye_local, altitude, reference, pmat, &mut images);
                 pmat.uniforms.sunlight_cloud.x = sun_local.x as f32;
                 pmat.uniforms.sunlight_cloud.y = sun_local.y as f32;
                 pmat.uniforms.sunlight_cloud.z = sun_local.z as f32;

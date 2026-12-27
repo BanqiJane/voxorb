@@ -392,13 +392,16 @@ fn debug_runs_start_fresh_and_keep_all_prior_saves() {
     assert_eq!(second.current_body.id, "p2");
     assert_eq!(
         second.world.terrain.config.generation,
-        Generation::Continents
+        Generation::SphericalPoles
     );
     assert_eq!(second.player.x, spawn);
     assert!(second.player.inventory.slots.iter().all(Option::is_none));
     assert_ne!(second.world.get_block(8, 200, 8), block::ALUMINUM_BLOCK);
     let fresh = VoyageStore::load_from_file(&second_file.0).unwrap();
-    assert_eq!(fresh.galaxies["12345"].generation, Generation::Continents);
+    assert_eq!(
+        fresh.galaxies["12345"].generation,
+        Generation::SphericalPoles
+    );
     assert_eq!(fs::read(&normal.0).unwrap(), b"untouched");
 
     let (restored, _) = GameSession::bootstrap(&first_file.options()).unwrap();
@@ -427,12 +430,12 @@ fn existing_desktop_saves_keep_their_terrain_when_adding_a_new_galaxy() {
     let (mut new_session, settings) = GameSession::bootstrap(&opts).unwrap();
     assert_eq!(
         new_session.world.terrain.config.generation,
-        Generation::Continents
+        Generation::SphericalPoles
     );
     new_session.save(&settings, &UiState::default()).unwrap();
     let store = VoyageStore::load_from_file(&file.0).unwrap();
     assert_eq!(store.galaxies["12345"].generation, Generation::Legacy);
-    assert_eq!(store.galaxies["42"].generation, Generation::Continents);
+    assert_eq!(store.galaxies["42"].generation, Generation::SphericalPoles);
 }
 
 #[test]
@@ -547,6 +550,41 @@ fn natural_flight_round_trip_keeps_pose_and_vertical_speed() {
     assert!((game.player.roll - 0.30).abs() < 0.001);
     assert!((game.player.yaw - 0.88).abs() < 0.001);
     assert!((game.player.pitch + 0.37).abs() < 0.001);
+}
+
+#[test]
+fn steep_reentry_keeps_the_ground_oriented_while_roll_levels() {
+    use voxorb_core::{
+        planet_frame::{camera_right, HANDOFF_ALTITUDE},
+        player::{MoveInput, PlayerState},
+    };
+    let file = Scratch::new("polar-reentry");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    let descend = MoveInput {
+        descend: true,
+        ..Default::default()
+    };
+    let right = |p: &PlayerState| camera_right(p.yaw as f64, p.pitch as f64, p.roll as f64);
+    for sign in [-1., 1.] {
+        game.player.set_mode(GameMode::Spectator);
+        game.player.x = -882.;
+        game.player.z = sign * 86630.;
+        game.player.y = HANDOFF_ALTITUDE as f32 + 0.4;
+        game.player.pitch = -1.51;
+        game.player.yaw = 1.16;
+        game.player.roll = sign * 2.5;
+        let start = right(&game.player);
+        game.launch_to_space();
+        crate::input_sim::step_space_flight(&mut game, descend, 0.02);
+        assert_eq!(game.scene, SceneMode::Surface);
+        assert!((game.player.z - sign * 86630.).abs() < 0.01);
+        for _ in 0..100 {
+            assert!(right(&game.player).dot(start) > 0.995);
+            game.player.step_physics(&game.world, descend, 0.05);
+        }
+        assert!(game.player.y < 240.);
+        assert!(game.player.roll.abs() < 0.001);
+    }
 }
 
 #[test]

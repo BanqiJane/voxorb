@@ -24,16 +24,26 @@ struct TerrainParams {
 fn project_surface(p: vec3<f32>) -> vec3<f32> {
     let t = terrain.projection;
     if t.w == 0.0 { return p; }
-    let delta = (p.xz - t.xy) / t.z;
+    let offset = p.xz - t.xy;
     let lat = t.y / t.z;
+    let r = t.z + p.y - terrain.lighting.y;
+    // The globe's eastward scale is 2*cos(lat). Below one it pulls
+    // culled chunks into view, then reverses winding past a pole. Keep
+    // the local grid there and bend only its height onto the sphere.
+    let d2 = dot(offset, offset);
+    let drop = d2 / (r + sqrt(max(0.0, r*r - d2)));
+    let local = vec3<f32>(p.x, p.y - drop, p.z);
+    let globe = smoothstep(0.5, 0.6, cos(lat));
+    if globe == 0.0 { return mix(p, local, t.w); }
+
+    let delta = offset / t.z;
     let lon = delta.x * 2.0;
     let clat = cos(lat + delta.y);
-    let r = t.z + p.y - terrain.lighting.y;
     let shift = (cos(lon) - 1.0) * clat;
     let curved = vec3<f32>(t.x + r * sin(lon) * clat,
         p.y + r * (cos(delta.y) - 1.0 + shift * cos(lat)),
         t.y + r * (sin(delta.y) - shift * sin(lat)));
-    return mix(p, curved, t.w);
+    return mix(p, mix(local, curved, globe), t.w);
 }
 
 @vertex

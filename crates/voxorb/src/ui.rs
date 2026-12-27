@@ -1,7 +1,9 @@
 //! Complete egui HUD & modals: Hotbar, Hearts/Oxygen, Minimap, F3 Debug, Inventory + 2x2/3x3 Crafting +
 //! Recipe Book + Item Library, Containers (27/54 slots), Sign Editor, 3D Star Map, and Esc Pause/Settings.
 
+mod equipment;
 mod pause;
+use equipment::draw_item_badge;
 
 pub(crate) use pause::draw_pause_menu;
 
@@ -12,7 +14,7 @@ use crate::state::{ActiveModal, GameSession, GameSettings, SceneMode, UiState};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::{egui, EguiContexts};
-use voxorb_core::blocks::{display_color, display_name, item_def, tool_durability, ItemStack};
+use voxorb_core::blocks::{display_color, display_name, item_def, ItemStack};
 use voxorb_core::catalog;
 use voxorb_core::container::{click_slot, quick_move_to_containers, quick_move_to_inventory};
 use voxorb_core::crafting::{
@@ -120,7 +122,7 @@ fn render_game_ui(
             .is_ok_and(|win| win.cursor_options.grab_mode == bevy::window::CursorGrabMode::None)
         {
             egui::Area::new(egui::Id::new("grab_hint"))
-                .anchor(egui::Align2::CENTER_BOTTOM,[0.0,-115.0])
+                .anchor(egui::Align2::CENTER_BOTTOM,[0.0,-155.0])
                 .interactable(false)
                 .show(ctx,|u|{
                     egui::Frame::NONE.fill(egui::Color32::from_black_alpha(175))
@@ -385,68 +387,8 @@ fn draw_hud(
         );
     }
 
-    // Bottom HUD (Hearts, Oxygen, Mining Bar, Hotbar)
     if session.scene == SceneMode::Surface && session.player.mode != GameMode::Spectator {
-        egui::Area::new(egui::Id::new("bottom_hud"))
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
-            .show(ctx, |u| {
-                u.vertical_centered(|u| {
-                    if session.player.mining_progress > 0.01 {
-                        u.add(
-                            egui::ProgressBar::new(session.player.mining_progress.clamp(0.0, 1.0))
-                                .desired_width(180.0)
-                                .text("挖掘中..."),
-                        );
-                    }
-                    if session.player.mode == GameMode::Survival {
-                        u.horizontal(|u| {
-                            let hearts = (session.player.hp.max(0) + 1) / 2;
-                            let mut h_str = String::new();
-                            for i in 0..10 {
-                                h_str.push(if i < hearts { '♥' } else { '♡' });
-                            }
-                            u.colored_label(egui::Color32::from_rgb(235, 58, 58), h_str);
-                            let def = session.player.inventory.total_defense();
-                            if def > 0 {
-                                u.colored_label(
-                                    egui::Color32::from_rgb(190, 210, 235),
-                                    format!("  护甲 {def}"),
-                                );
-                            }
-                            if session.player.air < session.player.air_max - 0.1 {
-                                let bubbles = ((session.player.air / session.player.air_max) * 10.0)
-                                    .ceil() as i32;
-                                u.colored_label(
-                                    egui::Color32::from_rgb(80, 195, 255),
-                                    format!("  氧气 {bubbles}/10"),
-                                );
-                            }
-                        });
-                    }
-                    // Hotbar 9 slots
-                    egui::Frame::NONE
-                        .fill(egui::Color32::from_rgba_unmultiplied(18, 22, 30, 200))
-                        .inner_margin(4.0)
-                        .corner_radius(6.0)
-                        .show(u, |u| {
-                            u.horizontal(|u| {
-                                for i in 0..9 {
-                                    let selected = i == session.player.selected_slot;
-                                    draw_item_badge(
-                                        u,
-                                        session.player.inventory.slots[i].as_ref(),
-                                        selected,
-                                        44.0,
-                                    );
-                                }
-                            });
-                        });
-                    if let Some(st) = &session.player.inventory.slots[session.player.selected_slot]
-                    {
-                        u.colored_label(egui::Color32::WHITE, display_name(st.id));
-                    }
-                });
-            });
+        equipment::draw_hotbar(&painter, &session.player, screen);
     }
 }
 
@@ -564,65 +506,6 @@ fn draw_minimap(ctx: &egui::Context, session: &GameSession, zoom: u8, show_marke
         });
 }
 
-fn draw_item_badge(
-    u: &mut egui::Ui,
-    stack: Option<&ItemStack>,
-    highlight: bool,
-    size: f32,
-) -> egui::Response {
-    let (rect, resp) = u.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-    let p = u.painter();
-    let bg = if highlight {
-        egui::Color32::from_rgb(72, 92, 128)
-    } else {
-        egui::Color32::from_rgb(38, 44, 56)
-    };
-    let border = if highlight {
-        egui::Color32::from_rgb(245, 220, 120)
-    } else {
-        egui::Color32::from_rgb(75, 84, 102)
-    };
-    p.rect(
-        rect,
-        3.0,
-        bg,
-        egui::Stroke::new(if highlight { 2.0_f32 } else { 1.0_f32 }, border),
-        egui::StrokeKind::Inside,
-    );
-
-    if let Some(st) = stack {
-        draw_icon(p, st.id, rect.shrink(5.0));
-        if st.count > 1 {
-            p.text(
-                rect.right_bottom() - egui::vec2(3.0, 2.0),
-                egui::Align2::RIGHT_BOTTOM,
-                format!("{}", st.count),
-                egui::FontId::proportional(11.0),
-                egui::Color32::WHITE,
-            );
-        }
-        let max_d = tool_durability(st.id);
-        if max_d > 0 {
-            if let Some(d) = st.dur {
-                let frac = (d as f32 / max_d as f32).clamp(0.0, 1.0);
-                let bar = egui::Rect::from_min_max(
-                    egui::pos2(rect.left() + 4.0, rect.bottom() - 5.0),
-                    egui::pos2(rect.left() + 4.0 + (size - 8.0) * frac, rect.bottom() - 2.0),
-                );
-                let bcol = if frac > 0.5 {
-                    egui::Color32::GREEN
-                } else if frac > 0.2 {
-                    egui::Color32::YELLOW
-                } else {
-                    egui::Color32::RED
-                };
-                p.rect_filled(bar, 1.0, bcol);
-            }
-        }
-    }
-    resp
-}
-
 fn draw_inventory_modal(
     ctx: &egui::Context,
     session: &mut GameSession,
@@ -724,10 +607,6 @@ fn draw_inventory_modal(
                                                         false,
                                                         slot_sz,
                                                     );
-                                                    if let Some(st) = &ui.craft_grid[idx] {
-                                                        resp.clone()
-                                                            .on_hover_text(display_name(st.id));
-                                                    }
                                                     if resp.clicked()
                                                         && shift
                                                         && ui.held_cursor.is_none()
@@ -815,9 +694,6 @@ fn draw_inventory_modal(
                                         idx == session.player.selected_slot,
                                         slot_sz,
                                     );
-                                    if let Some(st) = &inv.slots[idx] {
-                                        resp.clone().on_hover_text(display_name(st.id));
-                                    }
                                     if resp.clicked() && shift && ui.held_cursor.is_none() {
                                         inv.quick_move(idx);
                                     } else if resp.clicked() || resp.secondary_clicked() {
@@ -830,6 +706,7 @@ fn draw_inventory_modal(
                                 }
                             });
                         }
+                        equipment::equipped_tool(u, &session.player);
                     },
                 );
 
@@ -898,7 +775,7 @@ fn draw_catalog(u: &mut egui::Ui, session: &mut GameSession, ui: &mut UiState) {
             u.selectable_value(&mut ui.library_category, i, cat);
         }
     });
-    let ids = catalog::search(ui.library_category, &ui.library_search);
+    let mut ids = catalog::search(ui.library_category, &ui.library_search);
     let creative = session.player.mode == GameMode::Creative;
     u.small(format!(
         "共 {} 项 · {}",
@@ -914,34 +791,65 @@ fn draw_catalog(u: &mut egui::Ui, session: &mut GameSession, ui: &mut UiState) {
         .max_height(290.0)
         .auto_shrink([false, false])
         .show(u, |u| {
-            for id in ids {
-                let name = display_name(id);
-                u.horizontal(|u| {
-                    let (rect, _) =
-                        u.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-                    draw_icon(u.painter(), id, rect);
-                    if !u.button(format!("{name}  #{id}")).clicked() {
-                        return;
-                    }
-                    if creative {
-                        let n = voxorb_core::blocks::max_stack_size(id);
-                        let got = n - session.player.inventory.add(id, n, None);
-                        let msg = if got > 0 {
-                            format!("已获得 {name} ×{got}")
-                        } else {
-                            "物品栏已满".into()
-                        };
-                        ui.status_toast = Some((msg, 1.6));
-                    } else if all_recipes().iter().any(|r| r.output_id == id) {
-                        ui.recipe_category = 0;
-                        ui.recipe_filter = Some(id);
-                        ui.show_item_library = false;
-                    } else {
-                        ui.status_toast = Some((format!("{name} 暂无合成配方"), 1.6));
-                    }
-                });
+            if ui.library_category == 2 {
+                // Only reorder the unfiltered grid. Keep exact matches first when searching.
+                let grouped = ui.library_search.trim().is_empty();
+                if grouped {
+                    ids.sort_by_key(|&id| crate::atlas::tool_index(id));
+                }
+                let equipped = session.player.inventory.slots[session.player.selected_slot]
+                    .as_ref()
+                    .map(|stack| stack.id);
+                egui::Grid::new("tool_library")
+                    .min_col_width(0.)
+                    .spacing([4., 4.])
+                    .show(u, |u| {
+                        for (index, &id) in ids.iter().enumerate() {
+                            if grouped && index % 5 == 0 {
+                                equipment::tool_row_label(u, index / 5);
+                            }
+                            let st = ItemStack::new(id, 1, None);
+                            if equipment::catalog_tile(u, &st, equipped == Some(id)).clicked() {
+                                select_catalog_item(session, ui, id);
+                            }
+                            if index % 5 == 4 {
+                                u.end_row();
+                            }
+                        }
+                    });
+            } else {
+                for id in ids {
+                    u.horizontal(|u| {
+                        let (rect, _) =
+                            u.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::hover());
+                        draw_icon(u.painter(), id, rect);
+                        if u.button(format!("{}  #{id}", display_name(id))).clicked() {
+                            select_catalog_item(session, ui, id);
+                        }
+                    });
+                }
             }
         });
+}
+
+fn select_catalog_item(session: &mut GameSession, ui: &mut UiState, id: u16) {
+    let name = display_name(id);
+    if session.player.mode == GameMode::Creative {
+        let n = voxorb_core::blocks::max_stack_size(id);
+        let got = n - session.player.inventory.add(id, n, None);
+        let msg = if got > 0 {
+            format!("已获得 {name} ×{got}")
+        } else {
+            "物品栏已满".into()
+        };
+        ui.status_toast = Some((msg, 1.6));
+    } else if all_recipes().iter().any(|r| r.output_id == id) {
+        ui.recipe_category = 0;
+        ui.recipe_filter = Some(id);
+        ui.show_item_library = false;
+    } else {
+        ui.status_toast = Some((format!("{name} 暂无合成配方"), 1.6));
+    }
 }
 
 fn draw_recipe_book(
@@ -1003,7 +911,7 @@ fn draw_recipe_book(
                 let tip = format!("{ingredients}\n{}", ready.err().unwrap_or(action));
                 u.horizontal(|u| {
                     let (rect, _) =
-                        u.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                        u.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::hover());
                     draw_icon(u.painter(), recipe.output_id, rect);
                     let label = format!("{tag}{name} ×{}", recipe.output_count);
                     let btn = u
@@ -1062,9 +970,6 @@ fn draw_container_modal(
                                 .get(&ckey)
                                 .and_then(|c| c.slots[idx].clone());
                             let resp = draw_item_badge(u, st.as_ref(), false, 40.0);
-                            if let Some(s) = &st {
-                                resp.clone().on_hover_text(display_name(s.id));
-                            }
                             if resp.clicked() {
                                 if shift {
                                     if let Some(ct) = session.world.containers.get_mut(&ckey) {
