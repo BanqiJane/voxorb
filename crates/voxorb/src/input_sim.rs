@@ -5,8 +5,8 @@ use bevy::input::mouse::{MouseMotion, MouseWheel};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, PrimaryWindow, WindowCloseRequested, WindowFocused};
 use std::ops::{Add, Sub};
-use voxorb_core::block_ids::{block, is_leaves_block, item, leaves_to_sapling};
-use voxorb_core::blocks::{block_def, item_def, ShapeKind, ORE_DROP_BONUS};
+use voxorb_core::block_ids::{block, item};
+use voxorb_core::blocks::{block_def, item_def, ItemStack, ShapeKind};
 use voxorb_core::boats::Boat;
 use voxorb_core::eclipse::Vec3d;
 use voxorb_core::orbits::{
@@ -84,6 +84,13 @@ fn handle_shortcuts_and_cursor(
     mut win_q: Query<&mut Window, With<PrimaryWindow>>,
 ) {
     // Global hotkeys
+    if ui.stack_dialog.is_some() {
+        if keys.just_pressed(KeyCode::Escape) {
+            ui.stack_dialog = None;
+        }
+        scroll_ev.clear();
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) {
         if ui.modal != ActiveModal::None {
             return_craft_and_cursor(&mut session, &mut ui);
@@ -211,6 +218,18 @@ fn handle_shortcuts_and_cursor(
             }
         }
 
+        if keys.just_pressed(KeyCode::KeyQ)
+            && !editing
+            && session.scene == SceneMode::Surface
+            && session.player.mode != GameMode::Spectator
+        {
+            let s = &mut *session;
+            let index = s.player.selected_slot;
+            if let Some(stack) = ItemStack::take_from(&mut s.player.inventory.slots[index], 1) {
+                s.drops.toss(&s.player, stack);
+            }
+        }
+
         // Creative double-space toggle flight
         if keys.just_pressed(KeyCode::Space)
             && session.scene == SceneMode::Surface
@@ -248,6 +267,7 @@ fn handle_shortcuts_and_cursor(
 }
 
 pub fn return_craft_and_cursor(session: &mut GameSession, ui: &mut UiState) {
+    ui.stack_dialog = None;
     for st in ui
         .held_cursor
         .take()
@@ -266,7 +286,7 @@ pub fn return_craft_and_cursor(session: &mut GameSession, ui: &mut UiState) {
     }
 }
 
-fn step_simulation_and_interactions(
+pub(crate) fn step_simulation_and_interactions(
     time: Res<Time>,
     (keys, mouse_btn): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
     mut mouse_motion: EventReader<MouseMotion>,
@@ -438,23 +458,7 @@ fn step_simulation_and_interactions(
     {
         let s = &mut *session;
         s.water_sim.process(&mut s.world, sim_ms, false);
-        let washed: Vec<_> = std::mem::take(&mut s.water_sim.washed_blocks);
-        for (wx, wy, wz, bid) in washed {
-            if let Some(d) = block_def(bid).drop {
-                if d > 0 {
-                    s.drops
-                        .spawn_drop(wx as f32 + 0.5, wy as f32 + 0.3, wz as f32 + 0.5, d, 1);
-                }
-            } else {
-                s.drops.spawn_drop(
-                    wx as f32 + 0.5,
-                    wy as f32 + 0.3,
-                    wz as f32 + 0.5,
-                    bid as u16,
-                    1,
-                );
-            }
-        }
+        resolve_detached(s);
     }
 
     session.mobs.spawn_passive = settings.spawn_passive;
@@ -684,164 +688,53 @@ fn step_simulation_and_interactions(
     }
 }
 
-fn break_block(session: &mut GameSession, bx: i32, by: i32, bz: i32, harvest: bool) {
+fn resolve_detached(session: &mut GameSession) {
+    for (pos @ (x, y, z), id, meta) in session.world.take_detached() {
+        let def = block_def(id);
+        if def.falling {
+            session.drops.spawn_falling(x, y, z, id);
+        } else if !(def.shape == Some(ShapeKind::Door) && meta & 8 != 0) {
+            session.drops.block_loot(pos, id, meta, session.sim_ms);
+        }
+        session
+            .water_sim
+            .on_block_change(&mut session.world, x, y, z, session.sim_ms);
+    }
+}
+
+pub(crate) fn break_block(session: &mut GameSession, bx: i32, by: i32, bz: i32, harvest: bool) {
     let id = session.world.get_block(bx, by, bz);
     if id == block::AIR {
         return;
     }
-    let def = block_def(id);
+    // Breaking either door half removes the base. The top detaches without extra loot.
+    let by = if block_def(id).shape == Some(ShapeKind::Door)
+        && session.world.get_meta(bx, by, bz) & 8 != 0
+        && session.world.get_block(bx, by - 1, bz) == id
+    {
+        by - 1
+    } else {
+        by
+    };
     let meta = session.world.get_meta(bx, by, bz);
-    // Drop container contents
     let pos = session.world.canonical_pos(bx, by, bz);
     if let Some(ct) = session.world.containers.remove(&pos) {
-        for s in ct.slots.into_iter().flatten() {
+        for stack in ct.slots.into_iter().flatten() {
             session
                 .drops
-                .spawn_stack(bx as f32 + 0.5, by as f32 + 0.5, bz as f32 + 0.5, s);
-        }
-    }
-    // Remove paired door half
-    if def.shape == Some(ShapeKind::Door) {
-        if session.world.get_block(bx, by + 1, bz) == id {
-            session.world.set_block(bx, by + 1, bz, block::AIR, 0);
-        } else if session.world.get_block(bx, by - 1, bz) == id {
-            session.world.set_block(bx, by - 1, bz, block::AIR, 0);
+                .spawn_stack(bx as f32 + 0.5, by as f32 + 0.5, bz as f32 + 0.5, stack);
         }
     }
     session.world.set_block(bx, by, bz, block::AIR, 0);
-    let sim_ms = session.sim_ms;
-    {
-        let s = &mut *session;
-        s.water_sim
-            .on_block_change(&mut s.world, bx, by, bz, sim_ms);
+    session
+        .water_sim
+        .on_block_change(&mut session.world, bx, by, bz, session.sim_ms);
+    resolve_detached(session);
+    if harvest {
+        session
+            .drops
+            .block_loot((bx, by, bz), id, meta, session.sim_ms);
     }
-
-    let supported = session.world.get_block(bx, by + 1, bz);
-    let extra = match supported {
-        block::CROP1..=block::CROP3 => Some((item::SEEDS, 1)),
-        block::SNOW_LAYER => Some((
-            supported as u16,
-            1 + (session.world.get_meta(bx, by + 1, bz) & 7) as u32,
-        )),
-        block::TORCH => Some((supported as u16, 1)),
-        _ => None,
-    };
-    if let Some((item, count)) = extra {
-        session.world.set_block(bx, by + 1, bz, block::AIR, 0);
-        session.drops.spawn_drop(
-            bx as f32 + 0.5,
-            by as f32 + 1.3,
-            bz as f32 + 0.5,
-            item,
-            count,
-        );
-    }
-
-    // Trigger falling sand/gravel column above
-    let mut fy = by + 1;
-    while fy < voxorb_core::terrain_common::HEIGHT - 1 {
-        let above = session.world.get_block(bx, fy, bz);
-        if block_def(above).falling {
-            session.world.set_block(bx, fy, bz, block::AIR, 0);
-            session.drops.spawn_falling(bx, fy, bz, above);
-            fy += 1;
-        } else {
-            break;
-        }
-    }
-
-    if !harvest {
-        return;
-    }
-
-    let roll = voxorb_core::noise::hash3(bx, by, bz, session.sim_ms as i32);
-    if matches!(id, block::CROP1 | block::CROP2) || (id == block::GRASS && roll < 0.2) {
-        session.drops.spawn_drop(
-            bx as f32 + 0.5,
-            by as f32 + 0.3,
-            bz as f32 + 0.5,
-            item::SEEDS,
-            1,
-        );
-    }
-    if id == block::TALL_GRASS {
-        if roll < 0.60 {
-            session.drops.spawn_drop(
-                bx as f32 + 0.5,
-                by as f32 + 0.3,
-                bz as f32 + 0.5,
-                item::SEEDS,
-                1,
-            );
-        }
-        return;
-    }
-    if id == block::CROP3 {
-        session.drops.spawn_drop(
-            bx as f32 + 0.5,
-            by as f32 + 0.3,
-            bz as f32 + 0.5,
-            item::WHEAT,
-            1,
-        );
-        session.drops.spawn_drop(
-            bx as f32 + 0.5,
-            by as f32 + 0.3,
-            bz as f32 + 0.5,
-            item::SEEDS,
-            if roll < 0.5 { 2 } else { 1 },
-        );
-        return;
-    }
-    if is_leaves_block(id) {
-        if roll < 0.15 {
-            if let Some(sap) = leaves_to_sapling(id) {
-                session.drops.spawn_drop(
-                    bx as f32 + 0.5,
-                    by as f32 + 0.3,
-                    bz as f32 + 0.5,
-                    sap as u16,
-                    1,
-                );
-            }
-        }
-        return;
-    }
-
-    let drop_id = if let Some((alt_id, chance)) = def.drop_alt {
-        if roll < chance {
-            alt_id
-        } else {
-            def.drop.unwrap_or(id as u16)
-        }
-    } else {
-        def.drop.unwrap_or(id as u16)
-    };
-    if drop_id == 0 {
-        return;
-    }
-    let mut cnt = if id == block::SNOW_LAYER {
-        1 + (meta & 7) as u32
-    } else {
-        1
-    };
-    if def.ore_bonus {
-        let mut acc = 0.0;
-        for &(qty, prob) in &ORE_DROP_BONUS {
-            acc += prob;
-            if roll < acc {
-                cnt = qty;
-                break;
-            }
-        }
-    }
-    session.drops.spawn_drop(
-        bx as f32 + 0.5,
-        by as f32 + 0.3,
-        bz as f32 + 0.5,
-        drop_id,
-        cnt,
-    );
 }
 
 pub(crate) fn step_space_flight(session: &mut GameSession, input: MoveInput, dt: f32) {

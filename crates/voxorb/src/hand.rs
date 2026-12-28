@@ -21,6 +21,7 @@ pub struct HandPlugin;
 
 impl Plugin for HandPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<ItemMeshes>();
         app.add_systems(Startup, (setup, tools::setup)).add_systems(
             Update,
             (update_hand, light_hand.after(sync_camera_and_lighting)).in_set(crate::SceneSync),
@@ -39,7 +40,20 @@ struct Hand {
     last_look: Option<Vec2>,
     lag: Vec2,
     flat_material: Handle<StandardMaterial>,
-    cache: HashMap<u16, Handle<Mesh>>,
+}
+
+/// Shared by the first-person hand and world drops. ToolModels handles tools separately.
+#[derive(Resource, Default)]
+pub(crate) struct ItemMeshes(HashMap<u16, Handle<Mesh>>);
+
+impl ItemMeshes {
+    pub(crate) fn get(&mut self, id: u16, meshes: &mut Assets<Mesh>) -> Option<Handle<Mesh>> {
+        let mesh = match self.0.entry(id) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => e.insert(meshes.add(item_mesh(id)?)),
+        };
+        Some(mesh.clone())
+    }
 }
 
 #[derive(Component)]
@@ -181,7 +195,7 @@ fn setup(
     ));
 }
 
-fn full_block(id: u16) -> bool {
+pub(crate) fn full_block(id: u16) -> bool {
     if !is_block_id(id) {
         return false;
     }
@@ -189,13 +203,16 @@ fn full_block(id: u16) -> bool {
     def.shape.is_none() && !def.cross
 }
 
+pub(crate) const BLOCK_SIZE: f32 = 0.154;
+pub(crate) const PIXEL_SIZE: f32 = 0.014;
+
 fn item_mesh(id: u16) -> Option<Mesh> {
     let mut buf = MeshBuffer::default();
     if full_block(id) {
         add_box(
             &mut buf,
             Vec3::ZERO,
-            Vec3::splat(0.154),
+            Vec3::splat(BLOCK_SIZE),
             Vec3::ONE,
             Some(id as u8),
             0,
@@ -214,7 +231,7 @@ fn item_mesh(id: u16) -> Option<Mesh> {
             let rgba = pixels.get(i..i + 4)?;
             (rgba[3] >= 24).then(|| Vec3::new(rgba[0] as f32, rgba[1] as f32, rgba[2] as f32))
         };
-        let scale = 0.014;
+        let scale = PIXEL_SIZE;
         for y in 0..16 {
             for x in 0..16 {
                 let Some(rgb) = pixel(x, y) else { continue };
@@ -238,6 +255,24 @@ fn item_mesh(id: u16) -> Option<Mesh> {
         }
     }
     to_bevy_mesh(buf)
+}
+
+#[test]
+fn shared_acacia_mesh_uses_bark_on_sides_and_end_grain_on_caps() {
+    use bevy::render::mesh::VertexAttributeValues;
+    use voxorb_core::block_ids::block;
+    let id = block::ACACIA_LOG;
+    let mesh = item_mesh(id as u16).unwrap();
+    let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else {
+        panic!("block has no texture coordinates");
+    };
+    let end = block_tile_index(id, FaceRole::Top);
+    assert_ne!(end, id);
+    assert_eq!(uvs.len(), 24);
+    for (face, uv) in uvs.chunks_exact(4).enumerate() {
+        let [u0, v0, u1, v1] = tile_uv(if face < 4 { id } else { end });
+        assert_eq!(uv, [[u0, v1], [u1, v1], [u0, v0], [u1, v0]]);
+    }
 }
 
 // The fist closes along its local Y axis. Roll it around the bail so the
@@ -276,6 +311,7 @@ fn update_hand(
     (ui, mats, tools): (Res<UiState>, Res<VoxelMaterials>, Res<ToolModels>),
     mut cameras: Query<&mut Camera, With<HandCamera>>,
     (mut meshes, mut materials, mut images): HandAssets,
+    mut items: ResMut<ItemMeshes>,
     mut query: Query<(Entity, &mut Hand, &mut Transform, &mut Visibility)>,
 ) {
     let Ok((root, mut hand, mut transform, mut visible)) = query.get_single_mut() else {
@@ -336,12 +372,7 @@ fn update_hand(
             let model = if let Some(mesh) = tools.meshes.get(&id) {
                 Some((mesh.clone(), tools.material.clone(), tool_pose(id, tool)))
             } else {
-                if let std::collections::hash_map::Entry::Vacant(e) = hand.cache.entry(id) {
-                    if let Some(m) = item_mesh(id) {
-                        e.insert(meshes.add(m));
-                    }
-                }
-                hand.cache.get(&id).map(|mesh| {
+                items.get(id, &mut meshes).map(|mesh| {
                     let (material, pose) = if full_block(id) {
                         (
                             mats.held.clone(),
@@ -355,7 +386,7 @@ fn update_hand(
                                 .with_rotation(Quat::from_rotation_y(-0.55)),
                         )
                     };
-                    (mesh.clone(), material, pose)
+                    (mesh, material, pose)
                 })
             };
             if let Some((mesh, material, pose)) = model {

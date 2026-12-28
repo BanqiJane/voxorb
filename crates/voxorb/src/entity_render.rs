@@ -1,14 +1,15 @@
 //! Real 3D Bevy mesh rendering for mobs (pig, sheep, cow, chicken, duck, goose, zombie),
 //! oak boats, item drops, and the third-person player model.
 
+use crate::hand::{full_block, ItemMeshes, BLOCK_SIZE, PIXEL_SIZE};
 use crate::state::{GameSession, SceneMode};
 use crate::tools::ToolModels;
+use crate::voxel_render::VoxelMaterials;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::{HashMap, HashSet};
-use voxorb_core::blocks::display_color;
 use voxorb_core::mobs::{mob_spec, MobKind};
 use voxorb_core::perspective::Perspective;
 use voxorb_core::player::GameMode;
@@ -1081,7 +1082,9 @@ struct DropModelStore {
 fn sync_drop_models(
     mut commands: Commands,
     session: Res<GameSession>,
-    (mut assets, mut materials): (ResMut<EntityRenderAssets>, ResMut<Assets<StandardMaterial>>),
+    mut items: ResMut<ItemMeshes>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mats: Res<VoxelMaterials>,
     mut store: ResMut<DropModelStore>,
     tools: Res<ToolModels>,
     mut models: Query<(
@@ -1097,22 +1100,23 @@ fn sync_drop_models(
         return;
     }
 
-    let appearance =
-        |id, assets: &mut EntityRenderAssets, materials: &mut Assets<StandardMaterial>| {
-            if let Some(mesh) = tools.meshes.get(&id) {
-                (mesh.clone(), tools.material.clone())
-            } else {
-                (
-                    assets.cube.clone(),
-                    assets.color_mat(materials, display_color(id)),
-                )
-            }
+    let mut appearance = |id| {
+        if let Some(mesh) = tools.meshes.get(&id) {
+            return (mesh.clone(), tools.material.clone());
+        }
+        let mesh = items.get(id, &mut meshes).unwrap_or_default();
+        let material = if full_block(id) {
+            &mats.dropped_block
+        } else {
+            &tools.material
         };
+        (mesh, material.clone())
+    };
     let want = session.drops.drops.len();
     while store.entries.len() < want {
         let idx = store.entries.len();
         let id = session.drops.drops[idx].id;
-        let (mesh, mat) = appearance(id, &mut assets, &mut materials);
+        let (mesh, mat) = appearance(id);
         let e = commands
             .spawn((
                 Mesh3d(mesh),
@@ -1132,7 +1136,7 @@ fn sync_drop_models(
         if let Ok((mut tf, mut mesh, mut mat)) = models.get_mut(*e) {
             if *cached_id != d.id {
                 *cached_id = d.id;
-                (mesh.0, mat.0) = appearance(d.id, &mut assets, &mut materials);
+                (mesh.0, mat.0) = appearance(d.id);
                 commands
                     .entity(*e)
                     .remove::<bevy::render::primitives::Aabb>();
@@ -1150,8 +1154,12 @@ fn drop_pose(d: &voxorb_core::drops::ItemDrop, tool: bool) -> Transform {
         tf.rotate_local_z(-0.58);
         tf.translation -= tf.rotation * Vec3::Y * 0.046;
         tf.scale = Vec3::splat(0.86);
+    } else if full_block(d.id) {
+        tf.scale = Vec3::splat(0.28 / BLOCK_SIZE);
     } else {
-        tf.scale = Vec3::splat(0.28);
+        // Hand sprites are offset to meet the grip. Center them on the spin axis.
+        tf.scale = Vec3::splat(0.36 / (16.0 * PIXEL_SIZE));
+        tf.translation.y -= 2.5 * PIXEL_SIZE * tf.scale.y;
     }
     tf
 }

@@ -209,7 +209,6 @@ pub struct WaterSim {
     heap: BinaryHeap<FluidEvent>,
     scheduled: HashMap<(u8, i32, i32, i32), u64>,
     seq: u64,
-    pub washed_blocks: Vec<(i32, i32, i32, u8)>,
 }
 
 impl WaterSim {
@@ -412,10 +411,6 @@ impl WaterSim {
                 self.schedule_neighbors(world, x, y, z, fluid, now_ms);
             }
             (None, Some(new_m)) => {
-                if cur_id != block::AIR && fluid == block::WATER {
-                    self.washed_blocks.push((x, y, z, cur_id));
-                }
-                // Lava burns replaceable plants without dropping
                 world.set_block_and_meta(x, y, z, fluid, new_m);
                 self.check_lava_reactions(world, x, y, z);
                 if world.get_block(x, y, z) == fluid {

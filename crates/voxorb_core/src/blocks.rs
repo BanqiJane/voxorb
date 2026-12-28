@@ -1,6 +1,9 @@
 //! Block & item property definitions, tool/armor/food/bucket metadata, and light tables.
 
-use crate::block_ids::{block, is_leaves_block, is_log_block, is_sapling_block, item};
+use crate::block_ids::{
+    block, is_leaves_block, is_log_block, is_plant_block, is_sapling_block, is_tree_soil_block,
+    item,
+};
 use serde::{Deserialize, Serialize};
 
 pub const TOOL_DURABILITY: [u32; 5] = [0, 59, 131, 250, 1561];
@@ -169,6 +172,35 @@ impl ItemStack {
             count,
             dur: self.dur,
         }
+    }
+
+    /// Take exactly this many from one slot, preserving durability and clearing empty slots.
+    pub fn take_from(slot: &mut Option<Self>, count: u32) -> Option<Self> {
+        let stack = slot.as_mut()?;
+        if count == 0 || count > stack.count {
+            return None;
+        }
+        if count == stack.count {
+            return slot.take();
+        }
+        stack.count -= count;
+        Some(stack.clone_with_count(count))
+    }
+}
+
+/// Floor requirements shared by placement and updates to the block below.
+/// For doors this applies to the lower half.
+pub fn has_support(id: u8, below: u8) -> bool {
+    match id {
+        block::CROP1..=block::CROP3 => below == block::FARMLAND,
+        block::CACTUS => matches!(below, block::CACTUS | block::SAND | block::RED_SAND),
+        block::REED if below == block::REED => true,
+        _ if is_sapling_block(id) => is_tree_soil_block(below),
+        block::TORCH | block::SNOW_LAYER | block::SIGN | block::OAK_DOOR | block::IRON_DOOR => {
+            block_def(below).solid
+        }
+        _ if is_plant_block(id) => block_def(below).solid,
+        _ => true,
     }
 }
 
@@ -630,7 +662,6 @@ pub fn block_def(id: u8) -> BlockDef {
             transparent: true,
             cross: true,
             cross_height: 0.95,
-            drop: Some(0),
             opacity: 0,
             ..BlockDef::full(id, "芦苇", 0.05, [122, 158, 72])
         },

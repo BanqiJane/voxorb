@@ -12,10 +12,10 @@ use voxorb_core::{
     voyage::VoyageStore,
 };
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/session-tests")
             .join(format!("{name}-{}", std::process::id()));
@@ -23,7 +23,7 @@ impl Scratch {
         Self(dir.join("voyages.json"))
     }
 
-    fn options(&self) -> Launch {
+    pub(super) fn options(&self) -> Launch {
         let mut opts = Launch::default();
         opts.save = self.0.clone();
         opts
@@ -630,6 +630,138 @@ fn import_does_not_overwrite_existing_progress() {
     assert_eq!(game.player.z, 76840.5);
     assert_eq!(game.player.inventory.count_of(item::COPPER_INGOT), 6);
     assert!(!settings.spawn_passive);
+}
+
+#[test]
+fn q_tosses_one_selected_item_and_preserves_tool_wear() {
+    use bevy::{
+        input::mouse::{MouseMotion, MouseWheel},
+        prelude::*,
+        window::{WindowCloseRequested, WindowFocused},
+    };
+    let file = Scratch::new("toss");
+    let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
+    game.player.selected_slot = 4;
+    game.player.yaw = 0.;
+    game.player.pitch = 0.;
+    game.player.inventory.slots[4] = Some(ItemStack::new(block::ACACIA_LOG as u16, 2, None));
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, crate::input_sim::InputSimPlugin))
+        .add_event::<MouseWheel>()
+        .add_event::<MouseMotion>()
+        .add_event::<WindowFocused>()
+        .add_event::<WindowCloseRequested>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<UiState>()
+        .insert_resource(game)
+        .insert_resource(settings);
+    let press_q = |app: &mut App| {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyQ);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    };
+    press_q(&mut app);
+    let game = app.world().resource::<GameSession>();
+    assert_eq!(game.player.inventory.slots[4].as_ref().unwrap().count, 1);
+    let drop = &game.drops.drops[0];
+    assert_eq!((drop.id, drop.count), (block::ACACIA_LOG as u16, 1));
+    assert!(drop.vz < -3. && drop.no_pickup > 1.);
+    press_q(&mut app);
+    press_q(&mut app);
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    assert!(game.player.inventory.slots[4].is_none());
+    assert_eq!(game.drops.drops.len(), 2);
+    game.player.inventory.slots[4] = Some(ItemStack::new(item::IRON_PICKAXE, 1, Some(37)));
+    app.world_mut().resource_mut::<UiState>().modal =
+        crate::state::ActiveModal::Inventory { workbench: false };
+    press_q(&mut app);
+    assert_eq!(app.world().resource::<GameSession>().drops.drops.len(), 2);
+    app.world_mut().resource_mut::<UiState>().modal = crate::state::ActiveModal::None;
+    press_q(&mut app);
+    let game = app.world().resource::<GameSession>();
+    assert_eq!(game.drops.drops[2].dur, Some(37));
+    assert!(game.player.inventory.slots[4].is_none());
+}
+
+#[test]
+fn break_support_uses_normal_loot_even_without_harvesting_the_base() {
+    use crate::input_sim::break_block;
+    use voxorb_core::terrain_common::CHUNK_VOLUME;
+    let file = Scratch::new("support");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    game.world
+        .insert_generated_chunk((12, 0), vec![block::AIR; CHUNK_VOLUME]);
+    let x = 200;
+    for (base, id, meta) in [
+        (block::DIRT, block::TALL_GRASS, 0),
+        (block::STONE, block::TORCH, 0),
+        (block::DIRT, block::FLOWER_RED, 0),
+        (block::DIRT, block::ACACIA_SAPLING, 0),
+        (block::FARMLAND, block::CROP3, 0),
+        (block::STONE, block::SNOW_LAYER, 5),
+    ] {
+        game.drops.drops.clear();
+        game.world.set_block(x, 200, 8, base, 0);
+        game.world.set_block(x, 201, 8, id, meta);
+        game.sim_ms = (0..100)
+            .find(|&t| voxorb_core::noise::hash3(x, 201, 8, t) < 0.5)
+            .unwrap() as u64;
+        break_block(&mut game, x, 200, 8, false);
+        assert_eq!(game.world.get_block(x, 201, 8), block::AIR);
+        let loot: Vec<_> = game.drops.drops.iter().map(|d| (d.id, d.count)).collect();
+        match id {
+            block::TALL_GRASS => assert_eq!(loot, [(item::SEEDS, 1)]),
+            block::CROP3 => assert_eq!(loot, [(item::WHEAT, 1), (item::SEEDS, 2)]),
+            block::SNOW_LAYER => assert_eq!(loot, [(id as u16, 6)]),
+            _ => assert_eq!(loot, [(id as u16, 1)]),
+        }
+    }
+    game.drops.drops.clear();
+    for (dy, id) in [
+        block::STONE,
+        block::SAND,
+        block::CACTUS,
+        block::CACTUS,
+        block::STONE,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        game.world.set_block(x, 200 + dy as i32, 8, id, 0);
+    }
+    break_block(&mut game, x, 200, 8, true);
+    assert_eq!(game.drops.falling.len(), 1);
+    assert_eq!(
+        game.drops
+            .drops
+            .iter()
+            .filter(|d| d.id == block::CACTUS as u16)
+            .count(),
+        2
+    );
+    assert_eq!(game.world.get_block(x, 204, 8), block::STONE);
+    for dy in 0..=2 {
+        game.drops.drops.clear();
+        game.world.set_block(x, 200, 8, block::DIRT, 0);
+        game.world.set_block(x, 201, 8, block::OAK_DOOR, 2);
+        game.world.set_block(x, 202, 8, block::OAK_DOOR, 10);
+        break_block(&mut game, x, 200 + dy, 8, true);
+        assert_eq!(game.world.get_block(x, 201, 8), block::AIR);
+        assert_eq!(game.world.get_block(x, 202, 8), block::AIR);
+        assert_eq!(
+            game.drops
+                .drops
+                .iter()
+                .filter(|d| d.id == block::OAK_DOOR as u16)
+                .count(),
+            1
+        );
+    }
 }
 
 #[test]

@@ -5,8 +5,11 @@ mod equipment;
 pub(crate) mod forecast;
 mod pause;
 mod scanner;
+mod stacks;
 mod tablet;
 use equipment::draw_item_badge;
+pub(crate) use stacks::StackDialog;
+use stacks::{Slot, Slots};
 
 pub(crate) use pause::draw_pause_menu;
 
@@ -17,9 +20,8 @@ use crate::state::{ActiveModal, GameSession, GameSettings, SceneMode, UiState};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::{egui, EguiContexts};
-use voxorb_core::blocks::{display_color, display_name, item_def, ItemStack};
+use voxorb_core::blocks::{display_color, display_name, ItemStack};
 use voxorb_core::catalog;
-use voxorb_core::container::{click_slot, quick_move_to_containers, quick_move_to_inventory};
 use voxorb_core::crafting::{
     all_recipes, find_matching_recipe, near_furnace, take_result, RECIPE_CATEGORIES,
 };
@@ -50,8 +52,12 @@ impl FrameStats {
 
 impl Plugin for GameUiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, configure_cjk_fonts)
-            .add_systems(Update, render_game_ui.before(crate::SceneSync));
+        app.add_systems(Startup, configure_cjk_fonts).add_systems(
+            Update,
+            render_game_ui
+                .after(crate::input_sim::step_simulation_and_interactions)
+                .before(crate::SceneSync),
+        );
     }
 }
 
@@ -194,24 +200,11 @@ fn render_game_ui(
         }
     }
 
-    if let (Some(h), Some(pos)) = (&ui.held_cursor, ctx.pointer_hover_pos()) {
-        let p = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Tooltip,
-            egui::Id::new("cursor_item"),
-        ));
-        let r = egui::Rect::from_center_size(pos + egui::vec2(10.0, 10.0), egui::vec2(32.0, 32.0));
-        draw_icon(&p, h.id, r);
-        if h.count > 1 {
-            p.text(
-                r.right_bottom(),
-                egui::Align2::RIGHT_BOTTOM,
-                h.count.to_string(),
-                egui::FontId::proportional(13.0),
-                egui::Color32::WHITE,
-            );
+    if ui.stack_dialog.is_none() {
+        if let Some(h) = &ui.held_cursor {
+            stacks::draw_cursor(ctx, h);
         }
     }
-
     if let Some((msg, _)) = &ui.status_toast {
         egui::Area::new(egui::Id::new("toast"))
             .anchor(egui::Align2::CENTER_TOP, [0.0, 48.0])
@@ -564,14 +557,17 @@ fn draw_inventory_modal(
     let left_w = 396.0_f32;
     let right_w = 322.0_f32;
     let win_w = left_w + right_w + 26.0;
-    let win_h = 448.0_f32;
-
-    egui::Window::new(title)
+    let win_h = 466.0_f32;
+    let mut slots = Slots::default();
+    let window = egui::Window::new(title)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
         .resizable(false)
         .fixed_size([win_w, win_h])
         .show(ctx, |u| {
+            if ui.stack_dialog.is_some() {
+                u.disable();
+            }
             u.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             u.horizontal_top(|u| {
                 // Left column: fixed-width Armor + Crafting + 27-slot Bag + 9-slot Hotbar
@@ -592,35 +588,13 @@ fn draw_inventory_modal(
                                         let labels = ["头盔", "胸甲", "护腿", "靴子"];
                                         for i in 0..4 {
                                             u.horizontal(|u| {
-                                                let resp = draw_item_badge(
+                                                let resp = slots.draw(
                                                     u,
-                                                    session.player.inventory.armor[i].as_ref(),
-                                                    false,
+                                                    session,
+                                                    ui,
+                                                    Slot::Armor(i),
                                                     34.0,
                                                 );
-                                                if resp.clicked()
-                                                    && shift
-                                                    && ui.held_cursor.is_none()
-                                                {
-                                                    session.player.inventory.unequip(i);
-                                                } else if resp.clicked() || resp.secondary_clicked()
-                                                {
-                                                    let slot =
-                                                        &mut session.player.inventory.armor[i];
-                                                    let compatible =
-                                                        ui.held_cursor.as_ref().is_none_or(|h| {
-                                                            item_def(h.id)
-                                                                .and_then(|d| d.armor_slot)
-                                                                .is_some_and(|s| s as usize == i)
-                                                        });
-                                                    if compatible
-                                                        && (resp.clicked()
-                                                            || slot.is_none()
-                                                            || ui.held_cursor.is_none())
-                                                    {
-                                                        std::mem::swap(slot, &mut ui.held_cursor);
-                                                    }
-                                                }
                                                 resp.on_hover_text(labels[i]);
                                                 u.small(labels[i]);
                                             });
@@ -639,33 +613,13 @@ fn draw_inventory_modal(
                                             u.horizontal(|u| {
                                                 for c in 0..grid_n {
                                                     let idx = r * 3 + c;
-                                                    let resp = draw_item_badge(
+                                                    slots.draw(
                                                         u,
-                                                        ui.craft_grid[idx].as_ref(),
-                                                        false,
+                                                        session,
+                                                        ui,
+                                                        Slot::Craft(idx),
                                                         slot_sz,
                                                     );
-                                                    if resp.clicked()
-                                                        && shift
-                                                        && ui.held_cursor.is_none()
-                                                    {
-                                                        quick_move_to_inventory(
-                                                            &mut ui.craft_grid[idx],
-                                                            &mut session.player.inventory,
-                                                        );
-                                                    } else if resp.clicked() {
-                                                        click_slot(
-                                                            &mut ui.craft_grid[idx],
-                                                            &mut ui.held_cursor,
-                                                            false,
-                                                        );
-                                                    } else if resp.secondary_clicked() {
-                                                        click_slot(
-                                                            &mut ui.craft_grid[idx],
-                                                            &mut ui.held_cursor,
-                                                            true,
-                                                        );
-                                                    }
                                                 }
                                             });
                                         }
@@ -717,7 +671,8 @@ fn draw_inventory_modal(
                         });
 
                         u.add_space(6.0);
-                        u.small("左键拿放 · 右键拆分 · Shift + 左键快速移动或批量合成");
+                        u.small("左键拿放 · 右键取半或放 1 个 · Shift + 左键快速移动或批量合成");
+                        u.small("Shift + 右键按数量拆分 · Q 丢 1 个 · 拖到窗口外选择丢弃数量");
                         for row in [1, 2, 3, 0] {
                             if row == 0 {
                                 u.add_space(8.0);
@@ -725,22 +680,7 @@ fn draw_inventory_modal(
                             u.horizontal(|u| {
                                 for col in 0..9 {
                                     let idx = row * 9 + col;
-                                    let inv = &mut session.player.inventory;
-                                    let resp = draw_item_badge(
-                                        u,
-                                        inv.slots[idx].as_ref(),
-                                        idx == session.player.selected_slot,
-                                        slot_sz,
-                                    );
-                                    if resp.clicked() && shift && ui.held_cursor.is_none() {
-                                        inv.quick_move(idx);
-                                    } else if resp.clicked() || resp.secondary_clicked() {
-                                        click_slot(
-                                            &mut inv.slots[idx],
-                                            &mut ui.held_cursor,
-                                            resp.secondary_clicked(),
-                                        );
-                                    }
+                                    slots.draw(u, session, ui, Slot::Bag(idx), slot_sz);
                                 }
                             });
                         }
@@ -793,6 +733,8 @@ fn draw_inventory_modal(
     if close_now {
         return_craft_and_cursor(session, ui);
         ui.modal = ActiveModal::None;
+    } else if let Some(window) = window {
+        slots.finish(ctx, window.response.rect, session, ui);
     }
 }
 
@@ -986,96 +928,34 @@ fn draw_container_modal(
     title: &str,
 ) {
     let mut close_now = false;
-    let shift = ctx.input(|i| i.modifiers.shift);
-
-    egui::Window::new(title)
+    let mut slots = Slots::default();
+    let window = egui::Window::new(title)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .collapsible(false)
         .resizable(false)
         .show(ctx, |u| {
-            let keys: Vec<(i32, i32, i32)> = match partner {
-                Some(p) => vec![primary, p],
-                None => vec![primary],
-            };
-            for &ckey in &keys {
+            if ui.stack_dialog.is_some() {
+                u.disable();
+            }
+            for key in std::iter::once(primary).chain(partner) {
                 for row in 0..3 {
                     u.horizontal(|u| {
                         for col in 0..9 {
-                            let idx = row * 9 + col;
-                            let st = session
-                                .world
-                                .containers
-                                .get(&ckey)
-                                .and_then(|c| c.slots[idx].clone());
-                            let resp = draw_item_badge(u, st.as_ref(), false, 40.0);
-                            if resp.clicked() {
-                                if shift {
-                                    if let Some(ct) = session.world.containers.get_mut(&ckey) {
-                                        quick_move_to_inventory(
-                                            &mut ct.slots[idx],
-                                            &mut session.player.inventory,
-                                        );
-                                    }
-                                } else if let Some(ct) = session.world.containers.get_mut(&ckey) {
-                                    click_slot(&mut ct.slots[idx], &mut ui.held_cursor, false);
-                                }
-                            } else if resp.secondary_clicked() {
-                                if let Some(ct) = session.world.containers.get_mut(&ckey) {
-                                    click_slot(&mut ct.slots[idx], &mut ui.held_cursor, true);
-                                }
-                            }
+                            slots.draw(u, session, ui, Slot::Chest(key, row * 9 + col), 40.0);
                         }
                     });
                 }
             }
             u.separator();
             u.label("玩家物品栏");
-            for row in 0..4 {
+            for row in [1, 2, 3, 0] {
                 u.horizontal(|u| {
                     for col in 0..9 {
-                        let idx = if row < 3 { 9 + row * 9 + col } else { col };
-                        let resp = draw_item_badge(
-                            u,
-                            session.player.inventory.slots[idx].as_ref(),
-                            false,
-                            40.0,
-                        );
-                        if resp.clicked() {
-                            if shift {
-                                let mut slot = session.player.inventory.slots[idx].take();
-                                if let Some(p) = partner {
-                                    let mut c1 = session
-                                        .world
-                                        .containers
-                                        .remove(&primary)
-                                        .unwrap_or_default();
-                                    let mut c2 =
-                                        session.world.containers.remove(&p).unwrap_or_default();
-                                    quick_move_to_containers(&mut slot, &mut [&mut c1, &mut c2]);
-                                    session.world.containers.insert(primary, c1);
-                                    session.world.containers.insert(p, c2);
-                                } else if let Some(ct) = session.world.containers.get_mut(&primary)
-                                {
-                                    quick_move_to_containers(&mut slot, &mut [ct]);
-                                }
-                                session.player.inventory.slots[idx] = slot;
-                            } else {
-                                click_slot(
-                                    &mut session.player.inventory.slots[idx],
-                                    &mut ui.held_cursor,
-                                    false,
-                                );
-                            }
-                        } else if resp.secondary_clicked() {
-                            click_slot(
-                                &mut session.player.inventory.slots[idx],
-                                &mut ui.held_cursor,
-                                true,
-                            );
-                        }
+                        slots.draw(u, session, ui, Slot::Bag(row * 9 + col), 40.0);
                     }
                 });
             }
+            u.small("右键取半或放 1 个 · Shift + 右键按数量拆分 · Q 丢 1 个 · 拖出窗口丢弃");
             if u.button("关闭").clicked() {
                 close_now = true;
             }
@@ -1084,6 +964,8 @@ fn draw_container_modal(
     if close_now {
         return_craft_and_cursor(session, ui);
         ui.modal = ActiveModal::None;
+    } else if let Some(window) = window {
+        slots.finish(ctx, window.response.rect, session, ui);
     }
 }
 

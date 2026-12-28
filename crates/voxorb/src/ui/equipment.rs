@@ -132,7 +132,7 @@ pub(super) fn draw_item_badge(
     selected: bool,
     size: f32,
 ) -> Response {
-    let (rect, resp) = u.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let (rect, resp) = u.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
     paint_slot(u.painter(), rect, stack, selected, resp.hovered(), None);
     match stack {
         Some(st) if crate::atlas::tool_index(st.id).is_some() => {

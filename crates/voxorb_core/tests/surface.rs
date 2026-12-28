@@ -107,6 +107,77 @@ fn grass_world(data: Vec<u8>) -> World {
 }
 
 #[test]
+fn unsupported_placement_keeps_stack_and_water_preserves_detached_metadata() {
+    use voxorb_core::{
+        blocks::ItemStack,
+        player::{PlayerState, RayHit},
+    };
+    let mut w = grass_world(vec![block::AIR; CHUNK_VOLUME]);
+    let mut player = PlayerState::new([3.5, 10., 3.5]);
+    w.set_block(6, 10, 4, block::DIRT, 0);
+    let side = RayHit {
+        bx: 6,
+        by: 10,
+        bz: 4,
+        nx: 1,
+        ny: 0,
+        nz: 0,
+        block_id: block::DIRT,
+    };
+    for id in [
+        block::TALL_GRASS,
+        block::TORCH,
+        block::FLOWER_RED,
+        block::SNOW_LAYER,
+        block::SIGN,
+    ] {
+        player.inventory.slots[0] = Some(ItemStack::new(id as u16, 1, None));
+        assert!(!player.interact_or_place(&mut w, side, false));
+        assert_eq!(player.inventory.count_of(id as u16), 1);
+        assert_eq!(w.get_block(7, 10, 4), block::AIR);
+    }
+    w.set_block(6, 11, 4, block::SNOW_LAYER, 4);
+    w.set_block(6, 11, 4, block::WATER, 0);
+    assert_eq!(w.take_detached(), [((6, 11, 4), block::SNOW_LAYER, 4)]);
+    assert!(w.take_detached().is_empty());
+}
+
+#[test]
+fn tossed_tool_stops_at_wall_and_can_be_picked_up_after_delay() {
+    use voxorb_core::{
+        block_ids::item, blocks::ItemStack, drops::DropManager, player::PlayerState,
+    };
+    let mut w = grass_world(vec![block::AIR; CHUNK_VOLUME]);
+    for z in 0..16 {
+        w.set_block(8, 9, z, block::STONE, 0);
+    }
+    for y in 10..=12 {
+        w.set_block(8, y, 7, block::STONE, 0);
+    }
+    let mut player = PlayerState::new([8.5, 10., 8.5]);
+    let mut drops = DropManager::new();
+    let tool = ItemStack::new(item::IRON_PICKAXE, 1, Some(32));
+    drops.toss(&player, tool.clone());
+    for _ in 0..60 {
+        drops.update(&mut w, &mut player, 1. / 60.);
+        assert!(drops.drops[0].z >= 8.);
+    }
+    assert_eq!(player.inventory.count_of(tool.id), 0);
+    for _ in 0..60 {
+        drops.update(&mut w, &mut player, 1. / 60.);
+    }
+    assert!(drops.drops.is_empty());
+    assert_eq!(player.inventory.slots[0], Some(tool.clone()));
+    player.z = 13.5;
+    let tool = ItemStack::take_from(&mut player.inventory.slots[0], 1).unwrap();
+    drops.toss(&player, tool);
+    for _ in 0..120 {
+        drops.update(&mut w, &mut player, 1. / 60.);
+    }
+    assert!(drops.drops[0].z < player.z - 1.6);
+}
+
+#[test]
 fn grass_spreads_on_random_ticks_across_chunks_and_keeps_growing() {
     let mut data = vec![block::AIR; CHUNK_VOLUME];
     data[Chunk::idx(15, 15, 8)] = block::GRASS;

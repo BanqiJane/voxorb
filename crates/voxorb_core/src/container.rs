@@ -32,7 +32,7 @@ pub fn click_slot(slot: &mut Option<ItemStack>, held: &mut Option<ItemStack>, ri
             (None, Some(s)) => *held = Some(s),
             (Some(h), None) => *slot = Some(h),
             (Some(mut h), Some(mut s)) => {
-                if h.id == s.id {
+                if h.id == s.id && max_stack_size(h.id) > 1 {
                     let max_s = max_stack_size(h.id);
                     let space = max_s.saturating_sub(s.count);
                     let mv = space.min(h.count);
@@ -69,11 +69,7 @@ pub fn click_slot(slot: &mut Option<ItemStack>, held: &mut Option<ItemStack>, ri
             }
             (None, Some(s)) => {
                 let take = s.count.div_ceil(2);
-                *held = Some(s.clone_with_count(take));
-                s.count -= take;
-                if s.count == 0 {
-                    *slot = None;
-                }
+                *held = ItemStack::take_from(slot, take);
             }
             (None, None) => {}
         }

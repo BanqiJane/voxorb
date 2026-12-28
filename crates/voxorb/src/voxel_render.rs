@@ -43,6 +43,7 @@ use voxorb_core::world::{ChunkKey, ChunkMeshData, MeshBuffer};
 #[derive(Resource)]
 pub struct VoxelMaterials {
     pub held: Handle<StandardMaterial>,
+    pub dropped_block: Handle<StandardMaterial>,
     pub opaque: Handle<TerrainMaterial>,
     pub transparent: Handle<TerrainMaterial>,
     pub cutout: Handle<TerrainMaterial>,
@@ -194,6 +195,13 @@ fn setup_scene_and_materials(
         unlit: true,
         ..default()
     });
+    let dropped_block = materials.add(StandardMaterial {
+        base_color_texture: Some(atlas_handle.clone()),
+        alpha_mode: AlphaMode::Mask(0.1),
+        perceptual_roughness: 0.95,
+        reflectance: 0.05,
+        ..default()
+    });
     let mut add_terrain = |base| {
         terrain.add(TerrainMaterial {
             base,
@@ -233,6 +241,7 @@ fn setup_scene_and_materials(
     });
     commands.insert_resource(VoxelMaterials {
         held,
+        dropped_block,
         opaque,
         transparent,
         cutout,

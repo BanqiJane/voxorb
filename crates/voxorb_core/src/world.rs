@@ -1,7 +1,7 @@
 //! Voxel world, chunk lifecycle, 0..15 sky+block BFS lighting, and smooth+AO meshing.
 
 use crate::block_ids::{block, is_leaves_block, is_sapling_block};
-use crate::blocks::{block_def, light_emit, light_opacity};
+use crate::blocks::{block_def, has_support, light_emit, light_opacity};
 use crate::container::Container;
 use crate::leaf_textures::{leaf_cube_uv, leaf_frond_uv, leaf_slot_for_block};
 use crate::planets::{
@@ -12,7 +12,9 @@ use crate::shapes::{get_chest_pair, get_shape_boxes, BlockAccess};
 use crate::surface_topology::{nearest_surface_point, surface_block};
 use crate::terrain_common::{CHUNK, CHUNK_USIZE, CHUNK_VOLUME, HEIGHT, HEIGHT_USIZE};
 use crate::textures::{block_tile_index, tile_uv, FaceRole};
-use crate::water::{fluid_corner_heights, water_tint, FluidWorld, WATER_TINT_DEPTH};
+use crate::water::{
+    fluid_corner_heights, is_water_replaceable, water_tint, FluidWorld, WATER_TINT_DEPTH,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod regions;
@@ -168,6 +170,7 @@ pub struct World {
     pub persistent_leaves: HashSet<BlockPos>,
     pub smooth_lighting: bool,
     pub light_dirty: HashSet<ChunkKey>,
+    detached: Vec<(BlockPos, u8, u8)>,
 }
 
 impl World {
@@ -185,6 +188,7 @@ impl World {
             persistent_leaves: HashSet::new(),
             smooth_lighting: true,
             light_dirty: HashSet::new(),
+            detached: Vec::new(),
         }
     }
 
@@ -350,6 +354,43 @@ impl World {
         if !(0..HEIGHT).contains(&wy) {
             return;
         }
+        let old = self.write_block(wx, wy, wz, id, meta_val);
+        if old == id || old == block::AIR {
+            return;
+        }
+
+        // All current attachments stand on the block below. Walk just the affected
+        // column, including plants on falling sand and both halves of a door.
+        let mut below = id;
+        for y in wy + 1..HEIGHT {
+            let above = self.get_block_raw(wx, y, wz);
+            if above == block::AIR {
+                break;
+            }
+            let meta = self.get_meta(wx, y, wz);
+            let supported = if matches!(above, block::OAK_DOOR | block::IRON_DOOR) && meta & 8 != 0
+            {
+                below == above
+            } else if block_def(above).falling {
+                below != block::AIR
+            } else {
+                has_support(above, below)
+            };
+            if supported {
+                break;
+            }
+            self.detached.push(((wx, y, wz), above, meta));
+            self.write_block(wx, y, wz, block::AIR, 0);
+            below = block::AIR;
+        }
+    }
+
+    /// Position, original block and metadata before losing support or being washed away.
+    pub fn take_detached(&mut self) -> Vec<(BlockPos, u8, u8)> {
+        std::mem::take(&mut self.detached)
+    }
+
+    fn write_block(&mut self, wx: i32, wy: i32, wz: i32, id: u8, meta_val: u8) -> u8 {
         let pos = surface_block(wx, wz, self.terrain.surface_size.unwrap_or_default());
         let (cx_w, cz_w) = (pos.x, pos.z);
         let meta_val = if pos.flip_z {
@@ -359,6 +400,11 @@ impl World {
         };
         let (ckey, lx, lz) = Self::chunk_of(cx_w, cz_w);
         let old_id = self.get_block_raw(cx_w, wy, cz_w);
+        // Applies to flowing water and buckets alike. Lava destroys the item.
+        if id == block::WATER && old_id != block::AIR && is_water_replaceable(old_id) {
+            let old_meta = self.get_meta(wx, wy, wz);
+            self.detached.push(((wx, wy, wz), old_id, old_meta));
+        }
 
         self.edits
             .entry(ckey)
@@ -422,6 +468,7 @@ impl World {
         if light_opacity(old_id) != light_opacity(id) || light_emit(old_id) != light_emit(id) {
             self.light_dirty.insert(ckey);
         }
+        old_id
     }
 
     pub fn init_chunk_light(&mut self, key: ChunkKey) {

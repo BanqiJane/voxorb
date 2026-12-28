@@ -1,7 +1,9 @@
 //! Player physics, game modes, mining, block placement, raycasting, health, armor, oxygen, and fire.
 
 use crate::block_ids::{block, is_grass_like_block, is_leaves_block, is_sapling_block};
-use crate::blocks::{block_def, item_def, MaterialKind, ShapeKind, ToolKind, TOOL_SPEED};
+use crate::blocks::{
+    block_def, has_support, item_def, MaterialKind, ShapeKind, ToolKind, TOOL_SPEED,
+};
 use crate::inventory::Inventory;
 use crate::perspective::look_vector;
 use crate::planet_frame::{
@@ -841,12 +843,7 @@ impl PlayerState {
         if bdef.solid && self.block_intersects_player(px, py, pz) {
             return false;
         }
-        if bid == block::TORCH && !block_def(world.get_block(px, py - 1, pz)).solid {
-            return false;
-        }
-        if is_sapling_block(bid)
-            && !crate::block_ids::is_tree_soil_block(world.get_block(px, py - 1, pz))
-        {
+        if !has_support(bid, world.get_block(px, py - 1, pz)) {
             return false;
         }
 
