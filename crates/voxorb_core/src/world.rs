@@ -48,7 +48,7 @@ impl Chunk {
         }
         let mut tick_counts = [0; HEIGHT_USIZE.div_ceil(16)];
         for (i, &id) in data.iter().enumerate().take((max_y as usize + 1) * 256) {
-            if World::is_crop_or_sapling_or_leaf(id) {
+            if World::receives_random_ticks(id) {
                 tick_counts[i / 4096] += 1;
             }
         }
@@ -244,13 +244,9 @@ impl World {
         self.insert_generated_chunk(key, self.terrain.generate_chunk(key.0, key.1))
     }
 
-    /// Accept terrain from a worker only once. Apply the current edits here,
-    /// including any made while the terrain was being generated.
-    pub fn insert_generated_chunk(&mut self, key: ChunkKey, mut data: Vec<u8>) -> bool {
-        let (cx, cz) = key;
-        if self.chunks.contains_key(&key) || data.len() != CHUNK_VOLUME {
-            return false;
-        }
+    /// Apply saved edits to a generated chunk, including read-only terrain previews.
+    pub fn apply_chunk_edits(&self, key: ChunkKey, data: &mut [u8]) {
+        assert_eq!(data.len(), CHUNK_VOLUME);
         if let Some(chunk_edits) = self.edits.get(&key) {
             for (&(lx, y, lz), &id) in chunk_edits {
                 if (y as usize) < HEIGHT_USIZE
@@ -261,6 +257,15 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Accept terrain from a worker only once. Include edits made during generation.
+    pub fn insert_generated_chunk(&mut self, key: ChunkKey, mut data: Vec<u8>) -> bool {
+        let (cx, cz) = key;
+        if self.chunks.contains_key(&key) || data.len() != CHUNK_VOLUME {
+            return false;
+        }
+        self.apply_chunk_edits(key, &mut data);
         let chunk = Chunk::new(cx, cz, data);
         self.map_columns.insert(key, chunk.snapshot_map_column());
         self.chunks.insert(key, chunk);
@@ -378,8 +383,8 @@ impl World {
 
         if let Some(c) = self.chunks.get_mut(&ckey) {
             let count = &mut c.tick_counts[wy as usize / 16];
-            *count = *count - u16::from(Self::is_crop_or_sapling_or_leaf(old_id))
-                + u16::from(Self::is_crop_or_sapling_or_leaf(id));
+            *count = *count - u16::from(Self::receives_random_ticks(old_id))
+                + u16::from(Self::receives_random_ticks(id));
             c.data[Chunk::idx(lx, wy as usize, lz)] = id;
             if id != block::AIR && wy > c.max_y {
                 c.max_y = wy;

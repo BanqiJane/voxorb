@@ -3,11 +3,12 @@
 //!   and during high-altitude atmospheric descent/ascent (`y > 185..340`) for seamless dual-layer compositing
 //! - Z-pole UV spheres aligned 1:1 with `body_orientation` and `surface_frame`
 //! - Custom WGSL `PlanetSurfaceMaterial` (sampled terrain map + 3D procedural micro-detail +
-//!   drifting 3D clouds + Fresnel rim + real-time moon/planet eclipse shadow cones)
+//!   cloud shadows + Fresnel rim + real-time moon/planet eclipse shadow cones)
 //! - Custom WGSL `AtmosphereMaterial` (6-sample ray-sphere exponential Rayleigh optical depth,
-//!   smooth outer fade, and seamless outside/inside-atmosphere rendering)
+//!   volumetric clouds, and seamless outside/inside-atmosphere rendering)
 //! - Emissive spectral star + corona glow, Milky Way starfield, sector stars, and inclined orbit rings.
 
+use crate::clouds::{CloudField, CloudImages, OrbitViewSync, OrbitalClouds};
 use crate::space_shaders::{
     build_z_pole_sphere, AtmosphereMaterial, AtmosphereUniforms, PlanetSurfaceMaterial,
     PlanetUniforms,
@@ -58,13 +59,19 @@ impl Plugin for SpaceRenderPlugin {
             .add_systems(Startup, setup_space_assets)
             .add_systems(
                 Update,
-                (sync_space_scene_meshes, draw_space_orbit_rings).in_set(crate::SceneSync),
+                (
+                    sync_space_scene_meshes.in_set(OrbitViewSync),
+                    draw_space_orbit_rings,
+                )
+                    .in_set(crate::SceneSync),
             );
     }
 }
 
 #[derive(Resource)]
 struct SpaceRenderAssets {
+    cloud_noise: Handle<Image>,
+    cloud_view: Handle<Image>,
     planet_sphere: Handle<Mesh>,
     atmo_sphere: Handle<Mesh>,
     star_sphere: Handle<Mesh>,
@@ -129,6 +136,7 @@ fn build_glow_image() -> Image {
 
 fn setup_space_assets(
     mut commands: Commands,
+    cloud_images: Res<CloudImages>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut gizmo_cfg: ResMut<GizmoConfigStore>,
@@ -165,6 +173,8 @@ fn setup_space_assets(
     ));
 
     commands.insert_resource(SpaceRenderAssets {
+        cloud_noise: cloud_images.noise.clone(),
+        cloud_view: cloud_images.view.clone(),
         planet_sphere,
         atmo_sphere,
         star_sphere,
@@ -588,7 +598,7 @@ fn spawn_local_system_rig(
         let pmat_handle = planet_mats.add(PlanetSurfaceMaterial {
             uniforms: PlanetUniforms {
                 air_color_strength: air_lin.extend(air_strength),
-                sunlight_cloud: Vec3::X.extend(cloud_cover),
+                sunlight_radius: Vec3::X.extend(body.size_blocks as f32 / std::f32::consts::PI),
                 eye_dir_seed: Vec3::Z.extend(map_seed),
                 sun_color_radius: star_lin.extend(solid_r as f32),
                 eclipse_tint_sun_ang: eclipse_tint.extend(0.01),
@@ -596,7 +606,9 @@ fn spawn_local_system_rig(
                 detail: Vec4::ZERO,
                 detail_grid: Vec4::ZERO,
                 occluders: [Vec4::ZERO; 5],
+                clouds: default(),
             },
+            noise: assets.cloud_noise.clone(),
             detail_map: tex_handle.clone(),
             polar_map: images.add(poles),
             surface_map: tex_handle,
@@ -631,8 +643,11 @@ fn spawn_local_system_rig(
                             scale_h as f32,
                             0.0,
                         ),
-                        planet_center_opacity: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                        planet_center_scale: Vec4::new(0.0, 0.0, 0.0, 1.0),
+                        clouds: default(),
                     },
+                    noise: assets.cloud_noise.clone(),
+                    cloud_view: assets.cloud_view.clone(),
                     inside: false,
                 });
 
@@ -672,6 +687,7 @@ fn spawn_local_system_rig(
 
 #[derive(bevy::ecs::system::SystemParam)]
 struct SpaceMaterials<'w> {
+    orbital: ResMut<'w, OrbitalClouds>,
     images: ResMut<'w, Assets<Image>>,
     std_mats: ResMut<'w, Assets<StandardMaterial>>,
     planet_mats: ResMut<'w, Assets<PlanetSurfaceMaterial>>,
@@ -689,12 +705,14 @@ fn sync_space_scene_meshes(
     mut tf_q: Query<&mut Transform, Without<SpaceCamera>>,
 ) {
     let SpaceMaterials {
+        mut orbital,
         assets,
         mut images,
         mut std_mats,
         mut planet_mats,
         mut atmo_mats,
     } = scene_assets;
+    orbital.view = None;
     let surface_eye_y = session.player.y as f64 + SURFACE_EYE;
     let active_in_surface =
         session.scene == SceneMode::Surface && surface_eye_y >= ORBITAL_BLEND_START_Y - 20.;
@@ -869,22 +887,30 @@ fn sync_space_scene_meshes(
                 occ_count += 1;
             }
 
+            let altitude =
+                voxorb_core::planet_frame::surface_height_at_radius(body, (cam - bp).length());
+            let mode = if body.id == session.current_body.id {
+                session.weather_mode
+            } else {
+                default()
+            };
+            let normal = Vec3::new(eye_local.x as f32, eye_local.y as f32, eye_local.z as f32);
+            let regime = crate::weather::Regime::at(body, sim_t, normal, mode);
+            let clouds = CloudField::new(body, &settings, sim_t, altitude, regime);
             if let Some(pmat) = planet_mats.get_mut(&entry.planet_mat) {
-                let altitude =
-                    voxorb_core::planet_frame::surface_height_at_radius(body, (cam - bp).length());
                 let reference = session.space.chart_reference(&sys.id, &body.id);
                 entry
                     .detail
                     .update(body, eye_local, altitude, reference, pmat, &mut images);
-                pmat.uniforms.sunlight_cloud.x = sun_local.x as f32;
-                pmat.uniforms.sunlight_cloud.y = sun_local.y as f32;
-                pmat.uniforms.sunlight_cloud.z = sun_local.z as f32;
+                pmat.uniforms.clouds = clouds;
+                pmat.uniforms.sunlight_radius.x = sun_local.x as f32;
+                pmat.uniforms.sunlight_radius.y = sun_local.y as f32;
+                pmat.uniforms.sunlight_radius.z = sun_local.z as f32;
                 pmat.uniforms.eye_dir_seed.x = eye_local.x as f32;
                 pmat.uniforms.eye_dir_seed.y = eye_local.y as f32;
                 pmat.uniforms.eye_dir_seed.z = eye_local.z as f32;
                 pmat.uniforms.eclipse_tint_sun_ang.w = sun_ang_r;
                 pmat.uniforms.flags.x = occ_count as f32;
-                pmat.uniforms.flags.z = sim_t as f32;
                 pmat.uniforms.occluders = occ_slots;
             }
 
@@ -928,7 +954,18 @@ fn sync_space_scene_meshes(
                         (scale_height * vis_scale) as f32,
                         if inside { 1.0 } else { 0.0 },
                     );
-                    amat.uniforms.planet_center_opacity = Vec4::new(p.x, p.y, p.z, 1.0);
+                    let blocks_per_unit =
+                        body.size_blocks as f32 / (std::f32::consts::PI * r_clamped);
+                    amat.uniforms.planet_center_scale = p.extend(blocks_per_unit);
+                    amat.uniforms.clouds = clouds;
+                    amat.uniforms.clouds.basis *= Mat3::from_quat(rot.inverse());
+                    if !active_in_surface && clouds.seed_cover.w > 0. && clouds.shell.w < 1. {
+                        orbital.view = Some((
+                            amat.uniforms.clouds,
+                            (-p * blocks_per_unit).extend(1.),
+                            amat.uniforms.sunlight_visibility,
+                        ));
+                    }
                 }
             }
         }

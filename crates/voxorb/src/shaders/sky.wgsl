@@ -1,4 +1,8 @@
 #import bevy_pbr::mesh_view_bindings::view
+#import voxorb::clouds::cloud_light
+#ifdef DEPTH_PREPASS
+#import bevy_pbr::{prepass_utils::prepass_depth, view_transformations::depth_ndc_to_view_z}
+#endif
 
 struct SkyUniforms {
     sky: vec4<f32>,
@@ -13,6 +17,7 @@ struct SkyUniforms {
 @group(2) @binding(0) var<uniform> u: SkyUniforms;
 @group(2) @binding(1) var orbit: texture_2d<f32>;
 @group(2) @binding(2) var orbit_sampler: sampler;
+@group(2) @binding(3) var cloud_view: texture_2d<f32>;
 struct SkyVertex {
     @builtin(position) clip: vec4<f32>,
     @location(0) ray: vec3<f32>,
@@ -35,11 +40,32 @@ fn vertex(@location(0) p: vec3<f32>) -> SkyVertex {
 fn fragment(in: SkyVertex) -> @location(0) vec4<f32> {
     let ray = normalize(in.ray);
     if u.flags.x > 0.5 {
-        let space = textureSampleLevel(orbit, orbit_sampler, in.uv, 0.0).rgb;
+        var cloud = vec4<f32>(0.0);
+        let alt = view.world_position.y - u.flags.z;
+        if u.flags.y > 0.0 && (alt >= 0.0 || ray.y > 0.0) {
+            cloud = cloud_light(cloud_view, orbit_sampler, in.uv) * u.flags.y;
+#ifdef DEPTH_PREPASS
+            // Resolve edges at the terrain's full resolution. In the layer,
+            // shorten the apparent cloud path for nearby blocks and peaks.
+            let depth = prepass_depth(in.clip, 0u);
+            if depth > 0.0 {
+                let distance = -depth_ndc_to_view_z(depth) * length(in.ray);
+                let dy = max(0.001, abs(ray.y));
+                let start = max(0.0, max(-alt, alt - u.flags.w)) / dy;
+                let through = select(alt, u.flags.w - alt, ray.y > 0.0) / dy;
+                let span = clamp(through - start, 1.0, 110.0);
+                cloud *= smoothstep(start, start + span, distance);
+            }
+#endif
+        }
         // Reveal the limb and distant terrain first, nearby terrain last.
         let down = smoothstep(0.05, 0.85, -ray.y);
         let alpha = smoothstep(0.22 * down, 0.76 + 0.24 * down, u.sky.w);
-        return vec4<f32>(space, alpha);
+        if alpha > 0.0 {
+            let space = textureSampleLevel(orbit, orbit_sampler, in.uv, 0.0).rgb;
+            cloud = mix(cloud, vec4<f32>(space, 1.0), alpha);
+        }
+        return vec4<f32>(cloud.rgb / max(0.001, cloud.a), cloud.a);
     }
 
     let skyline = smoothstep(u.flags.w - 0.003, u.flags.w + 0.003, ray.y);

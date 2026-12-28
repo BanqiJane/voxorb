@@ -149,7 +149,8 @@ pub(super) fn tool_row_label(u: &mut Ui, row: usize) {
         1 => ("石制", Color32::from_rgb(186, 184, 209)),
         2 => ("铁制", Color32::from_rgb(192, 219, 245)),
         3 => ("钻石", Color32::from_rgb(71, 231, 226)),
-        _ => ("桶", MUTED),
+        4 => ("桶", MUTED),
+        _ => ("仪器", Color32::from_rgb(99, 220, 204)),
     };
     let (rect, _) = u.allocate_exact_size(vec2(26., 53.), Sense::hover());
     u.painter().text(
@@ -189,6 +190,12 @@ fn tool_action(id: u16) -> Option<String> {
         Some(ToolKind::Shovel) => "掘土",
         Some(ToolKind::Sword) => return Some(format!("攻击力  {}", def.damage)),
         Some(ToolKind::Hoe) => return Some("右键翻耕土地".into()),
+        None if id == voxorb_core::block_ids::item::TERRAIN_SCANNER => {
+            return Some("右键查看地形剖面".into())
+        }
+        None if id == voxorb_core::block_ids::item::WEATHER_FORECASTER => {
+            return Some("右键查看当地未来 30 天的天气".into())
+        }
         None if def.bucket_liquid.is_some() => return Some("右键倾倒".into()),
         None if def.can_hold_lava => return Some("可盛水或岩浆".into()),
         None if def.bucket => return Some("可盛水".into()),

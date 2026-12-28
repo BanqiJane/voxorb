@@ -126,6 +126,7 @@ fn draw_game(
             }
         });
     });
+    weather_menu(u, session);
     u.separator();
     u.horizontal(|u| {
         u.strong("游戏模式 (F4)");
@@ -172,6 +173,56 @@ fn draw_game(
     );
 }
 
+fn weather_menu(u: &mut egui::Ui, session: &mut GameSession) {
+    use crate::weather::{CloudKind, WeatherMode};
+    let air = session.current_body.config.atmosphere;
+    let available = air.has_atmosphere && air.has_clouds && air.cloud_cover > 0.;
+    u.horizontal(|u| {
+        u.strong("天气");
+        if !available {
+            u.weak("此天体没有云层和降水");
+        }
+        u.add_enabled_ui(
+            available || session.weather_mode != WeatherMode::Auto,
+            |u| {
+                let mode = &mut session.weather_mode;
+                egui::ComboBox::from_id_salt("weather_mode")
+                    .width(109.)
+                    .height(325.)
+                    .selected_text(mode.label())
+                    .show_ui(u, |u| {
+                        u.selectable_value(mode, WeatherMode::Auto, "自动天气");
+                        u.selectable_value(mode, WeatherMode::Clear, "晴空");
+                        u.selectable_value(mode, WeatherMode::Snow, "降雪 · 雨层云");
+                        u.separator();
+                        for kind in CloudKind::ALL {
+                            u.selectable_value(
+                                mode,
+                                WeatherMode::Cloud(kind),
+                                format!("{}　{}", kind.name(), kind.description()),
+                            );
+                        }
+                    })
+                    .response
+                    .on_hover_text("手动选择只在本次运行生效。选择自动天气可恢复自然变化。");
+                if available {
+                    match mode {
+                        WeatherMode::Cloud(kind) => {
+                            u.weak(kind.description());
+                        }
+                        WeatherMode::Auto => {
+                            u.weak("随时间、地区和气候变化");
+                        }
+                        _ => {
+                            u.weak("本次运行有效");
+                        }
+                    }
+                }
+            },
+        );
+    });
+}
+
 fn draw_graphics(u: &mut egui::Ui, settings: &mut GameSettings, primary_win: Option<&mut Window>) {
     u.horizontal(|u| {
         u.strong("画质");
@@ -187,6 +238,11 @@ fn draw_graphics(u: &mut egui::Ui, settings: &mut GameSettings, primary_win: Opt
             }
         }
     });
+    let clouds = crate::clouds::quality(settings.quality);
+    u.weak(format!(
+        "体积云随画质调整，近景分辨率 {}%，每条视线最多采样 {} 次。",
+        clouds.resolution_percent, clouds.steps
+    ));
     u.add(
         egui::Slider::new(&mut settings.distant_distance, 12..=64)
             .step_by(4.0)
@@ -216,7 +272,8 @@ fn draw_graphics(u: &mut egui::Ui, settings: &mut GameSettings, primary_win: Opt
         }
     });
     u.horizontal(|u| {
-        u.checkbox(&mut settings.sun_shadows, "太阳投影");
+        u.checkbox(&mut settings.sun_shadows, "太阳投影")
+            .on_hover_text("控制方块投影和随风移动的云影。关闭后仍能看到体积云。");
         u.checkbox(&mut settings.smooth_lighting, "平滑光照");
         u.checkbox(&mut settings.dynamic_lights, "动态光源")
             .on_hover_text("手持或掉落的火把、岩浆桶和发光方块会照亮周围。已放置的光源始终有效。");

@@ -2,6 +2,7 @@
 //! Keep voxel light independent of solar irradiance. The same projection runs
 //! in the depth and forward passes so curved high-altitude tiles still occlude.
 use crate::{
+    clouds::{CloudImages, CloudProjection},
     state::{GameSession, GameSettings, SceneMode},
     voxel_render::{sync_camera_and_lighting, MainCamera, VoxelMaterials},
 };
@@ -39,6 +40,18 @@ impl Plugin for TerrainPlugin {
 pub struct TerrainExtension {
     #[uniform(100)]
     params: TerrainParams,
+    #[texture(101)]
+    #[sampler(102)]
+    cloud_shadow: Handle<Image>,
+}
+
+impl TerrainExtension {
+    pub fn new(clouds: &CloudImages) -> Self {
+        Self {
+            cloud_shadow: clouds.shadow.clone(),
+            ..default()
+        }
+    }
 }
 
 #[derive(ShaderType, Clone, Copy, Default, PartialEq)]
@@ -46,6 +59,9 @@ struct TerrainParams {
     projection: Vec4,
     lighting: Vec4,
     sources: [Vec4; 5],
+    cloud_anchor: Vec4,
+    cloud_slope: Vec4,
+    wetness: Vec4,
 }
 
 impl MaterialExtension for TerrainExtension {
@@ -73,6 +89,7 @@ fn parameters(session: &GameSession, settings: &GameSettings) -> TerrainParams {
     let eye = Vec3::new(p.x, p.y + SURFACE_EYE as f32, p.z);
     let curve = smooth_band(eye.y as f64, 215., 299.) as f32;
     let radius = session.current_body.size_blocks as f32 / std::f32::consts::PI;
+    let shadow = CloudProjection::new(session, settings);
     let mut params = TerrainParams {
         projection: if curve > 0. {
             Vec4::new(p.x, p.z, radius, curve)
@@ -80,6 +97,14 @@ fn parameters(session: &GameSession, settings: &GameSettings) -> TerrainParams {
             Vec4::ZERO
         },
         lighting: Vec4::new(settings.brightness, SURFACE_DATUM as f32, 0., 0.),
+        wetness: Vec4::new(
+            session.weather.precipitation,
+            session.weather.snow as u8 as f32,
+            session.weather.regime.deck().x,
+            0.,
+        ),
+        cloud_anchor: shadow.anchor,
+        cloud_slope: shadow.slope,
         ..default()
     };
     if !settings.dynamic_lights {
@@ -129,6 +154,9 @@ fn sync_terrain_material(
     }
     let mut params = parameters(&session, &settings);
     params.lighting.w = main.underground;
+    if main.underground >= 1. {
+        params.cloud_anchor.w = 0.;
+    }
     for h in [
         &handles.opaque,
         &handles.cutout,

@@ -1,7 +1,10 @@
 use voxorb_core::{
     block_ids::block,
+    blocks::block_def,
     galaxy::{Galaxy, MAX_PLANET_SIZE, SIZE_STEP},
-    planets::{create_planet, Generation, PlanetTerrain, PlanetType, Richness, HOME_X, HOME_Z},
+    planets::{
+        create_planet, Generation, PlanetTerrain, PlanetType, Richness, HOME_X, HOME_Z, TUNNEL_WALL,
+    },
     shapes::BlockAccess,
     world::World,
 };
@@ -189,6 +192,80 @@ fn open_ocean_landings_have_a_continuous_water_column_and_a_clear_horizon() {
                     assert!(world.terrain.life_polar_unfrozen_height_at(x + dx, z + dz) < sea);
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn underwater_caves_expose_ore_below_six_solid_rock_layers() {
+    let mut world = World::new(home(12345));
+    for (x0, z0, biome) in [
+        (6536, -2680, "热带海洋"),
+        (136, -70, "砾石河床"),
+        (26_080, 56_000, "冰封湖泊"),
+        (-48_960, 56_000, "冰封海洋"),
+        (8027, 73_400, "冰封河道"),
+    ] {
+        assert_eq!(world.terrain.column_at(x0, z0).biome_name, biome);
+        let ((cx, cz), _, _) = World::chunk_of(x0, z0);
+        // Unloaded neighbors would look like air at chunk edges.
+        for (dx, dz) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
+            world.ensure_chunk(cx + dx, cz + dz);
+        }
+        let mut exposed = false;
+        for z in cz * 16..cz * 16 + 16 {
+            for x in cx * 16..cx * 16 + 16 {
+                let col = world.terrain.column_at(x, z);
+                assert!(col.under_water_depth > 0);
+                let bed = world.terrain.life_polar_unfrozen_height_at(x, z);
+                let rock = if col.has_ice_cap {
+                    bed
+                } else {
+                    bed - col.cover_depth
+                };
+                assert_eq!(world.get_block(x, bed + 1, z), block::WATER);
+                for y in rock - 5..=rock {
+                    assert!(
+                        block_def(world.get_block(x, y, z)).solid,
+                        "{biome} {x},{y},{z}"
+                    );
+                }
+                for y in 3..=rock - 6 {
+                    let id = world.get_block(x, y, z);
+                    assert_ne!(id, block::WATER);
+                    if !exposed
+                        && block_def(id).ore_bonus
+                        && world.terrain.tunnel_metric_at(x, y, z) < TUNNEL_WALL
+                    {
+                        exposed = [
+                            (1, 0, 0),
+                            (-1, 0, 0),
+                            (0, 1, 0),
+                            (0, -1, 0),
+                            (0, 0, 1),
+                            (0, 0, -1),
+                        ]
+                        .into_iter()
+                        .any(|(dx, dy, dz)| world.get_block(x + dx, y + dy, z + dz) == block::AIR);
+                    }
+                }
+            }
+        }
+        assert!(exposed, "no exposed ore under {biome}");
+    }
+}
+
+#[test]
+fn tunnels_cross_shorelines_at_chunk_boundaries() {
+    let mut world = World::new(home(12345));
+    for (x, y, z) in [(-1616, 87, -1398), (-2704, 78, -1552)] {
+        assert!(world.terrain.column_at(x - 1, z).under_water_depth > 0);
+        assert_eq!(world.terrain.column_at(x, z).under_water_depth, 0);
+        for wx in [x - 1, x] {
+            let ((cx, cz), _, _) = World::chunk_of(wx, z);
+            world.ensure_chunk(cx, cz);
+            assert!(world.terrain.tunnel_metric_at(wx, y, z) < 1.0);
+            assert_eq!(world.get_block(wx, y, z), block::AIR, "{wx},{y},{z}");
         }
     }
 }

@@ -2,7 +2,7 @@
 
 mod terms;
 
-use crate::block_ids::{is_block_id, is_item_id, item};
+use crate::block_ids::{is_block_id, is_item_id, item, MAX_ITEM_ID};
 use crate::blocks::{display_name, item_def, ToolKind};
 use std::cmp::Reverse;
 use std::sync::OnceLock;
@@ -21,6 +21,7 @@ impl Entry {
         let mut alias = terms::aliases(id).to_string();
         let category = match item_def(id) {
             None => 1,
+            Some(_) if item::is_tablet(id) => 2,
             Some(d) if d.armor_slot.is_some() => {
                 alias.push_str(" 装备 防具 盔甲");
                 3
@@ -141,7 +142,7 @@ fn one_edit(a: &str, b: &str) -> bool {
 pub fn search(category: usize, query: &str) -> Vec<u16> {
     static ITEMS: OnceLock<Vec<Entry>> = OnceLock::new();
     let entries = ITEMS.get_or_init(|| {
-        (1..=item::ALUMINUM_INGOT)
+        (1..=MAX_ITEM_ID)
             .filter(|&id| is_block_id(id) || is_item_id(id))
             .map(Entry::new)
             .collect()
@@ -166,7 +167,11 @@ mod tests {
 
     #[test]
     fn searches_match_materials_aliases_and_sparse_ids() {
-        assert_eq!(search(0, "").len(), 166);
+        assert_eq!(search(0, "").len(), 168);
+        assert_eq!(search(2, "平板")[0], item::TERRAIN_SCANNER);
+        assert!(search(2, "平板").contains(&item::WEATHER_FORECASTER));
+        assert_eq!(search(2, "天气")[0], item::WEATHER_FORECASTER);
+        assert_eq!(search(0, "259"), [item::WEATHER_FORECASTER]);
         assert_eq!(search(0, "稿").len(), 4);
         assert!(search(1, "铝土矿").contains(&(block::DEEPSLATE_ALUMINUM_ORE as u16)));
         assert_eq!(search(6, "木 · 剑")[0], item::WOOD_SWORD);

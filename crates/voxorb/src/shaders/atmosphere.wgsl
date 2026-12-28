@@ -1,6 +1,7 @@
 #import bevy_pbr::mesh_functions::{get_world_from_local, mesh_position_local_to_world}
 #import bevy_pbr::view_transformations::position_world_to_clip
 #import bevy_pbr::mesh_view_bindings::view
+#import voxorb::clouds::{CloudField, march_clouds, cloud_light}
 
 struct AtmosphereUniforms {
     // xyz = linear air_color, w = density
@@ -9,11 +10,16 @@ struct AtmosphereUniforms {
     sunlight_visibility: vec4<f32>,
     // x = solid_radius, y = outer_radius, z = scale_height, w = inside_atmosphere (0 or 1)
     radii_scale_inside: vec4<f32>,
-    // xyz = planet_center in camera-relative world space, w = opacity_scale (for smooth blend)
-    planet_center_opacity: vec4<f32>,
+    // xyz = planet center in camera-relative space, w = blocks per rendered unit
+    planet_center_scale: vec4<f32>,
+    clouds: CloudField,
 };
 
 @group(2) @binding(0) var<uniform> u: AtmosphereUniforms;
+@group(2) @binding(1) var cloud_noise: texture_3d<f32>;
+@group(2) @binding(2) var cloud_sampler: sampler;
+@group(2) @binding(3) var cloud_view: texture_2d<f32>;
+@group(2) @binding(4) var view_sampler: sampler;
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -48,7 +54,7 @@ fn fragment(
     }
 
     let cam_pos = view.world_position.xyz;
-    let planet_center = u.planet_center_opacity.xyz;
+    let planet_center = u.planet_center_scale.xyz;
     let solid_r = u.radii_scale_inside.x;
     let outer_r = u.radii_scale_inside.y;
     let scale_h = max(u.radii_scale_inside.z, 1e-4);
@@ -59,8 +65,8 @@ fn fragment(
     let eye = cam_pos - planet_center;
     let ray = normalize(in.shell_point - cam_pos);
     let projected = dot(ray, eye);
-    let dist_sq = dot(eye, eye);
-    let closest_sq = max(0.0, dist_sq - projected * projected);
+    let tangent = cross(eye, ray);
+    let closest_sq = dot(tangent, tangent);
     // Integrate only the optically relevant path. The display shell may
     // be enlarged by an order of magnitude for distant planets.
     let air_r = min(outer_r, solid_r + scale_h * 8.0);
@@ -99,16 +105,29 @@ fn fragment(
     let day = sun_weighted_depth / max(0.001, optical_depth);
     let lens = mix(0.68, 1.0, smoothstep(0.42, 0.98, closest_sq / max(solid_r * solid_r, 1e-4)));
     let alpha = (1.0 - exp(-lens * density * optical_depth * step_len / scale_h))
-        * mix(0.12, 1.0, day)
-        * u.planet_center_opacity.w;
-    if alpha < 0.002 {
-        discard;
-    }
+        * mix(0.12, 1.0, day);
 
     let sun_glow = pow(max(0.0, dot(ray, sunlight)), 5.0) * sun_vis;
     var air = mix(u.air_color_density.xyz * 0.24, u.air_color_density.xyz, day);
     let warm_sunset = vec3<f32>(1.0, 0.64, 0.36);
     air = mix(air, warm_sunset, sun_glow * day * 0.24);
 
-    return vec4<f32>(air, clamp(alpha, 0.0, 0.98));
+    // Cloud tops sit above most of the lower atmosphere. Composite the
+    // upper haze in front and the remaining scattering behind the volume.
+    let scale = u.planet_center_scale.w;
+    var cloud = vec4<f32>(0.0);
+    if u.clouds.seed_cover.w > 0.0 {
+        if u.clouds.shell.w < 1.0 {
+            let uv = in.clip_position.xy / view.viewport.zw;
+            cloud = cloud_light(cloud_view, view_sampler, uv);
+        } else {
+            cloud = march_clouds(u.clouds, eye * scale, ray, sunlight, sun_vis,
+                in.clip_position.xy, exit_t * scale, cloud_noise, cloud_sampler);
+        }
+    }
+    let opacity = alpha + cloud.a * (1.0 - alpha);
+    if opacity < 0.002 { discard; }
+    let haze = mix(0.22, 0.76, smoothstep(0.85, 1.0, closest_sq / (solid_r * solid_r)));
+    let color = air * (opacity - cloud.a) + mix(cloud.rgb, air * cloud.a, alpha * haze);
+    return vec4<f32>(color / opacity, opacity);
 }

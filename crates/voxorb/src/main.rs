@@ -1,6 +1,7 @@
 //! Voxorb (方星) — Rust (Bevy 0.15 + egui) Voxel Sandbox & Interstellar Exploration.
 
 mod atlas;
+mod clouds;
 mod distant;
 mod entity_render;
 mod hand;
@@ -19,6 +20,7 @@ mod terrain_material;
 mod tools;
 mod ui;
 mod voxel_render;
+mod weather;
 
 use bevy::prelude::*;
 use bevy_egui::EguiPlugin;
@@ -94,6 +96,8 @@ fn game_app(session: GameSession, settings: GameSettings, window: Window) -> App
     .insert_resource(settings)
     .insert_resource(UiState::default())
     .add_plugins((
+        clouds::CloudPlugin,
+        weather::WeatherPlugin,
         terrain_material::TerrainPlugin,
         VoxelRenderPlugin,
         EntityRenderPlugin,

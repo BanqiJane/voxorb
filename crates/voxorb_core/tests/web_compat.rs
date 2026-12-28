@@ -18,7 +18,7 @@ fn sparse_ids_and_all_web_recipes() {
     for id in 0..=u8::MAX {
         assert_eq!(is_block_id(id.into()), block_def(id).name != "未知方块");
     }
-    for id in 0..=item::ALUMINUM_INGOT {
+    for id in 0..=voxorb_core::block_ids::MAX_ITEM_ID {
         assert_eq!(is_item_id(id), item_def(id).is_some());
         assert!(!(is_block_id(id) && is_item_id(id)));
     }

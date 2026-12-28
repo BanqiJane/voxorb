@@ -10,6 +10,8 @@ use bevy::render::{
 use std::path::PathBuf;
 use voxorb_core::{player::GameMode, voyage::GraphicsQuality};
 
+mod clouds;
+
 // A desktop focus change can pause an off-screen run. Keep the test camera
 // moving and the light at the same hour, regardless of how long loading takes.
 fn benchmark_pose(mut ui: ResMut<UiState>, mut session: ResMut<GameSession>) {
@@ -102,6 +104,46 @@ fn desktop_tools() {
             "missing or cropped pick in {name}"
         );
     }
+    // The section has a large mint cave network and orange lava near the base.
+    for name in ["scanner", "scanner-narrow"] {
+        let screen = read(name);
+        let count = |rgb: [u8; 3]| {
+            screen
+                .pixels()
+                .filter(|p| p.0.iter().zip(rgb).all(|(&a, b)| a.abs_diff(b) < 5))
+                .count()
+        };
+        assert!(count([155, 237, 224]) > 5000, "missing caves on {name}");
+        assert!(count([255, 118, 41]) > 500, "missing lava on {name}");
+    }
+    let held = read("scanner-held");
+    let result = read("scanner-result");
+    let changed = (440..620)
+        .flat_map(|y| (760..1030).map(move |x| (x, y)))
+        .filter(|&(x, y)| held.get_pixel(x, y)[1].abs_diff(result.get_pixel(x, y)[1]) > 40)
+        .count();
+    assert!(changed > 2000, "the hand display did not receive the scan");
+    for name in ["forecast", "forecast-narrow"] {
+        let img = read(name);
+        let highlighted = img.pixels().filter(|p| p.0 == [24, 76, 87]).count();
+        assert!(
+            highlighted > 1500,
+            "missing selected forecast day on {name}"
+        );
+    }
+    let held = read("forecast-held");
+    let snow = read("forecast-snow");
+    // Only count the sun on the hand display. Snow also changes the terrain behind it.
+    let sun = |img: &image::RgbImage| {
+        (475..535)
+            .flat_map(|y| (800..930).map(move |x| (x, y)))
+            .filter(|&(x, y)| img.get_pixel(x, y)[0].saturating_sub(img.get_pixel(x, y)[2]) > 60)
+            .count()
+    };
+    assert!(
+        sun(&held) > 100 && sun(&snow) < 10,
+        "weather did not change on hand display"
+    );
     println!("{}", dir.display());
 }
 
@@ -114,6 +156,11 @@ fn resize_tool_window(
     let width = match *frame {
         405 => 960.,
         440 => 1680.,
+        475 => 1280.,
+        579 => 960.,
+        610 => 1280.,
+        738 => 960.,
+        756 => 1280.,
         _ => return,
     };
     let (window, mut target) = windows.single_mut();
@@ -208,7 +255,28 @@ fn tool_frames(
         405 => session.player.selected_slot = 0,
         435 => capture("narrow"),
         470 => capture("wide"),
-        490 => {
+        475 => {
+            session.player.inventory.slots[8] = Some(ItemStack::new(TERRAIN_SCANNER, 1, None));
+            session.player.selected_slot = 8;
+        }
+        511 => capture("scanner-held"),
+        514 => ui.modal = ActiveModal::TerrainScanner,
+        575 => capture("scanner"),
+        603 => capture("scanner-narrow"),
+        610 => ui.modal = ActiveModal::None,
+        652 => capture("scanner-result"),
+        654 => {
+            session.player.inventory.slots[8] = Some(ItemStack::new(WEATHER_FORECASTER, 1, None));
+        }
+        682 => capture("forecast-held"),
+        683 => session.weather_mode = weather::WeatherMode::Snow,
+        702 => capture("forecast-snow"),
+        703 => ui.modal = ActiveModal::WeatherForecast,
+        714 => capture("forecast-manual"),
+        715 => session.weather_mode = weather::WeatherMode::Auto,
+        735 => capture("forecast"),
+        753 => capture("forecast-narrow"),
+        770 => {
             exit.send(AppExit::Success);
         }
         _ => {}
@@ -268,13 +336,15 @@ fn desktop_scenes() {
             assert!(colors.len() > 700, "terrain missing from {name} frame");
         }
         if name == "underground" {
-            // Across the lake the ground is solid. Previously an illuminated
+            // Across the cave the ground is solid. Previously an illuminated
             // wall and a wedge of sky filled this part of the spectator view.
             let bright = (220..580)
                 .flat_map(|y| (320..960).map(move |x| (x, y)))
                 .filter(|&(x, y)| img.get_pixel(x, y)[1] > 100)
                 .count();
             assert!(bright < 1000, "exposed distant terrain or sky underground");
+        }
+        if name == "caves" {
             let lava = img.pixels().filter(|p| p[0] > 150 && p[2] < 90).count();
             assert!(lava > 500, "fog obscured nearby underground lava");
         }
@@ -441,13 +511,18 @@ fn visit_scenes(
         }
         505 => capture("underground"),
         508 => {
-            session.player.y = 70.;
-            session.player.yaw = 0.45;
-            session.player.pitch = -0.56;
+            // Look across the nearby deep lava pool from just above its west edge.
+            session.player.x = -89.5;
+            session.player.y = voxorb_core::planets::LAVA_LEVEL as f32 + 2.;
+            session.player.z = -632.5;
+            session.player.yaw = -1.55;
+            session.player.pitch = -0.27;
         }
         512 => capture("caves"),
         516 => {
+            session.player.x = -115.2;
             session.player.y = 145.;
+            session.player.z = -619.6;
             session.player.yaw = -2.14;
             session.player.pitch = -0.46;
         }
@@ -836,10 +911,24 @@ fn flight_frames(
                 0.02,
             );
             assert_eq!(s.scene, state::SceneMode::Surface);
+            // Hold the returned pose for the capture. Residual descent over
+            // four variable-length frames adds several blocks of cloud parallax.
+            s.player.vy = 0.;
         }
         395 => capture("return"),
         407 => {
             // Descend over the reflected chart beyond the north pole.
+            // The shoreline is the registration target, so use clear skies
+            // on both cameras. The flight above exercises the cloudy handoff.
+            s.current_body.config.atmosphere.has_clouds = false;
+            let id = s.current_body.id.clone();
+            let body = s
+                .current_system
+                .planets
+                .iter_mut()
+                .find(|b| b.id == id)
+                .unwrap();
+            body.config.atmosphere.has_clouds = false;
             s.player.set_mode(GameMode::Spectator);
             s.player.x = -882.;
             s.player.z = 86630.;

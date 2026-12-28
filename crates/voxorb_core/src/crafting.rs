@@ -416,6 +416,31 @@ pub fn all_recipes() -> &'static [Recipe] {
             &["工具"],
         ));
 
+        r.push(build_shaped(
+            &["AGA", "CGC", "AIA"],
+            &[
+                ('A', item::ALUMINUM_INGOT),
+                ('G', block::GLASS as u16),
+                ('C', item::COPPER_INGOT),
+                ('I', ir),
+            ],
+            item::TERRAIN_SCANNER,
+            1,
+            &["工具"],
+        ));
+        r.push(build_shaped(
+            &["AGA", "CGC", "AFA"],
+            &[
+                ('A', item::ALUMINUM_INGOT),
+                ('G', block::GLASS as u16),
+                ('C', item::COPPER_INGOT),
+                ('F', item::FEATHER),
+            ],
+            item::WEATHER_FORECASTER,
+            1,
+            &["工具"],
+        ));
+
         // Armor
         r.push(build_shaped(
             &["XXX", "X X"],

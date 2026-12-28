@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 
 pub const DEEPSLATE_TOP: i32 = 28 + DEPTH; // 88
-pub const LAVA_LEVEL: i32 = 9 + DEPTH; // 69
+/// Base lava table measured from bedrock. Isolated cave pools can form above it.
+pub const LAVA_LEVEL: i32 = 10;
 pub const FROZEN_SEA_HEIGHT: i32 = 46 + DEPTH; // 106
 pub const HOME_X: i32 = 8;
 pub const HOME_Z: i32 = 8;
@@ -340,6 +341,8 @@ struct TunnelPipe {
 }
 
 const TUNNEL_SETS: [TunnelPipe; 3] = [
+    // Narrow branches, winding passages, then longer galleries. The last pair
+    // changes more slowly in all three axes, leaving headroom on steep slopes.
     TunnelPipe {
         scale: 0.045,
         y_scale: 0.075,
@@ -356,7 +359,7 @@ const TUNNEL_SETS: [TunnelPipe; 3] = [
     TunnelPipe {
         scale: 0.045,
         y_scale: 0.075,
-        band: 0.036,
+        band: 0.041,
         ax: -73.0,
         ay: 29.0,
         az: 61.0,
@@ -369,7 +372,7 @@ const TUNNEL_SETS: [TunnelPipe; 3] = [
     TunnelPipe {
         scale: 0.022,
         y_scale: 0.038,
-        band: 0.019,
+        band: 0.046,
         ax: -57.0,
         ay: 41.0,
         az: 77.0,
@@ -2180,6 +2183,7 @@ impl PlanetTerrain {
         let x0 = cx * CHUNK;
         let z0 = cz * CHUNK;
         let is_mine = self.config.planet_type.is_mine_type();
+        let mut lowest_rock_top = HEIGHT;
         for lz in 0..16 {
             for lx in 0..16 {
                 let (wx, wz) = self.canonical_xz(x0 + lx as i32, z0 + lz as i32);
@@ -2193,6 +2197,7 @@ impl PlanetTerrain {
                 } else {
                     cover_base
                 };
+                lowest_rock_top = lowest_rock_top.min(stone_top);
                 self.fill_rock(&mut data, column, wx, wz, &col, stone_top);
                 for y in stone_top + 1..=cover_base {
                     data[column + y as usize * 256] = block::WATER;
@@ -2242,6 +2247,7 @@ impl PlanetTerrain {
             }
         }
 
+        self.place_lava_pool(&mut data, x0, z0, lowest_rock_top);
         if self.config.planet_type == PlanetType::Life {
             self.generate_trees(&mut data, cx, cz);
         }

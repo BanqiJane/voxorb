@@ -1,5 +1,6 @@
 //! Embedded world textures, hand silhouettes and inventory artwork.
 
+use crate::weather::Sky;
 use bevy_egui::egui;
 use voxorb_core::block_ids::item;
 use voxorb_core::blocks::{item_def, ToolKind};
@@ -7,7 +8,7 @@ use voxorb_core::textures::{ATLAS_HEIGHT, ATLAS_TILES_X, ATLAS_TILES_Y, ATLAS_WI
 
 const BLOCKS: &[u8] = include_bytes!("../assets/blocks.png");
 const HAND_SPRITES: &[u8] = include_bytes!("../assets/icons.png");
-// Both item sheets use the same ID grid, with an extra row for IDs 256 and 257.
+// Both item sheets use the same ID grid, with an extra row for IDs above 255.
 const ICONS: &[u8] = include_bytes!("../assets/inventory.png");
 const ICON_PX: usize = 48;
 const ICON_WIDTH: usize = ATLAS_TILES_X * ICON_PX;
@@ -16,7 +17,11 @@ const ICON_KEY: &str = "voxorb.item-icons";
 const TOOL_KEY: &str = "voxorb.tool-icons";
 const TOOLS: &[u8] = include_bytes!("../assets/tools.png");
 const TOOL_PX: usize = 96;
-const TOOL_SIDE: usize = TOOL_PX * 5;
+const TOOL_WIDTH: usize = TOOL_PX * 5;
+const TOOL_HEIGHT: usize = TOOL_PX * 6;
+const WEATHER: &[u8] = include_bytes!("../assets/weather.png");
+const WEATHER_KEY: &str = "voxorb.weather";
+const SYMBOLS: usize = 11;
 
 fn decode(bytes: &[u8], width: usize, height: usize) -> Vec<u8> {
     let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
@@ -38,7 +43,8 @@ pub fn hand_pixels() -> &'static [u8] {
 pub fn load_icons(ctx: &egui::Context) {
     for (key, sheet, width, height) in [
         (ICON_KEY, ICONS, ICON_WIDTH, ICON_HEIGHT),
-        (TOOL_KEY, TOOLS, TOOL_SIDE, TOOL_SIDE),
+        (TOOL_KEY, TOOLS, TOOL_WIDTH, TOOL_HEIGHT),
+        (WEATHER_KEY, WEATHER, SYMBOLS * 96, 96),
     ] {
         let pixels = decode(sheet, width, height);
         let image = egui::ColorImage::from_rgba_unmultiplied([width, height], &pixels);
@@ -47,13 +53,64 @@ pub fn load_icons(ctx: &egui::Context) {
     }
 }
 
+pub fn weather_symbol(sky: Sky, hour: usize) -> usize {
+    if !(6..18).contains(&hour) && matches!(sky, Sky::Clear | Sky::Fair | Sky::Cloudy) {
+        sky as usize + 8
+    } else {
+        sky as usize
+    }
+}
+
+pub fn draw_weather(p: &egui::Painter, sky: Sky, hour: usize, rect: egui::Rect) {
+    let col = weather_symbol(sky, hour) as f32;
+    let uv = egui::Rect::from_min_max(
+        egui::pos2(col / SYMBOLS as f32, 0.),
+        egui::pos2((col + 1.) / SYMBOLS as f32, 1.),
+    );
+    if let Some(sheet) = p
+        .ctx()
+        .data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::new(WEATHER_KEY)))
+    {
+        p.image(sheet.id(), rect, uv, egui::Color32::WHITE);
+    }
+}
+
+pub fn weather_screen(symbols: [usize; 4]) -> bevy::prelude::Image {
+    use image::{imageops, GenericImageView};
+    use std::sync::OnceLock;
+    static ART: OnceLock<(image::RgbaImage, image::RgbaImage)> = OnceLock::new();
+    let (background, symbols_png) = ART.get_or_init(|| {
+        let load = |png: &[u8]| image::load_from_memory(png).unwrap().into_rgba8();
+        (
+            load(include_bytes!("../assets/weather-display.png")),
+            load(WEATHER),
+        )
+    });
+    let mut screen = background.clone();
+    for (col, (x, y, size)) in
+        symbols
+            .into_iter()
+            .zip([(3, 6, 108), (111, 25, 52), (168, 25, 52), (225, 25, 52)])
+    {
+        let glyph = symbols_png.view(col as u32 * 96, 0, 96, 96);
+        let glyph = imageops::resize(&*glyph, size, size, imageops::FilterType::Triangle);
+        imageops::overlay(&mut screen, &glyph, x, y);
+    }
+    bevy::prelude::Image::from_dynamic(
+        screen.into(),
+        true,
+        bevy::render::render_asset::RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
 pub fn draw_icon(painter: &egui::Painter, id: u16, rect: egui::Rect) {
     let (key, uv) = if let Some(index) = tool_index(id) {
-        let origin = egui::pos2((index % 5) as f32 / 5., (index / 5) as f32 / 5.);
-        (
-            TOOL_KEY,
-            egui::Rect::from_min_size(origin, egui::Vec2::splat(0.2)),
-        )
+        let tile = egui::vec2(
+            TOOL_PX as f32 / TOOL_WIDTH as f32,
+            TOOL_PX as f32 / TOOL_HEIGHT as f32,
+        );
+        let origin = egui::pos2((index % 5) as f32 * tile.x, (index / 5) as f32 * tile.y);
+        (TOOL_KEY, egui::Rect::from_min_size(origin, tile))
     } else {
         (ICON_KEY, icon_uv(id))
     };
@@ -66,8 +123,14 @@ pub fn draw_icon(painter: &egui::Painter, id: u16, rect: egui::Rect) {
     painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
 }
 
-// Rows are wood, stone, iron, diamond and buckets. IDs are not contiguous.
+// Rows are wood, stone, iron, diamond, buckets and instruments.
 pub fn tool_index(id: u16) -> Option<usize> {
+    if id == item::TERRAIN_SCANNER {
+        return Some(25);
+    }
+    if id == item::WEATHER_FORECASTER {
+        return Some(26);
+    }
     let def = item_def(id)?;
     let col = match def.tool {
         Some(ToolKind::Pickaxe) => 0,
@@ -92,7 +155,7 @@ pub fn tool_index(id: u16) -> Option<usize> {
 }
 
 fn icon_uv(id: u16) -> egui::Rect {
-    // Item IDs 256 and 257 occupy the extra row and must never be truncated to u8.
+    // Extended item IDs occupy the extra row and must never be truncated to u8.
     let col = id as usize % ATLAS_TILES_X;
     let row = id as usize / ATLAS_TILES_X;
     let point = |x, y| {
@@ -111,14 +174,14 @@ mod tests {
 
     #[test]
     fn tool_sheet_covers_the_entire_tool_catalog() {
-        let pixels = decode(TOOLS, TOOL_SIDE, TOOL_SIDE);
-        let mut seen = [false; 25];
+        let pixels = decode(TOOLS, TOOL_WIDTH, TOOL_HEIGHT);
+        let mut seen = [false; 27];
         for id in voxorb_core::catalog::search(2, "") {
             let tile = tool_index(id).unwrap();
             assert!(!seen[tile], "duplicate icon {id}");
             seen[tile] = true;
             let visible = (0..TOOL_PX).any(|y| {
-                let row = (tile / 5 * TOOL_PX + y) * TOOL_SIDE + tile % 5 * TOOL_PX;
+                let row = (tile / 5 * TOOL_PX + y) * TOOL_WIDTH + tile % 5 * TOOL_PX;
                 (row..row + TOOL_PX).any(|p| pixels[p * 4 + 3] > 128)
             });
             assert!(visible, "empty tool {id}");
@@ -156,7 +219,7 @@ mod tests {
     fn hand_silhouettes_and_block_textures_are_nonempty() {
         let icons = hand_pixels();
         let blocks = block_pixels();
-        for id in 1..=item::ALUMINUM_INGOT {
+        for id in 1..=voxorb_core::block_ids::MAX_ITEM_ID {
             if !is_block_id(id) && !is_item_id(id) {
                 continue;
             }

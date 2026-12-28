@@ -1,23 +1,25 @@
 #import bevy_pbr::mesh_functions::{get_world_from_local, mesh_position_local_to_clip}
+#import voxorb::clouds::{CloudField, cloud_shadow}
 
 struct PlanetUniforms {
     // xyz = linear air_color, w = air_strength
     air_color_strength: vec4<f32>,
-    // xyz = sunlight in local body space (normalized), w = cloud_cover
-    sunlight_cloud: vec4<f32>,
+    // xyz = sunlight in local body space (normalized), w = solid radius in blocks
+    sunlight_radius: vec4<f32>,
     // xyz = eye_direction in local body space (normalized), w = map_seed
     eye_dir_seed: vec4<f32>,
     // xyz = linear sun_color, w = body_radius
     sun_color_radius: vec4<f32>,
     // xyz = linear eclipse_tint, w = sun_angular_radius
     eclipse_tint_sun_ang: vec4<f32>,
-    // x = occluder_count (as f32), y = is_scorched (0 or 1), z = sim_time, w = contrast_boost
+    // x = occluder_count (as f32), y = is_scorched (0 or 1), z = reserved, w = contrast_boost
     flags: vec4<f32>,
     detail: vec4<f32>,
     // xy = polar east axis or eye longitude, z = east scale adjustment, w = approach fade
     detail_grid: vec4<f32>,
     // Up to 5 celestial occluders in local body space: xyz = relative center, w = radius
     occluders: array<vec4<f32>, 5>,
+    clouds: CloudField,
 };
 
 @group(2) @binding(0) var<uniform> u: PlanetUniforms;
@@ -25,6 +27,8 @@ struct PlanetUniforms {
 @group(2) @binding(2) var surface_sampler: sampler;
 @group(2) @binding(3) var detail_map: texture_2d<f32>;
 @group(2) @binding(4) var polar_map: texture_2d<f32>;
+@group(2) @binding(5) var cloud_noise: texture_3d<f32>;
+@group(2) @binding(6) var cloud_sampler: sampler;
 
 struct Vertex {
     @builtin(instance_index) instance_index: u32,
@@ -99,7 +103,7 @@ fn disc_coverage(separation: f32, sun_r: f32, occ_r: f32) -> f32 {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let n = normalize(in.sphere_point);
-    let sunlight = normalize(u.sunlight_cloud.xyz);
+    let sunlight = normalize(u.sunlight_radius.xyz);
     let eye_dir = normalize(u.eye_dir_seed.xyz);
     let map_seed = u.eye_dir_seed.w;
     let body_radius = u.sun_color_radius.w;
@@ -183,21 +187,8 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         ground = mix(ground, sample * albedo_mod, local_weight);
     }
 
-    // Crisp 3D procedural cloud bands (in local body space so they rotate with the world + gentle wind drift)
-    let cloud_cover = u.sunlight_cloud.w;
-    if cloud_cover > 0.005 {
-        let drift = u.flags.z * 0.0018;
-        let cd = cos(drift);
-        let sd = sin(drift);
-        let nc = vec3<f32>(n.x * cd - n.y * sd, n.x * sd + n.y * cd, n.z);
-        let c_base = noise3(nc * vec3<f32>(9.0, 9.0, 17.0) + vec3<f32>(21.0, 21.0, 21.0), map_seed);
-        let c_fine = noise3(nc * vec3<f32>(20.0, 20.0, 34.0) + vec3<f32>(9.0, -5.0, 13.0), map_seed);
-        let clouds = smoothstep(0.49, 0.75, c_base * 0.68 + c_fine * 0.21 + d1 * 0.11);
-        let cloud_linear = vec3<f32>(0.62, 0.76, 0.90);
-        ground = mix(ground, cloud_linear, min(0.96, cloud_cover * 1.36) * clouds * (1.0 - local_weight * 0.78));
-    }
-
-    let day = smoothstep(-0.12, 0.82, dot(n, sunlight)) * direct;
+    let shade = cloud_shadow(u.clouds, n * u.sunlight_radius.w, sunlight, eye_dir, cloud_noise, cloud_sampler);
+    let day = smoothstep(-0.12, 0.82, dot(n, sunlight)) * direct * shade;
     let rim = pow(1.0 - max(0.0, dot(n, eye_dir)), 3.8);
     var color = ground * (0.14 + 0.92 * day) * mix(vec3<f32>(1.0, 1.0, 1.0), direct_color, 0.24 * day);
 

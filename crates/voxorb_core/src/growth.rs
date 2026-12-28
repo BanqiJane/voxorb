@@ -3,12 +3,17 @@ use crate::block_ids::{
     block, is_leaves_block, is_log_block, is_plant_block, is_tree_soil_block, leaves_to_sapling,
     sapling_to_species, TreeSpeciesId,
 };
+use crate::blocks::BLOCKS;
 use crate::noise::{hash2, hash3_u32};
 use crate::terrain_common::{build_tree_cells, pick_poplar_leaves, tree_species_spec, HEIGHT};
 use crate::world::{BlockPos, World};
 use std::collections::{HashSet, VecDeque};
 
 impl World {
+    pub(crate) fn receives_random_ticks(id: u8) -> bool {
+        matches!(id, block::GRASS | block::SAVANNA_GRASS) || Self::is_crop_or_sapling_or_leaf(id)
+    }
+
     fn cell_loaded(&self, x: i32, z: i32) -> bool {
         let (x, z) = self.canonical_xz(x, z);
         self.chunks.contains_key(&Self::chunk_of(x, z).0)
@@ -120,10 +125,38 @@ impl World {
         false
     }
 
+    fn can_grow_grass(&self, x: i32, y: i32, z: i32) -> bool {
+        let cover = &BLOCKS[self.get_block_raw(x, y + 1, z) as usize];
+        if cover.liquid || cover.opacity >= 15 {
+            return false;
+        }
+        let (sky, emitted) = self.get_light(x, y + 1, z);
+        sky.max(emitted) >= 9
+    }
+
+    fn spread_grass(&mut self, (x, y, z): BlockPos, grass: u8, seed: i32) {
+        if !self.can_grow_grass(x, y, z) {
+            return;
+        }
+        // Pick one eligible neighbor without favoring a fixed direction on slopes.
+        let target = (x - 1..=x + 1)
+            .flat_map(|nx| (z - 1..=z + 1).map(move |nz| (nx, nz)))
+            .filter(|&column| column != (x, z))
+            .flat_map(|(nx, nz)| (y - 1..=y + 1).map(move |ny| (nx, ny, nz)))
+            .filter(|&(nx, ny, nz)| {
+                self.get_block_raw(nx, ny, nz) == block::DIRT && self.can_grow_grass(nx, ny, nz)
+            })
+            .min_by_key(|&(nx, ny, nz)| hash3_u32(nx, ny, nz, seed));
+        if let Some((nx, ny, nz)) = target {
+            self.set_block(nx, ny, nz, grass, 0);
+        }
+    }
+
     pub fn tick_plant(&mut self, (x, y, z): BlockPos, seed: i32) -> Option<u8> {
         let pos = self.canonical_pos(x, y, z);
         let id = self.get_block_raw(x, y, z);
         match id {
+            block::GRASS | block::SAVANNA_GRASS => self.spread_grass(pos, id, seed),
             block::CROP1 | block::CROP2 => self.set_block(x, y, z, id + 1, 0),
             _ if is_leaves_block(id) => {
                 if !self.persistent_leaves.contains(&pos) && !self.supported_leaf(pos) {
@@ -156,7 +189,7 @@ impl World {
                     let seed = self.terrain.seed ^ (tick as i32).wrapping_mul(0x37973);
                     let bits = hash3_u32(key.0, section as i32 * 3 + sample, key.1, seed);
                     let i = section * 4096 + (bits as usize & 4095);
-                    if i >= c.data.len() || !Self::is_crop_or_sapling_or_leaf(c.data[i]) {
+                    if i >= c.data.len() || !Self::receives_random_ticks(c.data[i]) {
                         continue;
                     }
                     let x = (i & 15) as i32;

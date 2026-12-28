@@ -23,7 +23,7 @@ pub fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let models = (1..=item::ALUMINUM_INGOT)
+    let models = (1..=voxorb_core::block_ids::MAX_ITEM_ID)
         .filter_map(item_def)
         .filter_map(|def| {
             let buf = model(def)?;
@@ -226,6 +226,10 @@ impl Model {
 
 fn model(def: ItemDef) -> Option<MeshBuffer> {
     let mut m = Model::default();
+    if item::is_tablet(def.id) {
+        tablet(&mut m, def.id);
+        return Some(m.0);
+    }
     if def.bucket {
         bucket(&mut m, def);
         return Some(m.0);
@@ -351,6 +355,54 @@ fn model(def: ItemDef) -> Option<MeshBuffer> {
         m.band(37.88, 38.5, 2., BRASS);
     }
     Some(m.0)
+}
+
+fn tablet(m: &mut Model, id: u16) {
+    // The right-hand rubber grip sits at the origin. Face the glass toward +Z.
+    let rim = |z, w, h| ring(w, h, 0.88).map(|p| vec3(p.x - 10., p.y + 8., z));
+    m.solid(rim(-2., 16., 10.), rim(1., 16., 10.), 0x243348);
+    m.solid(rim(1., 16., 10.), rim(1.6, 15.5, 9.5), 0x95b1bb);
+    m.solid(rim(1.6, 15.5, 9.5), rim(1.8, 15., 9.), 0x111d2d);
+    m.solid(upright(-2., 2.5, 2.6), upright(7., 2.5, 2.6), STEEL);
+    let mut pixel = |x: f32, y: f32, w: f32, h: f32, z: f32, color| {
+        let p = vec3(x, y, z);
+        let dx = Vec3::X * w;
+        let dy = Vec3::Y * h;
+        m.face([p, p + dx, p + dy, p + dx + dy], color, 1.);
+    };
+    pixel(2., 11., 1.5, 3., 2., BRASS);
+    pixel(2., 9., 1.5, 1., 2., TEAL);
+    if id == item::WEATHER_FORECASTER {
+        // Standby graphic on the dropped model. The held screen shows live weather.
+        pixel(-23., 1., 24., 14., 1.9, 0x123d6a);
+        pixel(-18., 8., 5., 5., 2., 0xffb734);
+        pixel(-13., 6., 6., 5., 2., 0xb2dbff);
+        pixel(-16., 5., 12., 3., 2.1, 0xe5f8ff);
+        for x in [-15., -11., -7.] {
+            pixel(x, 2., 1.5, 2., 2., 0x59d9ff);
+        }
+        return;
+    }
+    pixel(-23., 1., 24., 14., 1.9, 0x436484);
+    pixel(-23., 1., 24., 5., 2., 0x21364e);
+    for (i, h) in [11., 10., 10., 11., 12., 12., 11., 10., 9., 10., 10., 11.]
+        .into_iter()
+        .enumerate()
+    {
+        let x = -23. + i as f32 * 2.;
+        pixel(x, h, 2., 15. - h, 2., 0x82dbee);
+        pixel(x, h - 1., 2., 1., 2., 0x95db80);
+    }
+    for (x, y, w, h) in [
+        (-21., 6., 6., 2.),
+        (-16., 4., 2., 3.),
+        (-14., 3., 6., 2.),
+        (-8., 5., 2., 2.),
+        (-6., 6., 4., 2.),
+    ] {
+        pixel(x, y, w, h, 2.1, 0x65f5de);
+    }
+    pixel(-14., 2., 6., 1., 2.1, 0xff812a);
 }
 
 fn bucket(m: &mut Model, def: ItemDef) {

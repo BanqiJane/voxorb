@@ -4,7 +4,68 @@ use super::{
 };
 use crate::block_ids::block;
 use crate::noise::{hash2, hash3, lerp, ColumnNoise3D, Mulberry32};
-use crate::terrain_common::{CHUNK, DEPTH, HEIGHT};
+use crate::surface_topology::surface_block;
+use crate::terrain_common::{CHUNK, CHUNK_USIZE, DEPTH, HEIGHT};
+
+const WATER_BED_ROOF: i32 = 6;
+const MIN_DRY_CAVE_DEPTH: i32 = 16;
+// Most chunks have no closed depression at the sampled height or below.
+const POOL_ATTEMPT_CHANCE: f64 = 0.32;
+const MAX_POOL_VOLUME: usize = 48;
+const LAYER: usize = CHUNK_USIZE * CHUNK_USIZE;
+
+/// Flood a candidate depression without writing to the chunk. Reject the whole
+/// basin if it spills into an unloaded neighbor, a shaft or the base lava lake.
+fn contained_pool(data: &[u8], start: usize, cells: &mut Vec<usize>) -> bool {
+    let surface = start / LAYER * LAYER;
+    // Include at most two layers under the pool's surface.
+    let bottom = (surface - 2 * LAYER).max((LAVA_LEVEL + 1) as usize * LAYER);
+    let mut exposed = 0;
+    let mut bank = false;
+    cells.clear();
+    cells.push(start);
+    let mut cursor = 0;
+    while cursor < cells.len() {
+        let i = cells[cursor];
+        cursor += 1;
+        let x = i % CHUNK_USIZE;
+        let z = i % LAYER / CHUNK_USIZE;
+        if x == 0 || x == CHUNK_USIZE - 1 || z == 0 || z == CHUNK_USIZE - 1 {
+            return false;
+        }
+        if i >= surface && data[i + LAYER] == block::AIR {
+            exposed += 1;
+        }
+        for j in [
+            i - 1,
+            i + 1,
+            i - CHUNK_USIZE,
+            i + CHUNK_USIZE,
+            i - LAYER,
+            i + LAYER,
+        ] {
+            if j >= surface + LAYER {
+                continue;
+            }
+            match data[j] {
+                block::LAVA | block::WATER => return false,
+                block::AIR if cells.contains(&j) => {}
+                block::AIR => {
+                    if j < bottom || cells.len() >= MAX_POOL_VOLUME {
+                        return false;
+                    }
+                    cells.push(j);
+                }
+                _ => {
+                    bank |= j >= surface
+                        && data[j + LAYER] == block::AIR
+                        && data[j + 2 * LAYER] == block::AIR;
+                }
+            }
+        }
+    }
+    exposed >= 5 && bank
+}
 
 struct Field {
     main: ColumnNoise3D,
@@ -22,6 +83,8 @@ impl Field {
 
 struct RockColumn {
     cave: Field,
+    cavern: Field,
+    pillars: Field,
     tubes: [(Field, Field, f64); 3],
 }
 
@@ -45,6 +108,8 @@ impl RockColumn {
         };
         Self {
             cave: field(0.057, 0.085, 0.0, 0.0, 0.0, 0x8034),
+            cavern: field(0.018, 0.030, 0.0, 0.0, 0.0, 0x4c71),
+            pillars: field(0.070, 0.009, 0.0, 0.0, 0.0, 0xb462),
             tubes: TUNNEL_SETS.map(|p| {
                 (
                     field(p.scale, p.y_scale, p.ax, p.ay, p.az, p.a_salt),
@@ -53,6 +118,20 @@ impl RockColumn {
                 )
             }),
         }
+    }
+
+    fn in_cavern(&mut self, y: i32, ceiling: i32, detail: f64, limit: f64) -> bool {
+        // Taper large halls near the roof and bedrock so their footprints
+        // don't turn into flat ceilings or entire lakes of lava.
+        let edge = (1.0 - y.min(ceiling - y) as f64 / 20.0).max(0.0);
+        let hall = lerp(detail, self.cavern.sample(y), 0.8) - 0.32 * edge * edge;
+        if hall <= limit {
+            return false;
+        }
+        // This field varies slowly with height. Leave rock pillars in the
+        // halls, but let existing passages cut through them.
+        let pillar = (self.pillars.sample(y) - 0.68).max(0.0);
+        hall - 1.4 * pillar > limit
     }
 
     fn tunnel(&mut self, y: i32) -> f64 {
@@ -92,14 +171,19 @@ impl PlanetTerrain {
         } else {
             0.77
         };
-        let ceiling = if rich || (ty == PlanetType::Life && col.height >= self.config.sea_level + 6)
-        {
-            col.height - (col.cover_depth + 2).max(4)
-        } else if ty.is_mine_type() {
-            top - 4
-        } else {
-            0
-        };
+        let lowland = col.height < self.config.sea_level + 6;
+        let (ceiling, lava_level) =
+            if ty == PlanetType::Life && (lowland || col.under_water_depth > 0) {
+                // Use the rock below sediment or under-ice water. Continue the same
+                // tunnel fields through low banks without opening the bed above them.
+                let ceiling = top - WATER_BED_ROOF;
+                // Keep room for dry tunnels even under the deepest trenches.
+                (ceiling, LAVA_LEVEL.min(ceiling - MIN_DRY_CAVE_DEPTH))
+            } else if ty.is_mine_type() {
+                (top - 4, LAVA_LEVEL)
+            } else {
+                (col.height - (col.cover_depth + 2).max(4), LAVA_LEVEL)
+            };
         let mut fields = RockColumn::new(self, x, z);
         let mut basalt = ColumnNoise3D::new(
             x as f64 * 0.052 + 17.0,
@@ -126,13 +210,14 @@ impl PlanetTerrain {
                 }
                 let density = fields.cave.sample(y);
                 let limit = threshold - if deep { 0.03 } else { 0.0 };
-                if distance < 1.0 || density > limit {
-                    if y <= LAVA_LEVEL {
+                if distance < 1.0 || density > limit || fields.in_cavern(y, ceiling, density, limit)
+                {
+                    if y <= lava_level {
                         data[i] = block::LAVA;
                     }
                     continue;
                 }
-                if y <= LAVA_LEVEL + 2
+                if y <= lava_level + 2
                     && density > limit - 0.035
                     && hash3(x, y, z, self.seed ^ 0x9a31) < 0.35
                 {
@@ -154,6 +239,42 @@ impl PlanetTerrain {
             } else {
                 block::STONE
             };
+        }
+    }
+
+    pub(super) fn place_lava_pool(&self, data: &mut [u8], x0: i32, z0: i32, rock_top: i32) {
+        let origin = surface_block(x0, z0, self.surface_size.unwrap_or_default());
+        let (cx, cz) = (origin.x.div_euclid(CHUNK), origin.z.div_euclid(CHUNK));
+        if hash2(cx, cz, self.seed ^ 0x218b) >= POOL_ATTEMPT_CHANCE {
+            return;
+        }
+        // Search downward from a random height. Deep basins get more chances,
+        // and even the highest pool must be below the entire chunk's rock roof.
+        let range = rock_top - WATER_BED_ROOF - LAVA_LEVEL;
+        let top = LAVA_LEVEL + (hash2(cx, cz, self.seed ^ 0x95da) * range as f64) as i32;
+        let mut cells = Vec::with_capacity(MAX_POOL_VOLUME);
+        for y in (LAVA_LEVEL + 1..=top).rev() {
+            for z in (1..CHUNK_USIZE - 1).step_by(2) {
+                let lz = if origin.flip_z {
+                    CHUNK_USIZE - 1 - z
+                } else {
+                    z
+                };
+                for x in (1..CHUNK_USIZE - 1).step_by(2) {
+                    let i = y as usize * LAYER + lz * CHUNK_USIZE + x;
+                    if data[i] == block::AIR
+                        && data[i + LAYER] == block::AIR
+                        && data[i + 2 * LAYER] == block::AIR
+                        && data[i - LAYER] != block::AIR
+                        && contained_pool(data, i, &mut cells)
+                    {
+                        for cell in cells {
+                            data[cell] = block::LAVA;
+                        }
+                        return;
+                    }
+                }
+            }
         }
     }
 

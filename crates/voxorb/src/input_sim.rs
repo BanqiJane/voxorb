@@ -126,7 +126,10 @@ fn handle_shortcuts_and_cursor(
     {
         if matches!(
             ui.modal,
-            ActiveModal::Inventory { .. } | ActiveModal::Container { .. }
+            ActiveModal::Inventory { .. }
+                | ActiveModal::Container { .. }
+                | ActiveModal::TerrainScanner
+                | ActiveModal::WeatherForecast
         ) {
             return_craft_and_cursor(&mut session, &mut ui);
             ui.modal = ActiveModal::None;
@@ -561,6 +564,14 @@ fn step_simulation_and_interactions(
         let held = session.player.inventory.slots[session.player.selected_slot]
             .as_ref()
             .map(|s| s.id);
+        if held == Some(item::TERRAIN_SCANNER) {
+            ui.modal = ActiveModal::TerrainScanner;
+            return;
+        }
+        if held == Some(item::WEATHER_FORECASTER) {
+            ui.modal = ActiveModal::WeatherForecast;
+            return;
+        }
         if !sneak {
             let nearby = session.boats.iter().position(|b| {
                 let offset = Vec3::new(b.x - eye[0], b.y + 0.35 - eye[1], b.z - eye[2]);

@@ -2,7 +2,10 @@
 //! Recipe Book + Item Library, Containers (27/54 slots), Sign Editor, 3D Star Map, and Esc Pause/Settings.
 
 mod equipment;
+pub(crate) mod forecast;
 mod pause;
+mod scanner;
+mod tablet;
 use equipment::draw_item_badge;
 
 pub(crate) use pause::draw_pause_menu;
@@ -102,14 +105,15 @@ fn configure_cjk_fonts(mut contexts: EguiContexts) {
 }
 
 fn render_game_ui(
-    mut contexts: EguiContexts,
+    (mut contexts, mut images): (EguiContexts, ResMut<Assets<Image>>),
     mut session: ResMut<GameSession>,
     mut settings: ResMut<GameSettings>,
-    mut ui: ResMut<UiState>,
+    (mut ui, mut chart): (ResMut<UiState>, ResMut<crate::weather::maps::MapView>),
     mut win_q: Query<&mut Window, With<PrimaryWindow>>,
     time: Res<Time<Real>>,
-    mut stats: Local<FrameStats>,
+    mut local: Local<(FrameStats, scanner::Scanner, forecast::Tablet)>,
 ) {
+    let (stats, scanner, forecast) = &mut *local;
     stats.record(time.delta_secs());
     let ctx = contexts.ctx_mut();
     ui.editing_search = false;
@@ -141,6 +145,17 @@ fn render_game_ui(
 
     // Active modal
     let modal = ui.modal.clone();
+    if modal != ActiveModal::WeatherForecast {
+        forecast.close();
+        if chart.layer != crate::weather::maps::Layer::Forecast {
+            *chart = default();
+        }
+    }
+    if modal != ActiveModal::TerrainScanner {
+        if let Some(image) = scanner.close() {
+            ui.scanner_display = Some((session.world.terrain.seed, images.add(image)));
+        }
+    }
     if modal != ActiveModal::Pause {
         ui.confirm_reset_surface = false;
     }
@@ -166,6 +181,17 @@ fn render_game_ui(
         } => draw_container_modal(ctx, &mut session, &mut ui, primary, partner, &title),
         ActiveModal::Sign { pos } => draw_sign_modal(ctx, &mut session, &mut ui, pos),
         ActiveModal::StarMap => draw_star_map_modal(ctx, &mut session, &mut ui),
+        ActiveModal::WeatherForecast => {
+            if forecast.show(ctx, &session, &mut chart) {
+                ui.modal = ActiveModal::None;
+            }
+        }
+        ActiveModal::TerrainScanner => {
+            if scanner.show(ctx, &session) {
+                ui.modal = ActiveModal::None;
+            }
+            ui.editing_search = ctx.wants_keyboard_input();
+        }
     }
 
     if let (Some(h), Some(pos)) = (&ui.held_cursor, ctx.pointer_hover_pos()) {
@@ -312,6 +338,18 @@ fn draw_hud(
                                 min
                             ),
                         );
+                        if session.current_body.config.atmosphere.has_clouds {
+                            let weather = session.weather;
+                            let mut text = weather.label().to_owned();
+                            if weather.regime.enabled && weather.regime.moisture >= 0.025 {
+                                text.push_str(" · ");
+                                text.push_str(weather.regime.dominant().name());
+                            }
+                            if session.weather_mode != crate::weather::WeatherMode::Auto {
+                                text.push_str(" · 手动");
+                            }
+                            u.colored_label(egui::Color32::from_rgb(170, 215, 247), text);
+                        }
                         if let Some(ec) = session.eclipse_label {
                             u.colored_label(
                                 egui::Color32::from_rgb(255, 188, 92),

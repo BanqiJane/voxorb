@@ -3,12 +3,14 @@
 //! has its own depth buffer; water, leaves, clouds and opaque terrain fade as
 //! one resolved layer instead of blending individual triangles.
 use crate::{
+    clouds::{self, CloudField, CloudImages},
     space_render::{SpaceCamera, ORBITAL_BLEND_START_Y},
     state::{GameSession, GameSettings, SceneMode},
     voxel_render::{sync_camera_and_lighting, MainCamera},
 };
 use bevy::{
     asset::load_internal_asset,
+    core_pipeline::tonemapping::Tonemapping,
     pbr::{NotShadowCaster, NotShadowReceiver},
     prelude::*,
     render::{
@@ -18,7 +20,7 @@ use bevy::{
             AsBindGroup, Extent3d, PrimitiveTopology, ShaderRef, ShaderType, TextureDimension,
             TextureFormat, TextureUsages,
         },
-        view::NoFrustumCulling,
+        view::{NoFrustumCulling, RenderLayers},
     },
     window::PrimaryWindow,
 };
@@ -33,6 +35,9 @@ use voxorb_core::{
 };
 
 const SKY: Handle<Shader> = Handle::weak_from_u128(0x60d0_16a2_97a1_46a2_b811_bf37_9312_3241);
+const CLOUDS: Handle<Shader> = Handle::weak_from_u128(0xe423_c1e7_03c4_4123_9202_9cd1_870d_f272);
+const CLOUD_LAYER: usize = 4;
+const SHADOW_LAYER: usize = 5;
 pub const FULL_ORBIT: f64 = HANDOFF_ALTITUDE - 16.0;
 
 pub struct SkyPlugin;
@@ -40,11 +45,15 @@ pub struct SkyPlugin;
 impl Plugin for SkyPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SKY, "shaders/sky.wgsl", Shader::from_wgsl);
+        load_internal_asset!(app, CLOUDS, "shaders/cloud_view.wgsl", Shader::from_wgsl);
         app.add_plugins(MaterialPlugin::<SkyLayer>::default())
+            .add_plugins(MaterialPlugin::<CloudLayer>::default())
             .add_systems(Startup, setup_sky)
             .add_systems(
                 Update,
-                update_sky
+                (update_cloud_view, update_sky)
+                    .chain()
+                    .after(clouds::OrbitViewSync)
                     .after(sync_camera_and_lighting)
                     .in_set(crate::SceneSync),
             );
@@ -73,6 +82,8 @@ struct SkyLayer {
     #[texture(1)]
     #[sampler(2)]
     orbit: Handle<Image>,
+    #[texture(3)]
+    clouds: Handle<Image>,
 }
 
 impl Material for SkyLayer {
@@ -97,13 +108,48 @@ impl Material for SkyLayer {
 #[derive(Component)]
 struct SkyPass(bool);
 
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+struct CloudLayer {
+    #[uniform(0)]
+    field: CloudField,
+    #[uniform(0)]
+    eye: Vec4,
+    #[uniform(0)]
+    sun: Vec4,
+    #[texture(1, dimension = "3d")]
+    #[sampler(2)]
+    noise: Handle<Image>,
+}
+
+impl Material for CloudLayer {
+    fn vertex_shader() -> ShaderRef {
+        CLOUDS.into()
+    }
+    fn fragment_shader() -> ShaderRef {
+        CLOUDS.into()
+    }
+}
+
+#[derive(Component)]
+struct CloudCamera {
+    material: Handle<CloudLayer>,
+    shadow: bool,
+}
+
 #[derive(Resource)]
-struct OrbitImage(Handle<Image>);
+struct SkyTargets {
+    orbit: Handle<Image>,
+    clouds: Handle<Image>,
+    cloud_opacity: f32,
+    cloud_resized: bool,
+}
 
 fn setup_sky(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<SkyLayer>>,
+    mut cloud_mats: ResMut<Assets<CloudLayer>>,
+    cloud_images: Res<CloudImages>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let mut image = Image::new_fill(
@@ -115,7 +161,7 @@ fn setup_sky(
     );
     image.texture_descriptor.usage |= TextureUsages::RENDER_ATTACHMENT;
     let orbit = images.add(image);
-    commands.insert_resource(OrbitImage(orbit.clone()));
+    let clouds = cloud_images.view.clone();
     let mut triangle = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -125,6 +171,48 @@ fn setup_sky(
         vec![[-1., -1., 0.], [3., -1., 0.], [-1., 3., 0.]],
     );
     let mesh = meshes.add(triangle);
+    for (layer, image, order) in [
+        (CLOUD_LAYER, &clouds, -2),
+        (SHADOW_LAYER, &cloud_images.shadow, -3),
+    ] {
+        let material = cloud_mats.add(CloudLayer {
+            field: default(),
+            eye: Vec4::ZERO,
+            sun: Vec4::ZERO,
+            noise: cloud_images.noise.clone(),
+        });
+        commands.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            RenderLayers::layer(layer),
+            NoFrustumCulling,
+            NotShadowCaster,
+            NotShadowReceiver,
+        ));
+        commands.spawn((
+            Camera3d::default(),
+            Camera {
+                order,
+                target: RenderTarget::Image(image.clone()),
+                clear_color: ClearColorConfig::Custom(Color::NONE),
+                is_active: false,
+                ..default()
+            },
+            Tonemapping::None,
+            Msaa::Off,
+            RenderLayers::layer(layer),
+            CloudCamera {
+                material,
+                shadow: layer == SHADOW_LAYER,
+            },
+        ));
+    }
+    commands.insert_resource(SkyTargets {
+        orbit: orbit.clone(),
+        clouds: clouds.clone(),
+        cloud_opacity: 0.,
+        cloud_resized: false,
+    });
     for foreground in [false, true] {
         let mut params = SkyUniforms::default();
         params.flags.x = foreground as u8 as f32;
@@ -133,12 +221,90 @@ fn setup_sky(
             MeshMaterial3d(mats.add(SkyLayer {
                 params,
                 orbit: orbit.clone(),
+                clouds: clouds.clone(),
             })),
             NoFrustumCulling,
             NotShadowCaster,
             NotShadowReceiver,
             SkyPass(foreground),
         ));
+    }
+}
+
+fn render_size(window: &Window, settings: &GameSettings) -> UVec2 {
+    ((window.resolution.physical_size() * settings.render_scale + 50) / 100).max(UVec2::ONE)
+}
+
+fn resize(images: &mut Assets<Image>, handle: &Handle<Image>, size: UVec2) -> bool {
+    if !images.get(handle).is_some_and(|im| im.size() != size) {
+        return false;
+    }
+    images.get_mut(handle).unwrap().resize(Extent3d {
+        width: size.x,
+        height: size.y,
+        depth_or_array_layers: 1,
+    });
+    true
+}
+
+fn update_cloud_view(
+    session: Res<GameSession>,
+    settings: Res<GameSettings>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    main: Single<(&MainCamera, &Transform), Without<CloudCamera>>,
+    mut cameras: Query<(&CloudCamera, &mut Camera, &mut Transform, &mut Projection)>,
+    (mut target, orbit): (ResMut<SkyTargets>, Res<clouds::OrbitalClouds>),
+    (mut images, mut mats): (ResMut<Assets<Image>>, ResMut<Assets<CloudLayer>>),
+) {
+    let (view, transform) = *main;
+    let p = &session.player;
+    let surface = session.scene == SceneMode::Surface;
+    let visible = if surface {
+        session.weather.regime.enabled && view.underground < 1. && !p.eye_in_water && !p.eye_in_lava
+    } else {
+        orbit.view.is_some()
+    };
+    target.cloud_opacity = if surface && visible && p.y as f64 + SURFACE_EYE < FULL_ORBIT {
+        1. - view.underground
+    } else {
+        0.
+    };
+    target.cloud_resized = false;
+    let shadow = clouds::CloudProjection::new(&session, &settings);
+    let (field, eye, sun) = orbit.view.unwrap_or_else(|| {
+        let field = CloudField::surface(&session, &settings);
+        let center = Vec3::new(p.x, session.weather.regime.deck().x - field.shell.x, p.z);
+        let high = smooth_band(p.y as f64, ORBITAL_BLEND_START_Y, FULL_ORBIT) as f32;
+        (
+            field,
+            (transform.translation - center).extend(high),
+            vec3(session.sun_dir).extend(1. - session.eclipse_coverage as f32),
+        )
+    });
+    for (pass, mut cam, mut tf, mut projection) in &mut cameras {
+        cam.is_active = if pass.shadow {
+            surface && shadow.anchor.w > 0. && view.underground < 1.
+        } else {
+            visible
+        };
+        if !cam.is_active {
+            continue;
+        }
+        let mat = mats.get_mut(&pass.material).unwrap();
+        mat.field = field;
+        mat.sun = sun;
+        if pass.shadow {
+            mat.eye = Vec4::new(0., field.shell.x, 0., -shadow.anchor.w);
+        } else {
+            let percent = clouds::quality(settings.quality).resolution_percent;
+            let size = ((render_size(&window, &settings) * percent + 50) / 100).max(UVec2::ONE);
+            target.cloud_resized = resize(&mut images, &target.clouds, size);
+            tf.rotation = transform.rotation;
+            if let Projection::Perspective(perspective) = &mut *projection {
+                perspective.fov = settings.fov_deg.to_radians();
+            }
+            mat.eye = eye;
+        }
     }
 }
 
@@ -158,7 +324,13 @@ pub fn sky_color(session: &GameSession, settings: &GameSettings) -> Color {
     }
     let [r, g, b] = air.sky_color;
     let sf = session.sun_factor * settings.brightness / 255.;
-    Color::srgb(r as f32 * sf, g as f32 * sf, b as f32 * sf)
+    let weather = session.weather;
+    let below = weather.below(session.player.y);
+    let cast = weather.overcast * below;
+    let flash = weather.flash * below;
+    let rgb = Vec3::new(r as f32, g as f32, b as f32).lerp(Vec3::new(119., 135., 156.), cast) * sf
+        + Vec3::new(0.26, 0.29, 0.38) * flash;
+    Color::srgb(rgb.x, rgb.y, rgb.z)
 }
 
 fn surface_sky(s: &GameSession, settings: &GameSettings, y: f64) -> SkyUniforms {
@@ -222,7 +394,7 @@ fn update_sky(
     settings: Res<GameSettings>,
     window: Query<&Window, With<PrimaryWindow>>,
     (main, mut cameras): (Single<&MainCamera>, Query<&mut Camera, With<SpaceCamera>>),
-    (target, mut images): (Res<OrbitImage>, ResMut<Assets<Image>>),
+    (target, mut images): (Res<SkyTargets>, ResMut<Assets<Image>>),
     mut mats: ResMut<Assets<SkyLayer>>,
     mut layers: Query<(&SkyPass, &MeshMaterial3d<SkyLayer>, &mut Visibility)>,
 ) {
@@ -231,20 +403,14 @@ fn update_sky(
     let y = session.player.y as f64 + SURFACE_EYE;
     if let Ok(mut camera) = cameras.get_single_mut() {
         if !matches!(camera.target, RenderTarget::Image(_)) {
-            camera.target = RenderTarget::Image(target.0.clone());
+            camera.target = RenderTarget::Image(target.orbit.clone());
         }
         if (space || y >= ORBITAL_BLEND_START_Y - 20.) && !window.is_empty() {
-            let size = ((window.single().resolution.physical_size() * settings.render_scale + 50)
-                / 100)
-                .max(UVec2::ONE);
-            if images.get(&target.0).is_some_and(|im| im.size() != size) {
-                resized = true;
-                images.get_mut(&target.0).unwrap().resize(Extent3d {
-                    width: size.x,
-                    height: size.y,
-                    depth_or_array_layers: 1,
-                });
-            }
+            resized = resize(
+                &mut images,
+                &target.orbit,
+                render_size(window.single(), &settings),
+            );
         }
     }
     let blend = if space {
@@ -254,7 +420,7 @@ fn update_sky(
     };
     for (pass, handle, mut visibility) in &mut layers {
         let active = if pass.0 {
-            blend > 0.
+            blend > 0. || target.cloud_opacity > 0.
         } else {
             blend < 1.
                 && main.underground < 1.
@@ -270,8 +436,17 @@ fn update_sky(
             continue;
         }
         if pass.0 {
-            if resized || mats.get(handle).is_some_and(|m| m.params.sky.w != blend) {
-                mats.get_mut(handle).unwrap().params.sky.w = blend;
+            let deck = session.weather.regime.deck();
+            let flags = Vec4::new(1., target.cloud_opacity, deck.x, deck.y);
+            if resized
+                || target.cloud_resized
+                || mats
+                    .get(handle)
+                    .is_some_and(|m| m.params.sky.w != blend || m.params.flags != flags)
+            {
+                let params = &mut mats.get_mut(handle).unwrap().params;
+                params.sky.w = blend;
+                params.flags = flags;
             }
         } else if let Some(mat) = mats.get_mut(handle) {
             mat.params = surface_sky(&session, &settings, y);

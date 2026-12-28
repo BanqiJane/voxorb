@@ -91,6 +91,8 @@ pub(super) fn aliases(id: u16) -> &'static str {
         n if n == block::ALUMINUM_BLOCK as u16 => "铝块 铝 金属 铝砖",
         item::COPPER_INGOT => "铜锭 铜 金属 熔炼",
         item::ALUMINUM_INGOT => "铝锭 铝 金属 熔炼",
+        item::TERRAIN_SCANNER => "平板 地形扫描仪 剖面图 洞穴 地层 勘测 探测仪",
+        item::WEATHER_FORECASTER => "平板 气象仪 天气预报 降雨 降雪 云层 预报器",
         _ => "",
     }
 }

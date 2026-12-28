@@ -57,6 +57,8 @@ pub enum ActiveModal {
         pos: BlockPos,
     },
     StarMap,
+    TerrainScanner,
+    WeatherForecast,
 }
 
 #[derive(Resource, Deref, DerefMut, Default)]
@@ -81,6 +83,7 @@ pub struct UiState {
     pub recipe_filter: Option<u16>,
     pub library_category: usize,
     pub show_item_library: bool,
+    pub scanner_display: Option<(i32, Handle<Image>)>,
     pub library_search: String,
     pub editing_search: bool,
     pub just_grabbed: bool,
@@ -111,6 +114,7 @@ impl Default for UiState {
             recipe_filter: None,
             library_category: 0,
             show_item_library: false,
+            scanner_display: None,
             library_search: String::new(),
             editing_search: false,
             just_grabbed: false,
@@ -186,6 +190,8 @@ pub struct GameSession {
     pub boats: Vec<Boat>,
     pub perspective: Perspective,
     pub simulation_seconds: f64,
+    pub weather_mode: crate::weather::WeatherMode,
+    pub weather: crate::weather::Conditions,
     pub sim_ms: u64,
     pub sun_dir: Vec3d,
     pub sun_factor: f32,
@@ -326,6 +332,8 @@ impl GameSession {
             boats,
             perspective: Perspective::First,
             simulation_seconds: sim_secs,
+            weather_mode: default(),
+            weather: default(),
             sim_ms: 0,
             sun_dir: Vec3d::new(0.4, 0.85, 0.2).normalize(),
             sun_factor: 1.0,
@@ -389,12 +397,11 @@ impl GameSession {
     }
 
     pub fn local_time(&self) -> (u32, u32) {
-        let phase = solar_time_of_day(
-            &self.current_system,
-            &self.current_body,
-            self.simulation_seconds,
-            self.longitude_x(),
-        );
+        self.time_at_longitude(self.simulation_seconds, self.longitude_x())
+    }
+
+    pub fn time_at_longitude(&self, seconds: f64, longitude: f64) -> (u32, u32) {
+        let phase = solar_time_of_day(&self.current_system, &self.current_body, seconds, longitude);
         // Allow for roundoff at minute boundaries after a clock adjustment.
         let minutes = (phase * 1440.0 + 1e-7) as u32;
         ((Self::SOLAR_START_HOUR + minutes / 60) % 24, minutes % 60)

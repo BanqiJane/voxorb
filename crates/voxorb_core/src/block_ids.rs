@@ -186,7 +186,15 @@ pub mod item {
 
     pub const COPPER_INGOT: u16 = 256;
     pub const ALUMINUM_INGOT: u16 = 257;
+    pub const TERRAIN_SCANNER: u16 = 258;
+    pub const WEATHER_FORECASTER: u16 = 259;
+
+    pub fn is_tablet(id: u16) -> bool {
+        matches!(id, TERRAIN_SCANNER | WEATHER_FORECASTER)
+    }
 }
+
+pub const MAX_ITEM_ID: u16 = item::WEATHER_FORECASTER;
 
 pub const LOG_BLOCKS: [u8; 9] = [
     block::LOG,
@@ -335,5 +343,5 @@ pub fn is_block_id(id: u16) -> bool {
 
 #[inline]
 pub fn is_item_id(id: u16) -> bool {
-    matches!(id, 100..=102 | 104..=108 | 110..=163 | 256..=257)
+    matches!(id, 100..=102 | 104..=108 | 110..=163 | 256..=MAX_ITEM_ID)
 }

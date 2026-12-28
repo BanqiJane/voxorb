@@ -39,6 +39,180 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn weather_follows_climate_and_respects_orbit() {
+    use crate::weather::{local_conditions, CloudKind, WeatherMode};
+    let file = Scratch::new("weather-climate");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    game.weather_mode = WeatherMode::Cloud(CloudKind::Nimbostratus);
+    game.player.x = 8.5;
+    game.player.z = 8.5;
+    let rain = local_conditions(&game);
+    assert!(rain.precipitation > 0. && !rain.snow);
+    game.player.z = game.current_body.size_blocks as f32 * 0.5;
+    let snow = local_conditions(&game);
+    assert!(snow.precipitation > 0. && snow.snow);
+    assert_eq!(snow.below(300.), 0.);
+    game.scene = SceneMode::Space;
+    assert_eq!(local_conditions(&game).precipitation, 0.);
+}
+
+#[test]
+fn forecast_matches_local_weather_through_the_end_of_a_solar_month() {
+    use crate::weather::{
+        forecast::{glance, Forecast, DAYS, PER_DAY, PER_HOUR},
+        local_conditions, CloudKind, Sky, WeatherMode,
+    };
+    use voxorb_core::orbits::solar_day_period;
+    let file = Scratch::new("weather-forecast");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    game.player.x = -28577.38;
+    game.player.z = 13853.23;
+    game.simulation_seconds = 105.6;
+    let start = game.simulation_seconds;
+    let period = solar_day_period(&game.current_system, &game.current_body);
+    let forecast = Forecast::new(&game);
+    assert_eq!(game.simulation_seconds, start);
+    assert!(forecast.current(&game));
+    assert_eq!(DAYS, 30);
+    assert_eq!(forecast.samples.len(), 30 * PER_DAY + 1);
+    assert_eq!(
+        forecast.samples[0].regime.dominant(),
+        CloudKind::Stratocumulus
+    );
+    assert_eq!(
+        glance(&game),
+        [0, 6, 12, 18].map(|h| forecast.samples[h * PER_HOUR].sky())
+    );
+    let first_rain = forecast.precipitation_change().unwrap();
+    let mut map = crate::weather::maps::MapView::default();
+    assert!(forecast.samples[first_rain].sky().wet());
+    assert!(forecast.summary[first_rain / PER_DAY].wet());
+    for index in [
+        0,
+        1,
+        PER_HOUR,
+        first_rain,
+        PER_DAY,
+        14 * PER_DAY + 3,
+        30 * PER_DAY,
+    ] {
+        game.simulation_seconds = start + period * index as f64 / PER_DAY as f64;
+        let actual = local_conditions(&game);
+        map.time = game.simulation_seconds;
+        let (_, reading) = map.inspect(&game, bevy::math::Vec2::splat(0.5));
+        assert_eq!(reading.sky(), actual.sky());
+        assert_eq!(reading.precipitation, actual.precipitation);
+        let expected = forecast.samples[index];
+        assert_eq!(actual.sky(), expected.sky());
+        assert_eq!(actual.regime.dominant(), expected.regime.dominant());
+        assert_eq!(actual.wind, expected.wind);
+        let (h, m) = game.local_time();
+        assert_eq!(forecast.clock(index), format!("{h:02}:{m:02}"));
+    }
+    assert!(!forecast.current(&game));
+    game.simulation_seconds = start;
+    game.player.z = game.current_body.size_blocks as f32 * 0.5;
+    assert!(!forecast.current(&game));
+    let polar = Forecast::new(&game);
+    assert!(polar.summary.contains(&Sky::Snow));
+    assert!(!polar
+        .samples
+        .iter()
+        .any(|c| matches!(c.sky(), Sky::Rain | Sky::Storm)));
+    game.weather_mode = WeatherMode::Clear;
+    assert!(!polar.current(&game));
+    assert_eq!(Forecast::new(&game).summary, [Sky::Clear; DAYS]);
+    game.weather_mode = WeatherMode::Snow;
+    let snow = Forecast::new(&game);
+    assert_eq!(snow.summary, [Sky::Snow; DAYS]);
+    assert_eq!(snow.precipitation_change(), None);
+    game.current_body.config.atmosphere.has_atmosphere = false;
+    assert!(Forecast::new(&game)
+        .samples
+        .iter()
+        .all(|c| !c.regime.enabled));
+}
+
+#[test]
+fn weather_tablet_selects_day_thirty_and_returns_to_now() {
+    use bevy_egui::egui;
+    let file = Scratch::new("weather-tablet");
+    let (game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    let ctx = egui::Context::default();
+    let mut tablet = crate::ui::forecast::Tablet::default();
+    let mut chart = crate::weather::maps::MapView::default();
+    let mut frame = |events| {
+        let mut closed = false;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960., 720.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| closed = tablet.show(ctx, &game, &mut chart),
+        );
+        let labels = output
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(t) => {
+                    Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (closed, labels)
+    };
+    let mut click = |target: &str| {
+        let pos = frame(vec![])
+            .1
+            .into_iter()
+            .find(|(label, _)| label == target)
+            .unwrap()
+            .1;
+        let input = |pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        frame(input(true));
+        frame(input(false))
+    };
+    assert!(click("第 30 天")
+        .1
+        .iter()
+        .any(|(t, _)| t.contains("29 至 30 天后")));
+    assert!(click("卫星云图")
+        .1
+        .iter()
+        .any(|(t, _)| t.contains("+696 小时")));
+    assert!(click("播放").1.iter().any(|(t, _)| t.contains("预报时刻")));
+    assert!(click("雨雪雷达")
+        .1
+        .iter()
+        .any(|(t, _)| t.contains("降水回波")));
+    assert!(click("暂停").1.iter().any(|(t, _)| t.contains("+696 小时")));
+    assert!(click("近地").1.iter().any(|(t, _)| t.contains("4096 格")));
+    assert!(click("实况").1.iter().any(|(t, _)| t.contains("实时观测")));
+    click("30 天预报");
+    click("第 30 天");
+    assert!(click("回到现在")
+        .1
+        .iter()
+        .any(|(t, _)| t.contains("未来 24 小时")));
+    assert!(click("关闭  Esc").0);
+}
+
+#[test]
 fn pause_tabs_and_local_time_buttons_work_without_resuming_play() {
     use crate::state::{ActiveModal, PauseTab};
     use bevy_egui::egui;
@@ -89,6 +263,12 @@ fn pause_tabs_and_local_time_buttons_work_without_resuming_play() {
         }
     };
 
+    click("自动天气", &mut game, &mut ui);
+    click("晴空", &mut game, &mut ui);
+    assert_eq!(game.weather_mode, crate::weather::WeatherMode::Clear);
+    click("晴空", &mut game, &mut ui);
+    click("自动天气", &mut game, &mut ui);
+    assert_eq!(game.weather_mode, crate::weather::WeatherMode::Auto);
     game.player.x = -31842.5;
     game.player.z = 0.0;
     for (label, hour) in [

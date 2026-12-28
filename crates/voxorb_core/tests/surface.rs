@@ -2,7 +2,8 @@ use voxorb_core::{
     block_ids::block,
     planets::{create_planet, PlanetTerrain, PlanetType, Richness},
     shapes::BlockAccess,
-    world::World,
+    terrain_common::CHUNK_VOLUME,
+    world::{Chunk, World},
 };
 
 #[test]
@@ -93,6 +94,92 @@ fn growth_respects_obstacles_soil_and_persistent_leaves() {
     w.tick_plant((8, 206, 8), 1);
     w.tick_plant((8, 206, 8), 2);
     assert_eq!(w.get_block(8, 206, 8), block::CROP3);
+}
+
+fn grass_world(data: Vec<u8>) -> World {
+    let mut w = World::new(PlanetTerrain::new(
+        7,
+        create_planet(PlanetType::Life, Richness::Normal, None),
+        None,
+    ));
+    w.insert_generated_chunk((0, 0), data);
+    w
+}
+
+#[test]
+fn grass_spreads_on_random_ticks_across_chunks_and_keeps_growing() {
+    let mut data = vec![block::AIR; CHUNK_VOLUME];
+    data[Chunk::idx(15, 15, 8)] = block::GRASS;
+    let mut w = grass_world(data);
+    w.insert_generated_chunk((1, 0), vec![block::AIR; CHUNK_VOLUME]);
+    for chunk in w.chunks.values_mut() {
+        chunk.mesh_revision = 1;
+    }
+    w.set_block(16, 16, 8, block::DIRT, 0);
+    w.set_block(17, 16, 8, block::DIRT, 0);
+    w.relight_dirty();
+
+    // Only the newly grown grass in the second chunk can reach the last block.
+    for tick in 0..20_000 {
+        assert!(w.random_tick(tick, (0, 0)).is_empty());
+        if w.get_block(17, 16, 8) == block::GRASS {
+            break;
+        }
+    }
+    assert_eq!(w.get_block(16, 16, 8), block::GRASS);
+    assert_eq!(w.get_block(17, 16, 8), block::GRASS);
+    w.evict_far_chunks(0, 0, 0);
+    w.insert_generated_chunk((1, 0), vec![block::AIR; CHUNK_VOLUME]);
+    assert_eq!(w.get_block(17, 16, 8), block::GRASS);
+}
+
+#[test]
+fn savanna_grass_only_spreads_from_and_to_exposed_soil() {
+    let mut w = grass_world(vec![block::AIR; CHUNK_VOLUME]);
+    w.set_block(8, 10, 8, block::SAVANNA_GRASS, 0);
+    w.set_block(8, 11, 8, block::STONE, 0);
+    w.set_block(7, 9, 7, block::DIRT, 0);
+    w.set_block(7, 10, 7, block::TALL_GRASS, 0);
+    w.set_block(8, 10, 7, block::DIRT, 0);
+    w.set_block(8, 11, 7, block::WATER, 0);
+    w.set_block(9, 10, 8, block::DIRT, 0);
+    w.set_block(9, 11, 8, block::STONE, 0);
+    w.set_block(7, 10, 8, block::FARMLAND, 0);
+    w.relight_dirty();
+    w.tick_plant((8, 10, 8), 1);
+    assert_eq!(w.get_block(7, 9, 7), block::DIRT);
+
+    w.set_block(8, 11, 8, block::AIR, 0);
+    w.relight_dirty();
+    w.tick_plant((8, 10, 8), 2);
+    assert_eq!(w.get_block(7, 9, 7), block::SAVANNA_GRASS);
+    assert_eq!(w.get_block(7, 10, 7), block::TALL_GRASS);
+    w.tick_plant((8, 10, 8), 3);
+    assert_eq!(w.get_block(8, 10, 7), block::DIRT);
+    assert_eq!(w.get_block(9, 10, 8), block::DIRT);
+    assert_eq!(w.get_block(7, 10, 8), block::FARMLAND);
+}
+
+#[test]
+fn grass_can_spread_in_a_torch_lit_tunnel_at_light_level_nine() {
+    let mut data = vec![block::STONE; CHUNK_VOLUME];
+    for x in 3..=8 {
+        data[Chunk::idx(x, 11, 8)] = block::AIR;
+    }
+    data[Chunk::idx(2, 11, 8)] = block::TORCH;
+    data[Chunk::idx(7, 10, 8)] = block::GRASS;
+    data[Chunk::idx(8, 10, 8)] = block::DIRT;
+    let mut w = grass_world(data);
+    assert_eq!(w.get_light(7, 11, 8), (0, 9));
+    assert_eq!(w.get_light(8, 11, 8), (0, 8));
+    w.tick_plant((7, 10, 8), 1);
+    assert_eq!(w.get_block(8, 10, 8), block::DIRT);
+
+    w.set_block(3, 11, 8, block::TORCH, 0);
+    w.relight_dirty();
+    assert_eq!(w.get_light(8, 11, 8), (0, 9));
+    w.tick_plant((7, 10, 8), 2);
+    assert_eq!(w.get_block(8, 10, 8), block::GRASS);
 }
 
 #[test]

@@ -32,6 +32,8 @@ impl Plugin for HandPlugin {
 struct Hand {
     model: Option<Entity>,
     selected: Option<u16>,
+    screen: Option<Handle<StandardMaterial>>,
+    weather_screen: Option<([usize; 4], Handle<Image>)>,
     equip: f32,
     phase: f32,
     last_look: Option<Vec2>,
@@ -244,7 +246,12 @@ fn bucket_wrist() -> Quat {
     Quat::from_rotation_x(0.53) * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
 }
 
-fn tool_pose(kind: Option<ToolKind>) -> Transform {
+fn tool_pose(id: u16, kind: Option<ToolKind>) -> Transform {
+    if voxorb_core::block_ids::item::is_tablet(id) {
+        return Transform::from_rotation(
+            Quat::from_rotation_z(0.30) * Quat::from_rotation_y(-0.52),
+        );
+    }
     match kind {
         None => {
             let rotation = bucket_wrist().inverse();
@@ -256,13 +263,19 @@ fn tool_pose(kind: Option<ToolKind>) -> Transform {
     }
 }
 
+type HandAssets<'w> = (
+    ResMut<'w, Assets<Mesh>>,
+    ResMut<'w, Assets<StandardMaterial>>,
+    ResMut<'w, Assets<Image>>,
+);
+
 fn update_hand(
     mut commands: Commands,
     time: Res<Time>,
     session: Res<GameSession>,
     (ui, mats, tools): (Res<UiState>, Res<VoxelMaterials>, Res<ToolModels>),
     mut cameras: Query<&mut Camera, With<HandCamera>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut meshes, mut materials, mut images): HandAssets,
     mut query: Query<(Entity, &mut Hand, &mut Transform, &mut Visibility)>,
 ) {
     let Ok((root, mut hand, mut transform, mut visible)) = query.get_single_mut() else {
@@ -290,15 +303,38 @@ fn update_hand(
     let def = id.and_then(item_def);
     let tool = def.and_then(|d| d.tool);
     let bucket = def.is_some_and(|d| d.bucket);
-    if id != hand.selected {
+    let screen = match id {
+        Some(voxorb_core::block_ids::item::TERRAIN_SCANNER) => ui
+            .scanner_display
+            .as_ref()
+            .filter(|(seed, _)| *seed == session.world.terrain.seed)
+            .map(|(_, image)| image.clone()),
+        Some(voxorb_core::block_ids::item::WEATHER_FORECASTER) => {
+            let hour = session.local_time().0 as usize;
+            let sky = crate::weather::forecast::glance(&session);
+            let symbols =
+                std::array::from_fn(|i| crate::atlas::weather_symbol(sky[i], (hour + i * 6) % 24));
+            let (previous, image) = hand.weather_screen.get_or_insert_with(|| {
+                (symbols, images.add(crate::atlas::weather_screen(symbols)))
+            });
+            if symbols != *previous {
+                *image = images.add(crate::atlas::weather_screen(symbols));
+                *previous = symbols;
+            }
+            Some(image.clone())
+        }
+        _ => None,
+    };
+    if id != hand.selected || screen.is_some() != hand.screen.is_some() {
         if let Some(entity) = hand.model.take() {
             commands.entity(entity).despawn_recursive();
         }
         hand.selected = id;
+        hand.screen = None;
         hand.equip = 1.0;
         if let Some(id) = id {
             let model = if let Some(mesh) = tools.meshes.get(&id) {
-                Some((mesh.clone(), tools.material.clone(), tool_pose(tool)))
+                Some((mesh.clone(), tools.material.clone(), tool_pose(id, tool)))
             } else {
                 if let std::collections::hash_map::Entry::Vacant(e) = hand.cache.entry(id) {
                     if let Some(m) = item_mesh(id) {
@@ -332,8 +368,30 @@ fn update_hand(
                     ))
                     .id();
                 commands.entity(root).add_child(entity);
+                if let Some(image) = screen {
+                    let display = materials.add(StandardMaterial {
+                        base_color_texture: Some(image),
+                        unlit: true,
+                        ..default()
+                    });
+                    hand.screen = Some(display.clone());
+                    commands.entity(entity).with_child((
+                        Mesh3d(meshes.add(Rectangle::new(0.24, 0.14))),
+                        MeshMaterial3d(display),
+                        Transform::from_xyz(-0.11, 0.08, 0.022),
+                        RenderLayers::layer(LAYER),
+                    ));
+                }
                 hand.model = Some(entity);
             }
+        }
+    } else if let (Some(display), Some(image)) = (&hand.screen, screen) {
+        // Rebind the texture without rebuilding the model or replaying the equip animation.
+        if materials
+            .get(display)
+            .is_some_and(|m| m.base_color_texture.as_ref() != Some(&image))
+        {
+            materials.get_mut(display).unwrap().base_color_texture = Some(image);
         }
     }
     let dt = time.delta_secs().min(0.1);

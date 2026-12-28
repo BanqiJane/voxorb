@@ -758,6 +758,8 @@ pub fn item_def(id: u16) -> Option<ItemDef> {
         item::STICK => ItemDef::simple(id, "木棍", [144, 106, 62]),
         item::COPPER_INGOT => ItemDef::simple(id, "铜锭", [212, 126, 84]),
         item::ALUMINUM_INGOT => ItemDef::simple(id, "铝锭", [204, 214, 224]),
+        item::TERRAIN_SCANNER => ItemDef::simple(id, "地形剖面仪", [85, 216, 202]),
+        item::WEATHER_FORECASTER => ItemDef::simple(id, "天气预报仪", [110, 190, 255]),
 
         // Pickaxes
         item::WOOD_PICKAXE => ItemDef {
@@ -1044,7 +1046,7 @@ pub fn tool_durability(id: u16) -> u32 {
 #[inline]
 pub fn max_stack_size(id: u16) -> u32 {
     if let Some(d) = item_def(id) {
-        if d.tool.is_some() || d.armor_slot.is_some() || d.bucket {
+        if d.tool.is_some() || d.armor_slot.is_some() || d.bucket || item::is_tablet(id) {
             return 1;
         }
     }

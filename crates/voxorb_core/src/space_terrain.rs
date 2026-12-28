@@ -3,7 +3,7 @@
 
 use crate::block_ids::block;
 use crate::galaxy::CelestialBody;
-use crate::planets::{PlanetTerrain, PlanetType};
+use crate::planets::{ColumnSample, PlanetTerrain, PlanetType};
 use crate::terrain_common::DEPTH;
 use std::f64::consts::{PI, TAU};
 
@@ -44,6 +44,11 @@ fn lerp_rgb(pal: [[u8; 3]; 2], t: f64) -> [f64; 3] {
 /// Samples the visible orbital terrain color `[r, g, b]` in `0..=255` at world `(x, z)`.
 pub fn sample_visible_terrain_rgb(terrain: &PlanetTerrain, x: i32, z: i32) -> [f64; 3] {
     let col = terrain.column_at(x, z);
+    column_rgb(terrain, &col)
+}
+
+/// Orbital albedo for callers that also need the column's climate.
+pub fn column_rgb(terrain: &PlanetTerrain, col: &ColumnSample) -> [f64; 3] {
     let elev = col.height as f64;
     let sea = terrain.config.sea_level as f64;
     let ptype = terrain.config.planet_type;

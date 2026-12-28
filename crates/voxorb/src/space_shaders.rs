@@ -2,11 +2,12 @@
 
 //! Custom Bevy 0.15 WGSL materials for realistic orbital planets & volumetric atmospheric scattering:
 //! - `PlanetSurfaceMaterial`: planetary surface shader
-//!   (terrain atlas and polar caps + 3D micro-detail + drifting clouds + Fresnel rim + real-time eclipse cones)
+//!   (terrain atlas and polar caps + 3D micro-detail + cloud shadows + Fresnel rim + real-time eclipse cones)
 //! - `AtmosphereMaterial`: volumetric atmosphere mesh shader
-//!   (analytical ray-sphere optical-depth Rayleigh scattering with seamless outside & inside-atmosphere flight)
+//!   (ray-sphere optical-depth Rayleigh scattering and volumetric clouds)
 //! - `build_z_pole_sphere`: Z-pole UV sphere aligning 1:1 with `body_orientation` and `surface_coordinates`.
 
+use crate::clouds::CloudField;
 use bevy::asset::load_internal_asset;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
@@ -49,7 +50,7 @@ impl Plugin for SpaceShadersPlugin {
 #[derive(Clone, Copy, ShaderType, Debug)]
 pub struct PlanetUniforms {
     pub air_color_strength: Vec4,
-    pub sunlight_cloud: Vec4,
+    pub sunlight_radius: Vec4,
     pub eye_dir_seed: Vec4,
     pub sun_color_radius: Vec4,
     pub eclipse_tint_sun_ang: Vec4,
@@ -57,6 +58,7 @@ pub struct PlanetUniforms {
     pub detail: Vec4,
     pub detail_grid: Vec4,
     pub occluders: [Vec4; 5],
+    pub clouds: CloudField,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
@@ -70,6 +72,9 @@ pub struct PlanetSurfaceMaterial {
     pub detail_map: Handle<Image>,
     #[texture(4)]
     pub polar_map: Handle<Image>,
+    #[texture(5, dimension = "3d")]
+    #[sampler(6)]
+    pub noise: Handle<Image>,
 }
 
 impl Material for PlanetSurfaceMaterial {
@@ -92,7 +97,8 @@ pub struct AtmosphereUniforms {
     pub air_color_density: Vec4,
     pub sunlight_visibility: Vec4,
     pub radii_scale_inside: Vec4,
-    pub planet_center_opacity: Vec4,
+    pub planet_center_scale: Vec4,
+    pub clouds: CloudField,
 }
 
 #[derive(Eq, PartialEq, Hash, Clone)]
@@ -111,6 +117,12 @@ impl From<&AtmosphereMaterial> for AtmosphereKey {
 pub struct AtmosphereMaterial {
     #[uniform(0)]
     pub uniforms: AtmosphereUniforms,
+    #[texture(1, dimension = "3d")]
+    #[sampler(2)]
+    pub noise: Handle<Image>,
+    #[texture(3)]
+    #[sampler(4)]
+    pub cloud_view: Handle<Image>,
     pub inside: bool,
 }
 
