@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub const BOAT_W: f32 = 1.0;
 pub const BOAT_L: f32 = 1.42;
+pub const BOAT_SPEED: f32 = 4.6;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Boat {
@@ -43,7 +44,7 @@ impl Boat {
         dt: f32,
     ) {
         self.yaw -= input.strafe * 1.9 * dt;
-        let target_speed = input.forward * 4.6;
+        let target_speed = input.forward * BOAT_SPEED;
         let a = 1.0 - (-5.0 * dt).exp();
         self.speed += (target_speed - self.speed) * a;
 
@@ -62,6 +63,10 @@ impl Boat {
         } else {
             self.speed *= 0.25;
         }
+        self.seat_rider(player);
+    }
+
+    pub fn seat_rider(&self, player: &mut PlayerState) {
         player.x = self.x;
         player.y = self.y + 0.03;
         player.z = self.z;

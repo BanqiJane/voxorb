@@ -382,15 +382,14 @@ pub(crate) fn step_simulation_and_interactions(
         if input.descend {
             session.player.mounted_boat = None;
             session.player.y += 1.1;
-        } else if bidx < session.boats.len() {
-            let mut boat = session.boats[bidx].clone();
-            {
-                let s = &mut *session;
-                boat.update_ridden(&s.world, &mut s.player, input, dt);
-            }
-            session.boats[bidx] = boat;
         } else {
-            session.player.mounted_boat = None;
+            let s = &mut *session;
+            if let Some(boat) = s.boats.get_mut(bidx) {
+                boat.update_ridden(&s.world, &mut s.player, input, dt);
+                s.rowing.update(input, boat.speed, dt);
+            } else {
+                s.player.mounted_boat = None;
+            }
         }
     } else {
         let should_launch = {
@@ -576,7 +575,10 @@ pub(crate) fn step_simulation_and_interactions(
                 (0.0..=REACH).contains(&along) && offset.length_squared() - along * along < 0.8
             });
             if let Some(idx) = nearby {
-                session.player.mounted_boat = Some(idx);
+                let s = &mut *session;
+                s.player.mounted_boat = Some(idx);
+                s.rowing = default();
+                s.boats[idx].seat_rider(&mut s.player);
                 return;
             }
         }
@@ -597,7 +599,7 @@ pub(crate) fn step_simulation_and_interactions(
                 let yaw = session.player.yaw;
                 session.boats.push(Boat {
                     x: x as f32 + 0.5,
-                    y: y as f32 + 0.9,
+                    y: y as f32 + voxorb_core::water::fluid_top_height(block::WATER, 0, false),
                     z: z as f32 + 0.5,
                     yaw,
                     speed: 0.0,

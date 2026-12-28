@@ -321,6 +321,7 @@ fn update_hand(
     let active = session.scene == SceneMode::Surface
         && p.y < 264.0
         && session.perspective == Perspective::First
+        && p.mounted_boat.is_none()
         && p.mode != GameMode::Spectator
         && !p.in_shuttle()
         && ui.modal == ActiveModal::None;
@@ -430,7 +431,7 @@ fn update_hand(
     let delta = look - hand.last_look.replace(look).unwrap_or(look);
     let turn = Vec2::new(delta.x.sin(), delta.y);
     hand.lag = (hand.lag * (-14. * dt).exp() + turn * 0.32).clamp_length_max(0.09);
-    let speed = if p.on_ground && p.mounted_boat.is_none() {
+    let speed = if p.on_ground {
         p.vx.hypot(p.vz).min(7.0)
     } else {
         0.0

@@ -1,7 +1,8 @@
 //! Real 3D Bevy mesh rendering for mobs (pig, sheep, cow, chicken, duck, goose, zombie),
-//! oak boats, item drops, and the third-person player model.
+//! oak boats, item drops, and the player model.
 
 use crate::hand::{full_block, ItemMeshes, BLOCK_SIZE, PIXEL_SIZE};
+use crate::rowing::{arm_rotations, Rowing, GRIP, SEAT, SIDES, UPPER_ARM};
 use crate::state::{GameSession, SceneMode};
 use crate::tools::ToolModels;
 use crate::voxel_render::VoxelMaterials;
@@ -10,6 +11,7 @@ use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::{HashMap, HashSet};
+use voxorb_core::boats::{Boat, BOAT_L, BOAT_W};
 use voxorb_core::mobs::{mob_spec, MobKind};
 use voxorb_core::perspective::Perspective;
 use voxorb_core::player::GameMode;
@@ -23,9 +25,9 @@ impl Plugin for EntityRenderPlugin {
                 Update,
                 (
                     sync_mob_models,
-                    sync_boat_models,
+                    sync_boat_models.in_set(crate::SceneSync),
                     sync_drop_models,
-                    sync_player_model,
+                    sync_player_model.in_set(crate::SceneSync),
                 ),
             );
     }
@@ -922,24 +924,34 @@ fn sync_mob_models(
 
 #[derive(Resource, Default)]
 struct BoatModelStore {
-    entities: Vec<Entity>,
+    rigs: Vec<BoatRig>,
+}
+
+struct BoatRig {
+    root: Entity,
+    oars: [Entity; 2],
+}
+
+fn boat_pose(boat: &Boat) -> Transform {
+    Transform::from_xyz(boat.x, boat.y + 0.22, boat.z)
+        .with_rotation(Quat::from_rotation_y(boat.yaw))
 }
 
 fn spawn_boat_mesh(
     commands: &mut Commands,
     assets: &mut EntityRenderAssets,
     materials: &mut Assets<StandardMaterial>,
-) -> Entity {
+    pose: Transform,
+    oar_poses: [Transform; 2],
+) -> BoatRig {
     let hull_m = assets.color_mat(materials, hex_rgb(0xb0824f));
     let trim_m = assets.color_mat(materials, hex_rgb(0x7c5733));
     let seat_m = assets.color_mat(materials, hex_rgb(0x936a3e));
     let cube = assets.cube.clone();
-    let w = 1.0_f32;
-    let l = 1.42_f32;
+    let w = BOAT_W;
+    let l = BOAT_L;
 
-    let root = commands
-        .spawn((Transform::IDENTITY, Visibility::default()))
-        .id();
+    let root = commands.spawn((pose, Visibility::default())).id();
     let mut dummy = Vec::new();
     // Hull bottom & left/right walls
     spawn_box_child(
@@ -964,7 +976,7 @@ fn spawn_boat_mesh(
         commands,
         root,
         &cube,
-        hull_m,
+        hull_m.clone(),
         ([0.13, 0.34, l], [(w * 0.5) - 0.065, 0.02, 0.0]),
         Quat::IDENTITY,
         &mut dummy,
@@ -1016,26 +1028,43 @@ fn spawn_boat_mesh(
         Quat::IDENTITY,
         &mut dummy,
     );
-    // Two oars
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        trim_m.clone(),
-        ([0.08, 0.06, 1.25], [-0.42, 0.20, 0.32]),
-        Quat::from_rotation_y(0.18),
-        &mut dummy,
-    );
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        trim_m,
-        ([0.08, 0.06, 1.25], [0.42, 0.20, 0.32]),
-        Quat::from_rotation_y(-0.18),
-        &mut dummy,
-    );
-    root
+    // Each oar rotates about its lock on the gunwale. Local X runs along the shaft.
+    let oars = std::array::from_fn(|i| {
+        let side = SIDES[i];
+        let pivot = oar_poses[i];
+        spawn_box_child(
+            commands,
+            root,
+            &cube,
+            trim_m.clone(),
+            (
+                [0.10, 0.17, 0.12],
+                (pivot.translation - Vec3::Y * 0.055).to_array(),
+            ),
+            Quat::IDENTITY,
+            &mut dummy,
+        );
+        let oar = commands.spawn((pivot, Visibility::default())).id();
+        commands.entity(root).add_child(oar);
+        for (size, offset, mat) in [
+            ([1.04, 0.058, 0.058], 0.23, &trim_m),
+            ([0.18, 0.075, 0.075], -GRIP, &hull_m),
+            ([0.38, 0.18, 0.055], 0.87, &hull_m),
+            ([0.06, 0.18, 0.055], 1.09, &trim_m),
+        ] {
+            spawn_box_child(
+                commands,
+                oar,
+                &cube,
+                mat.clone(),
+                (size, [side * offset, 0., 0.]),
+                Quat::IDENTITY,
+                &mut dummy,
+            );
+        }
+        oar
+    });
+    BoatRig { root, oars }
 }
 
 fn sync_boat_models(
@@ -1045,27 +1074,42 @@ fn sync_boat_models(
     mut store: ResMut<BoatModelStore>,
     mut tf_q: Query<&mut Transform>,
 ) {
-    if session.scene != SceneMode::Surface {
-        for e in store.entities.drain(..) {
-            commands.entity(e).despawn_recursive();
-        }
-        return;
-    }
-
-    while store.entities.len() < session.boats.len() {
-        let e = spawn_boat_mesh(&mut commands, &mut assets, &mut materials);
-        store.entities.push(e);
-    }
-    while store.entities.len() > session.boats.len() {
-        if let Some(e) = store.entities.pop() {
-            commands.entity(e).despawn_recursive();
+    let boats = if session.scene == SceneMode::Surface {
+        session.boats.as_slice()
+    } else {
+        &[]
+    };
+    if store.rigs.len() > boats.len() {
+        for rig in store.rigs.drain(boats.len()..) {
+            commands.entity(rig.root).despawn_recursive();
         }
     }
 
-    for (b, &e) in session.boats.iter().zip(store.entities.iter()) {
-        if let Ok(mut tf) = tf_q.get_mut(e) {
-            tf.translation = Vec3::new(b.x, b.y + 0.22, b.z);
-            tf.rotation = Quat::from_rotation_y(b.yaw);
+    let idle = Rowing::default().oars();
+    for (i, boat) in boats.iter().enumerate() {
+        let pose = boat_pose(boat);
+        let oars = if session.player.mounted_boat == Some(i) {
+            session.rowing.oars()
+        } else {
+            idle
+        };
+        if let Some(rig) = store.rigs.get(i) {
+            if let Ok(mut tf) = tf_q.get_mut(rig.root) {
+                tf.set_if_neq(pose);
+            }
+            for (e, oar) in rig.oars.into_iter().zip(oars) {
+                if let Ok(mut tf) = tf_q.get_mut(e) {
+                    tf.set_if_neq(oar);
+                }
+            }
+        } else {
+            store.rigs.push(spawn_boat_mesh(
+                &mut commands,
+                &mut assets,
+                &mut materials,
+                pose,
+                oars,
+            ));
         }
     }
 }
@@ -1165,14 +1209,18 @@ fn drop_pose(d: &voxorb_core::drops::ItemDrop, tool: bool) -> Transform {
 }
 
 // ============================================================
-// Third-Person Player Model
+// Player model (also visible in first person while rowing)
 // ============================================================
+
+struct ArmRig {
+    shoulder: Entity,
+    elbow: Entity,
+}
 
 struct PlayerRig {
     root: Entity,
     head: Entity,
-    arm_l: Entity,
-    arm_r: Entity,
+    arms: [ArmRig; 2],
     leg_l: Entity,
     leg_r: Entity,
     walk_phase: f32,
@@ -1258,7 +1306,7 @@ fn spawn_player_rig(
     );
 
     // Arms
-    let mk_arm = |commands: &mut Commands, side: f32, dummy: &mut Vec<_>| -> Entity {
+    let arms = SIDES.map(|side| {
         let arm = commands
             .spawn((
                 Transform::from_xyz(side * 0.3375, 1.35, 0.0),
@@ -1271,23 +1319,31 @@ fn spawn_player_rig(
             arm,
             &cube,
             shirt_m.clone(),
-            ([0.225, 0.30, 0.225], [0.0, -0.15, 0.0]),
+            ([0.225, UPPER_ARM, 0.225], [0.0, -UPPER_ARM * 0.5, 0.0]),
             Quat::IDENTITY,
-            dummy,
+            &mut dummy,
         );
+        let elbow = commands
+            .spawn((
+                Transform::from_xyz(0., -UPPER_ARM, 0.),
+                Visibility::default(),
+            ))
+            .id();
+        commands.entity(arm).add_child(elbow);
         spawn_box_child(
             commands,
-            arm,
+            elbow,
             &cube,
             skin_m.clone(),
-            ([0.215, 0.375, 0.215], [0.0, -0.4875, 0.0]),
+            ([0.215, 0.375, 0.215], [0.0, -UPPER_ARM * 0.5, 0.0]),
             Quat::IDENTITY,
-            dummy,
+            &mut dummy,
         );
-        arm
-    };
-    let arm_l = mk_arm(commands, -1.0, &mut dummy);
-    let arm_r = mk_arm(commands, 1.0, &mut dummy);
+        ArmRig {
+            shoulder: arm,
+            elbow,
+        }
+    });
 
     // Legs
     let mk_leg = |commands: &mut Commands,
@@ -1328,8 +1384,7 @@ fn spawn_player_rig(
     PlayerRig {
         root,
         head,
-        arm_l,
-        arm_r,
+        arms,
         leg_l,
         leg_r,
         walk_phase: 0.0,
@@ -1354,11 +1409,14 @@ fn sync_player_model(
         .rig
         .get_or_insert_with(|| spawn_player_rig(&mut commands, &mut assets, &mut materials));
 
+    let p = &session.player;
+    let boat = p.mounted_boat.and_then(|i| session.boats.get(i));
+    let first = session.perspective == Perspective::First;
     let visible = session.scene == SceneMode::Surface
-        && session.player.y < 191.0
-        && session.perspective != Perspective::First
-        && session.player.mode != GameMode::Spectator
-        && !session.player.in_shuttle();
+        && p.y < 191.0
+        && (!first || boat.is_some())
+        && p.mode != GameMode::Spectator
+        && !p.in_shuttle();
 
     if let Ok(mut vis) = vis_q.get_mut(rig.root) {
         *vis = if visible {
@@ -1371,11 +1429,17 @@ fn sync_player_model(
         return;
     }
 
-    let p = &session.player;
+    if let Ok(mut vis) = vis_q.get_mut(rig.head) {
+        *vis = if first {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+    }
     let selected = p.inventory.slots[p.selected_slot]
         .as_ref()
         .map(|s| s.id)
-        .filter(|id| tools.meshes.contains_key(id));
+        .filter(|id| boat.is_none() && tools.meshes.contains_key(id));
     if rig.held.map(|(_, id)| id) != selected {
         if let Some((entity, _)) = rig.held.take() {
             commands.entity(entity).despawn_recursive();
@@ -1397,30 +1461,49 @@ fn sync_player_model(
                     pose,
                 ))
                 .id();
-            commands.entity(rig.arm_r).add_child(entity);
+            commands.entity(rig.arms[1].shoulder).add_child(entity);
             rig.held = Some((entity, id));
         }
     }
+    if let Some(boat) = boat {
+        // Keep the body on the bench while the camera and head can look around.
+        if let Ok(mut tf) = tf_q.get_mut(rig.root) {
+            *tf = boat_pose(boat) * Transform::from_translation(SEAT);
+        }
+        if let Ok(mut tf) = tf_q.get_mut(rig.head) {
+            tf.rotation = Quat::from_rotation_y(1.25 * (p.yaw - boat.yaw).sin())
+                * Quat::from_rotation_x(p.pitch.clamp(-1.15, 1.15));
+        }
+        for leg in [rig.leg_l, rig.leg_r] {
+            if let Ok(mut tf) = tf_q.get_mut(leg) {
+                tf.rotation = Quat::from_rotation_x(1.65);
+            }
+        }
+        for ((arm, side), oar) in rig.arms.iter().zip(SIDES).zip(session.rowing.oars()) {
+            if let Ok([mut shoulder, mut elbow]) = tf_q.get_many_mut([arm.shoulder, arm.elbow]) {
+                (shoulder.rotation, elbow.rotation) =
+                    arm_rotations(side, shoulder.translation, oar);
+            }
+        }
+        return;
+    }
+
     let dt = time.delta_secs().min(0.1);
     let speed = p.vx.hypot(p.vz);
-    let in_boat = p.mounted_boat.is_some();
-    let moving = p.on_ground && !p.flying && !in_boat && speed > 0.4;
+    let moving = p.on_ground && !p.flying && speed > 0.4;
     if moving {
         rig.walk_phase += dt * (3.0 + speed * 1.8).min(10.0);
     }
 
     if let Ok(mut tf) = tf_q.get_mut(rig.root) {
-        let sit_y = if in_boat { -0.45 } else { 0.0 };
-        tf.translation = Vec3::new(p.x, p.y + sit_y, p.z);
+        tf.translation = Vec3::new(p.x, p.y, p.z);
         tf.rotation = Quat::from_rotation_y(p.yaw);
     }
     if let Ok(mut tf) = tf_q.get_mut(rig.head) {
         tf.rotation = Quat::from_rotation_x(p.pitch.clamp(-1.15, 1.15));
     }
 
-    let (leg_l, leg_r, arm_l, arm_r) = if in_boat {
-        (1.25_f32, 1.25, 0.45, 0.45)
-    } else if moving {
+    let (leg_l, leg_r, arm_l, arm_r) = if moving {
         let amp = (0.25 + speed * 0.09).min(0.8);
         let s = rig.walk_phase.sin();
         (s * amp, -s * amp, -s * amp * 0.8, s * amp * 0.8)
@@ -1434,15 +1517,170 @@ fn sync_player_model(
     if let Ok(mut tf) = tf_q.get_mut(rig.leg_r) {
         tf.rotation = Quat::from_rotation_x(leg_r);
     }
-    if let Ok(mut tf) = tf_q.get_mut(rig.arm_l) {
-        tf.rotation = Quat::from_rotation_x(arm_l);
+    let arm_r = if selected.is_some() {
+        0.58 + arm_r * 0.35 - 0.48 * (p.swing_timer * std::f32::consts::PI).sin()
+    } else {
+        arm_r
+    };
+    for (arm, angle) in rig.arms.iter().zip([arm_l, arm_r]) {
+        if let Ok([mut shoulder, mut elbow]) = tf_q.get_many_mut([arm.shoulder, arm.elbow]) {
+            shoulder.rotation = Quat::from_rotation_x(angle);
+            elbow.rotation = Quat::IDENTITY;
+        }
     }
-    if let Ok(mut tf) = tf_q.get_mut(rig.arm_r) {
-        let angle = if selected.is_some() {
-            0.58 + arm_r * 0.35 - 0.48 * (p.swing_timer * std::f32::consts::PI).sin()
-        } else {
-            arm_r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        input_sim::InputSimPlugin,
+        session_tests::Scratch,
+        state::UiState,
+        voxel_render::{sync_camera_and_lighting, MainCamera},
+    };
+    use bevy::{
+        input::mouse::{MouseMotion, MouseWheel},
+        render::view::RenderLayers,
+        window::{WindowCloseRequested, WindowFocused},
+    };
+    use voxorb_core::{block_ids::item, blocks::ItemStack, perspective::THIRD_PERSON_DISTANCE};
+
+    fn ocean_app(file: &Scratch) -> (App, Entity) {
+        let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
+        // Open ocean on the default seed. Cross a chunk boundary at uneven frame times.
+        let (x, z) = (6536.5, -2679.5);
+        for cz in [-168, -169] {
+            game.world.ensure_chunk(408, cz);
+        }
+        let sea = game.world.terrain.config.sea_level as f32;
+        let y = Boat::water_surface_at(&game.world, x, sea, z).unwrap();
+        game.boats.push(Boat {
+            x,
+            y,
+            z,
+            yaw: 0.,
+            speed: 0.,
+        });
+        game.player.yaw = 0.;
+        game.player.mounted_boat = Some(0);
+        game.player.inventory.slots[0] = Some(ItemStack::new(item::IRON_PICKAXE, 1, None));
+        game.perspective = Perspective::ThirdBack;
+        let mut app = App::new();
+        app.add_plugins((EntityRenderPlugin, InputSimPlugin))
+            .add_systems(Startup, crate::tools::setup)
+            .add_systems(Update, sync_camera_and_lighting.in_set(crate::SceneSync))
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<VoxelMaterials>()
+            .init_resource::<ItemMeshes>()
+            .init_resource::<AmbientLight>()
+            .init_resource::<ClearColor>()
+            .init_resource::<Time>()
+            .init_resource::<UiState>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_event::<MouseMotion>()
+            .add_event::<MouseWheel>()
+            .add_event::<WindowCloseRequested>()
+            .add_event::<WindowFocused>()
+            .insert_resource(game)
+            .insert_resource(settings);
+        let camera = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                MainCamera::default(),
+                DistanceFog::default(),
+                RenderLayers::default(),
+            ))
+            .id();
+        app.update();
+        (app, camera)
+    }
+
+    #[test]
+    fn ocean_boat_rider_and_camera_follow_the_same_frame() {
+        let file = Scratch::new("rowing");
+        let (mut app, camera) = ocean_app(&file);
+        let z = app.world().resource::<GameSession>().boats[0].z;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyW);
+        let mut previous = z;
+        for ms in [13, 47].into_iter().cycle().take(120) {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(ms));
+            app.update();
+            let world = app.world();
+            let boat = &world.resource::<BoatModelStore>().rigs[0];
+            let player = world.resource::<PlayerModelStore>().rig.as_ref().unwrap();
+            let pose = |entity| *world.get::<Transform>(entity).unwrap();
+            let current = world.resource::<GameSession>().boats[0].z;
+            assert!(current < previous);
+            assert_eq!(
+                pose(camera).translation.z - THIRD_PERSON_DISTANCE as f32,
+                current
+            );
+            assert_eq!(pose(boat.root).translation.z, current);
+            assert_eq!(pose(player.root).translation.z, current + SEAT.z);
+            for ((arm, oar), side) in player.arms.iter().zip(boat.oars).zip(SIDES) {
+                let hand =
+                    (pose(arm.shoulder) * pose(arm.elbow)).transform_point(Vec3::NEG_Y * UPPER_ARM);
+                let grip = pose(oar).transform_point(Vec3::X * (-side * GRIP));
+                assert!((SEAT + hand).distance(grip) < 1e-5);
+            }
+            previous = current;
+        }
+        assert!(previous < z - 15.);
+    }
+
+    #[test]
+    fn rowing_pauses_and_dismount_restores_the_held_tool() {
+        let file = Scratch::new("rowing-pause");
+        let (mut app, _) = ocean_app(&file);
+        let oars = |world: &World| {
+            world.resource::<BoatModelStore>().rigs[0]
+                .oars
+                .map(|e| *world.get::<Transform>(e).unwrap())
         };
-        tf.rotation = Quat::from_rotation_x(angle);
+        let idle = oars(app.world());
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(80));
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyD);
+        app.update();
+        let turning = oars(app.world());
+        assert_ne!(turning, idle);
+        assert!(app
+            .world()
+            .resource::<PlayerModelStore>()
+            .rig
+            .as_ref()
+            .unwrap()
+            .held
+            .is_none());
+        app.world_mut().resource_mut::<UiState>().modal = crate::state::ActiveModal::Pause;
+        app.update();
+        assert_eq!(oars(app.world()), turning);
+        app.world_mut().resource_mut::<UiState>().modal = crate::state::ActiveModal::None;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ShiftLeft);
+        app.update();
+        assert_eq!(oars(app.world()), idle);
+        let world = app.world();
+        let player = world.resource::<PlayerModelStore>().rig.as_ref().unwrap();
+        assert_eq!(player.held.unwrap().1, item::IRON_PICKAXE);
+        for arm in &player.arms {
+            assert_eq!(
+                world.get::<Transform>(arm.elbow).unwrap().rotation,
+                Quat::IDENTITY
+            );
+        }
     }
 }

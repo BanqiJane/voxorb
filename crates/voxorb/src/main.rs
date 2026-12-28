@@ -9,6 +9,7 @@ mod input_sim;
 mod launch;
 #[cfg(test)]
 mod render_test;
+mod rowing;
 #[cfg(test)]
 mod session_tests;
 mod sky;
