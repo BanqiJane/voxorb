@@ -7,6 +7,7 @@ mod pause;
 mod scanner;
 mod stacks;
 mod tablet;
+mod world_map;
 use equipment::draw_item_badge;
 pub(crate) use stacks::StackDialog;
 use stacks::{Slot, Slots};
@@ -28,6 +29,7 @@ use voxorb_core::crafting::{
 use voxorb_core::mobs::mob_spec;
 use voxorb_core::player::GameMode;
 use voxorb_core::terrain_common::CHUNK;
+use voxorb_core::voyage::{MINIMAP_SIZE_MAX, MINIMAP_SIZE_MIN};
 
 pub struct GameUiPlugin;
 
@@ -117,9 +119,14 @@ fn render_game_ui(
     (mut ui, mut chart): (ResMut<UiState>, ResMut<crate::weather::maps::MapView>),
     mut win_q: Query<&mut Window, With<PrimaryWindow>>,
     time: Res<Time<Real>>,
-    mut local: Local<(FrameStats, scanner::Scanner, forecast::Tablet)>,
+    mut local: Local<(
+        FrameStats,
+        scanner::Scanner,
+        forecast::Tablet,
+        world_map::WorldMap,
+    )>,
 ) {
-    let (stats, scanner, forecast) = &mut *local;
+    let (stats, scanner, forecast, world_map) = &mut *local;
     stats.record(time.delta_secs());
     let ctx = contexts.ctx_mut();
     ui.editing_search = false;
@@ -165,6 +172,9 @@ fn render_game_ui(
     if modal != ActiveModal::Pause {
         ui.confirm_reset_surface = false;
     }
+    if modal != ActiveModal::SurfaceMap {
+        world_map.close();
+    }
     match modal {
         ActiveModal::None => {}
         ActiveModal::BoatPassenger => draw_boat_passenger(ctx, &mut session, &mut ui),
@@ -188,6 +198,11 @@ fn render_game_ui(
         } => draw_container_modal(ctx, &mut session, &mut ui, primary, partner, &title),
         ActiveModal::Sign { pos } => draw_sign_modal(ctx, &mut session, &mut ui, pos),
         ActiveModal::StarMap => draw_star_map_modal(ctx, &mut session, &mut ui),
+        ActiveModal::SurfaceMap => {
+            if world_map.show(ctx, &session, settings.show_map_markers) {
+                ui.modal = ActiveModal::None;
+            }
+        }
         ActiveModal::WeatherForecast => {
             if forecast.show(ctx, &session, &mut chart) {
                 ui.modal = ActiveModal::None;
@@ -506,6 +521,8 @@ fn draw_hud(
             ctx,
             session,
             settings.minimap_zoom,
+            settings.minimap_size as f32,
+            settings.show_minimap_coords,
             settings.show_map_markers,
         );
     }
@@ -515,13 +532,28 @@ fn draw_hud(
     }
 }
 
-fn draw_minimap(ctx: &egui::Context, session: &GameSession, zoom: u8, show_markers: bool) {
-    let map_px = 132.0;
+fn draw_minimap(
+    ctx: &egui::Context,
+    session: &GameSession,
+    zoom: u8,
+    minimap_size: f32,
+    show_coords: bool,
+    show_markers: bool,
+) {
+    let map_px = minimap_size.clamp(MINIMAP_SIZE_MIN as f32, MINIMAP_SIZE_MAX as f32);
+    let scale = map_px / 132.0;
     let step = match zoom {
         1 => 4,
         3 => 1,
         _ => 2,
     };
+    let [px, py, pz] =
+        [session.player.x, session.player.y, session.player.z].map(|v| v.floor() as i32);
+    let coords = show_coords.then(|| format!("X {px}  Y {py}  Z {pz}"));
+    let content_w = coords
+        .as_ref()
+        .map(|text| (text.chars().count() as f32 * 6.6 + 6.0).max(map_px))
+        .unwrap_or(map_px);
     egui::Area::new(egui::Id::new("minimap"))
         .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
         .show(ctx, |u| {
@@ -534,10 +566,12 @@ fn draw_minimap(ctx: &egui::Context, session: &GameSession, zoom: u8, show_marke
                 .inner_margin(4.0)
                 .corner_radius(4.0)
                 .show(u, |u| {
-                    let (rect, _) =
-                        u.allocate_exact_size(egui::vec2(map_px, map_px), egui::Sense::hover());
-                    let p = u.painter();
-                    let cells = 33;
+                    let (outer, _) =
+                        u.allocate_exact_size(egui::vec2(content_w, map_px), egui::Sense::hover());
+                    let rect =
+                        egui::Rect::from_center_size(outer.center(), egui::vec2(map_px, map_px));
+                    let p = u.painter().with_clip_rect(rect);
+                    let cells = ((map_px / 4.0).round() as i32).max(17) | 1;
                     let half = cells / 2;
                     let cell_px = map_px / cells as f32;
                     let px0 = session.player.x.floor() as i32;
@@ -578,11 +612,11 @@ fn draw_minimap(ctx: &egui::Context, session: &GameSession, zoom: u8, show_marke
 
                     // Mob & drop markers
                     let center = rect.center();
-                    let scale = cell_px / step as f32;
+                    let world_scale = cell_px / step as f32;
                     if show_markers {
                         for m in &session.mobs.mobs {
-                            let dx = (m.x - session.player.x) * scale;
-                            let dz = (m.z - session.player.z) * scale;
+                            let dx = (m.x - session.player.x) * world_scale;
+                            let dz = (m.z - session.player.z) * world_scale;
                             if dx.abs() < map_px * 0.48 && dz.abs() < map_px * 0.48 {
                                 let sp = mob_spec(m.kind);
                                 let mc = if sp.hostile {
@@ -592,18 +626,18 @@ fn draw_minimap(ctx: &egui::Context, session: &GameSession, zoom: u8, show_marke
                                 };
                                 p.circle_filled(
                                     center + egui::vec2(dx, dz),
-                                    if sp.hostile { 3.0 } else { 2.0 },
+                                    if sp.hostile { 3.0 } else { 2.0 } * scale,
                                     mc,
                                 );
                             }
                         }
                         for d in &session.drops.drops {
-                            let dx = (d.x - session.player.x) * scale;
-                            let dz = (d.z - session.player.z) * scale;
+                            let dx = (d.x - session.player.x) * world_scale;
+                            let dz = (d.z - session.player.z) * world_scale;
                             if dx.abs() < map_px * 0.48 && dz.abs() < map_px * 0.48 {
                                 p.circle_filled(
                                     center + egui::vec2(dx, dz),
-                                    1.6,
+                                    1.6 * scale,
                                     egui::Color32::from_rgb(95, 225, 255),
                                 );
                             }
@@ -611,20 +645,31 @@ fn draw_minimap(ctx: &egui::Context, session: &GameSession, zoom: u8, show_marke
                     }
 
                     // Player direction arrow & North indicator
-                    let fx = -session.player.yaw.sin() * 7.0;
-                    let fz = -session.player.yaw.cos() * 7.0;
-                    p.circle_filled(center, 3.0, egui::Color32::WHITE);
+                    let fx = -session.player.yaw.sin() * 7.0 * scale;
+                    let fz = -session.player.yaw.cos() * 7.0 * scale;
+                    p.circle_filled(center, 3.0 * scale, egui::Color32::WHITE);
                     p.line_segment(
                         [center, center + egui::vec2(fx, fz)],
                         egui::Stroke::new(2.0_f32, egui::Color32::YELLOW),
                     );
                     p.text(
-                        rect.center_top() + egui::vec2(0.0, 6.0),
+                        rect.center_top() + egui::vec2(0.0, 6.0 * scale),
                         egui::Align2::CENTER_TOP,
                         "N",
-                        egui::FontId::proportional(11.0),
+                        egui::FontId::proportional(11.0 * scale),
                         egui::Color32::WHITE,
                     );
+                    if let Some(coords) = &coords {
+                        let (line, _) = u
+                            .allocate_exact_size(egui::vec2(content_w, 15.0), egui::Sense::hover());
+                        u.painter().text(
+                            line.center(),
+                            egui::Align2::CENTER_CENTER,
+                            coords,
+                            egui::FontId::monospace(11.0),
+                            egui::Color32::from_rgb(200, 220, 240),
+                        );
+                    }
                 });
         });
 }
@@ -678,7 +723,7 @@ fn draw_inventory_modal(
                                         let def = session.player.inventory.total_defense();
                                         u.small(format!("盔甲槽 (护甲 {def})"));
                                         let labels = ["头盔", "胸甲", "护腿", "靴子"];
-                                        for i in 0..4 {
+                                        for (i, label) in labels.iter().enumerate() {
                                             u.horizontal(|u| {
                                                 let resp = slots.draw(
                                                     u,
@@ -687,8 +732,8 @@ fn draw_inventory_modal(
                                                     Slot::Armor(i),
                                                     34.0,
                                                 );
-                                                resp.on_hover_text(labels[i]);
-                                                u.small(labels[i]);
+                                                resp.on_hover_text(*label);
+                                                u.small(*label);
                                             });
                                         }
                                     },

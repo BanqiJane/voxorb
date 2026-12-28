@@ -1108,6 +1108,7 @@ struct DropModelStore {
     entries: Vec<(Entity, u16)>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sync_drop_models(
     mut commands: Commands,
     session: Res<GameSession>,

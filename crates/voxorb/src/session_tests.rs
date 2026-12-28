@@ -633,6 +633,109 @@ fn import_does_not_overwrite_existing_progress() {
 }
 
 #[test]
+fn pause_map_page_toggles_minimap_coords() {
+    use crate::state::{ActiveModal, GameSettings, PauseTab};
+    use bevy_egui::egui;
+
+    let file = Scratch::new("pause-map-page");
+    let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+    settings.show_minimap_coords = false;
+    let mut ui = UiState {
+        modal: ActiveModal::Pause,
+        pause_tab: PauseTab::Map,
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let click =
+        |label: &str, game: &mut GameSession, settings: &mut GameSettings, ui: &mut UiState| {
+            let mut frame = |events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280., 760.),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run(input, |ctx| {
+                    crate::ui::draw_pause_menu(ctx, game, settings, ui, None)
+                })
+            };
+            frame(vec![]);
+            let pos = frame(vec![])
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing control: {label}"));
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        };
+    click("显示坐标", &mut game, &mut settings, &mut ui);
+    assert!(settings.show_minimap_coords);
+    click("显示坐标", &mut game, &mut settings, &mut ui);
+    assert!(!settings.show_minimap_coords);
+    click("显示小地图 (M)", &mut game, &mut settings, &mut ui);
+    assert!(!settings.show_minimap);
+}
+
+#[test]
+fn z_toggles_surface_map_and_escape_closes_it() {
+    use crate::state::ActiveModal;
+    use bevy::{
+        input::mouse::{MouseMotion, MouseWheel},
+        prelude::*,
+        window::{WindowCloseRequested, WindowFocused},
+    };
+    let file = Scratch::new("surface-map-key");
+    let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
+    game.player.x = 24.0;
+    game.player.z = -18.0;
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, crate::input_sim::InputSimPlugin))
+        .add_event::<MouseWheel>()
+        .add_event::<MouseMotion>()
+        .add_event::<WindowFocused>()
+        .add_event::<WindowCloseRequested>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<UiState>()
+        .insert_resource(game)
+        .insert_resource(settings);
+    let press = |app: &mut App, key: KeyCode| {
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.world().resource::<UiState>().modal.clone()
+    };
+    assert_eq!(press(&mut app, KeyCode::KeyZ), ActiveModal::SurfaceMap);
+    assert_eq!(press(&mut app, KeyCode::KeyZ), ActiveModal::None);
+    assert_eq!(press(&mut app, KeyCode::KeyZ), ActiveModal::SurfaceMap);
+    assert_eq!(press(&mut app, KeyCode::Escape), ActiveModal::None);
+    app.world_mut()
+        .resource_mut::<GameSession>()
+        .launch_to_space();
+    assert_eq!(press(&mut app, KeyCode::KeyZ), ActiveModal::None);
+}
+
+#[test]
 fn q_tosses_one_selected_item_and_preserves_tool_wear() {
     use bevy::{
         input::mouse::{MouseMotion, MouseWheel},

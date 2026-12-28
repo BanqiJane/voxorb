@@ -169,7 +169,7 @@ fn draw_game(
     u.add_space(4.0);
     u.small(
         "WASD 移动 · 空格 跳跃/上浮 · 左键 挖掘 · 右键 放置/使用\n\
-         E 物品栏 · Q 丢 1 个 · G 星图 · M 小地图 · N 推进半个太阳日 · F3 调试",
+         E 物品栏 · Q 丢 1 个 · G 星图 · Z 大地图 · M 小地图 · N 推进半个太阳日 · F3 调试",
     );
 }
 
@@ -416,7 +416,23 @@ fn draw_map(
         for zoom in 1..=3 {
             u.selectable_value(&mut settings.minimap_zoom, zoom, format!("{zoom}×"));
         }
+        u.checkbox(&mut settings.show_minimap_coords, "显示坐标");
     });
+    let mut size = settings.minimap_size as i32;
+    if u.add(
+        egui::Slider::new(
+            &mut size,
+            voxorb_core::voyage::MINIMAP_SIZE_MIN as i32
+                ..=voxorb_core::voyage::MINIMAP_SIZE_MAX as i32,
+        )
+        .step_by(4.0)
+        .suffix(" px")
+        .text("小地图尺寸"),
+    )
+    .changed()
+    {
+        settings.minimap_size = size as u16;
+    }
 }
 
 fn draw_save(u: &mut egui::Ui, session: &mut GameSession, ui: &mut UiState) {

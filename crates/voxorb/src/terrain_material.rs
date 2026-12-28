@@ -251,6 +251,7 @@ mod tests {
     use voxorb_core::block_ids::block;
 
     #[test]
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     fn each_crack_stage_adds_branches_and_keeps_previous_ones() {
         let image = crack_atlas();
         let mut previous = vec![192; SIDE * SIDE];

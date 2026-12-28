@@ -23,6 +23,10 @@ pub enum GraphicsQuality {
     High,
 }
 
+pub const MINIMAP_SIZE_MIN: u16 = 96;
+pub const MINIMAP_SIZE_MAX: u16 = 256;
+pub const MINIMAP_SIZE_DEFAULT: u16 = 132;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -42,6 +46,8 @@ pub struct Settings {
     pub brightness: f32,
     pub show_minimap: bool,
     pub minimap_zoom: u8,
+    pub minimap_size: u16,
+    pub show_minimap_coords: bool,
     pub show_map_markers: bool,
     pub show_f3: bool,
     pub avoid_visited_regions: bool,
@@ -65,6 +71,8 @@ impl Default for Settings {
             brightness: 1.0,
             show_minimap: true,
             minimap_zoom: 2,
+            minimap_size: MINIMAP_SIZE_DEFAULT,
+            show_minimap_coords: false,
             show_map_markers: true,
             show_f3: false,
             avoid_visited_regions: false,
@@ -107,6 +115,7 @@ impl Settings {
         }
         self.distant_distance = self.distant_distance.clamp(12, 64);
         self.minimap_zoom = self.minimap_zoom.clamp(1, 3);
+        self.minimap_size = self.minimap_size.clamp(MINIMAP_SIZE_MIN, MINIMAP_SIZE_MAX);
         self.mouse_sensitivity = self.mouse_sensitivity.clamp(0.00066, 0.0044);
         self.brightness = self.brightness.clamp(0.4, 1.6);
     }
@@ -152,6 +161,29 @@ mod graphics_tests {
         assert!(!loaded.dynamic_lights);
         assert_eq!(loaded.render_scale, 100);
         assert_eq!(loaded.max_fps, 45);
+    }
+
+    #[test]
+    fn minimap_size_and_coords_default_clamp_and_round_trip() {
+        let legacy: Settings = serde_json::from_str(r#"{"minimap_zoom":3}"#).unwrap();
+        assert_eq!(legacy.minimap_zoom, 3);
+        assert_eq!(legacy.minimap_size, MINIMAP_SIZE_DEFAULT);
+        assert!(!legacy.show_minimap_coords);
+
+        let mut s = Settings {
+            minimap_size: MINIMAP_SIZE_MAX + 50,
+            ..Default::default()
+        };
+        s.clamp_ranges();
+        assert_eq!(s.minimap_size, MINIMAP_SIZE_MAX);
+        s.minimap_size = 10;
+        s.clamp_ranges();
+        assert_eq!(s.minimap_size, MINIMAP_SIZE_MIN);
+        s.minimap_size = 204;
+        s.show_minimap_coords = true;
+        let loaded: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(loaded.minimap_size, 204);
+        assert!(loaded.show_minimap_coords);
     }
 }
 

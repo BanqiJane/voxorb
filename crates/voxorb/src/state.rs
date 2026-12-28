@@ -58,6 +58,7 @@ pub enum ActiveModal {
         pos: BlockPos,
     },
     StarMap,
+    SurfaceMap,
     TerrainScanner,
     WeatherForecast,
 }

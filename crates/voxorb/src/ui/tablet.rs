@@ -19,28 +19,55 @@ pub(super) fn frame(
     item: u16,
     min_height: f32,
 ) -> (Rect, f32, bool) {
+    shell(
+        ui,
+        game,
+        display_name(item),
+        Some(item),
+        min_height,
+        vec2(1120., 730.),
+    )
+}
+
+pub(super) fn panel(
+    ui: &mut Ui,
+    game: &GameSession,
+    title: &str,
+    min_height: f32,
+    max_size: egui::Vec2,
+) -> (Rect, f32, bool) {
+    shell(ui, game, title, None, min_height, max_size)
+}
+
+fn shell(
+    ui: &mut Ui,
+    game: &GameSession,
+    title: &str,
+    item: Option<u16>,
+    min_height: f32,
+    max_size: egui::Vec2,
+) -> (Rect, f32, bool) {
     let player = &game.player;
     let [x, y, z] = [player.x, player.y, player.z].map(|v| v.floor() as i32);
     let area = ui.max_rect();
-    let size = (area.size() * 0.93).min(vec2(1120., 730.));
+    let size = (area.size() * 0.93).min(max_size);
     let s = (size.x / 1024.).min(size.y / min_height).min(1.);
     let body = Rect::from_center_size(area.center(), size);
     let screen = body.shrink(20. * s);
     let p = ui.painter();
     bezel(p, body, screen, s);
     let top = screen.min + vec2(20., 30.) * s;
-    draw_icon(
-        p,
-        item,
-        Rect::from_center_size(top + vec2(18., 0.) * s, vec2(40., 40.) * s),
-    );
-    label(
-        p,
-        top + vec2(47., 0.) * s,
-        display_name(item),
-        21. * s,
-        TEXT,
-    );
+    let title_at = if let Some(item) = item {
+        draw_icon(
+            p,
+            item,
+            Rect::from_center_size(top + vec2(18., 0.) * s, vec2(40., 40.) * s),
+        );
+        top + vec2(47., 0.) * s
+    } else {
+        top + vec2(4., 0.) * s
+    };
+    label(p, title_at, title, 21. * s, TEXT);
     label(
         p,
         top + vec2(183., 0.) * s,

@@ -87,7 +87,7 @@ impl MapView {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct Chart {
+pub(crate) struct Chart {
     seed: i32,
     size: i32,
     origin: Vec2,
@@ -95,7 +95,16 @@ struct Chart {
 }
 
 impl Chart {
-    fn covers(self, next: Self) -> bool {
+    pub(crate) fn new(seed: i32, size: i32, origin: Vec2, span: f32) -> Self {
+        Self {
+            seed,
+            size,
+            origin,
+            span,
+        }
+    }
+
+    pub(crate) fn covers(self, next: Self) -> bool {
         // Movement from residual velocity must not restart a long survey
         // each frame. Recentre once the displacement reaches one output pixel.
         self.seed == next.seed
@@ -104,7 +113,7 @@ impl Chart {
             && self.origin.distance(next.origin) < self.span / 800.
     }
 
-    fn basis(self) -> Mat3 {
+    pub(crate) fn basis(self) -> Mat3 {
         let size = self.size as f64;
         let pos = surface_point(self.origin.x as f64, self.origin.y as f64, size);
         let f = surface_frame(pos.x, pos.z, size, None);
@@ -117,14 +126,14 @@ impl Chart {
     }
 
     // Same azimuthal projection as weather_map.wgsl, including over a pole.
-    fn normal(self, basis: Mat3, uv: Vec2) -> Vec3 {
+    pub(crate) fn normal(self, basis: Mat3, uv: Vec2) -> Vec3 {
         let d = (uv - 0.5) * Vec2::new(1., 1. / ASPECT) * self.angle();
         let a = d.length();
         let dir = d.normalize_or_zero() * a.sin();
         basis * Vec3::new(dir.x, a.cos(), dir.y)
     }
 
-    fn position(self, n: Vec3, uv: Vec2) -> IVec2 {
+    pub(crate) fn position(self, n: Vec3, uv: Vec2) -> IVec2 {
         if uv == Vec2::splat(0.5) {
             return self.origin.floor().as_ivec2();
         }
@@ -135,6 +144,34 @@ impl Chart {
         );
         IVec2::new(x.floor() as i32, z.floor() as i32)
     }
+}
+
+/// Renders the terrain albedo using the same north-up chart projection as the weather map.
+pub(crate) fn terrain_chart_image(
+    chart: Chart,
+    terrain: &PlanetTerrain,
+    width: usize,
+    height: usize,
+) -> egui::ColorImage {
+    let basis = chart.basis();
+    let mut image = egui::ColorImage::new([width, height], egui::Color32::BLACK);
+    let denom_x = width.saturating_sub(1).max(1) as f32;
+    let denom_y = height.saturating_sub(1).max(1) as f32;
+    for row in 0..height {
+        for col in 0..width {
+            let uv = Vec2::new(col as f32 / denom_x, row as f32 / denom_y);
+            let n = chart.normal(basis, uv);
+            let pos = chart.position(n, uv);
+            let column = terrain.column_at(pos.x, pos.y);
+            let rgb = column_rgb(terrain, &column);
+            image.pixels[row * width + col] = egui::Color32::from_rgb(
+                rgb[0].round().clamp(0.0, 255.0) as u8,
+                rgb[1].round().clamp(0.0, 255.0) as u8,
+                rgb[2].round().clamp(0.0, 255.0) as u8,
+            );
+        }
+    }
+    image
 }
 
 struct Ground {

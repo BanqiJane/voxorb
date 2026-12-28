@@ -136,6 +136,14 @@ fn handle_shortcuts_and_cursor(
             ui.modal = ActiveModal::StarMap;
         }
     }
+    if !editing && keys.just_pressed(KeyCode::KeyZ) && session.scene == SceneMode::Surface {
+        if ui.modal == ActiveModal::SurfaceMap {
+            ui.modal = ActiveModal::None;
+        } else if ui.modal == ActiveModal::None {
+            return_craft_and_cursor(&mut session, &mut ui);
+            ui.modal = ActiveModal::SurfaceMap;
+        }
+    }
 
     if !editing
         && keys.just_pressed(KeyCode::KeyE)

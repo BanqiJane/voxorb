@@ -258,6 +258,7 @@ fn item_mesh(id: u16) -> Option<Mesh> {
 }
 
 #[test]
+#[allow(clippy::chunks_exact_to_as_chunks)]
 fn shared_acacia_mesh_uses_bark_on_sides_and_end_grain_on_caps() {
     use bevy::render::mesh::VertexAttributeValues;
     use voxorb_core::block_ids::block;
@@ -304,6 +305,7 @@ type HandAssets<'w> = (
     ResMut<'w, Assets<Image>>,
 );
 
+#[allow(clippy::too_many_arguments)]
 fn update_hand(
     mut commands: Commands,
     time: Res<Time>,
