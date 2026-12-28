@@ -180,7 +180,13 @@ impl PlayerState {
         self.mode == GameMode::Survival && self.flying
     }
 
+    pub fn cancel_mining(&mut self) {
+        self.mining_target = None;
+        self.mining_progress = 0.;
+    }
+
     pub fn set_mode(&mut self, mode: GameMode) {
+        self.cancel_mining();
         self.mode = mode;
         if mode == GameMode::Spectator {
             self.flying = true;
@@ -241,6 +247,7 @@ impl PlayerState {
     }
 
     pub fn respawn(&mut self) {
+        self.cancel_mining();
         self.x = self.spawn[0];
         self.y = self.spawn[1];
         self.z = self.spawn[2];

@@ -19,10 +19,12 @@ struct TerrainParams {
     cloud_anchor: vec4<f32>,
     cloud_slope: vec4<f32>,
     wetness: vec4<f32>,
+    mining: vec4<f32>,
 }
 @group(2) @binding(100) var<uniform> terrain: TerrainParams;
 @group(2) @binding(101) var cloud_shadow: texture_2d<f32>;
 @group(2) @binding(102) var cloud_sampler: sampler;
+@group(2) @binding(103) var cracks: texture_2d<f32>;
 
 // Longitude spans 2 pi, latitude spans pi. Project relative to the camera's
 // tangent plane to avoid subtracting two planet-sized world coordinates.
@@ -64,6 +66,15 @@ fn vertex(v: Vertex) -> VertexOutput {
 #endif
 #ifndef PREPASS_PIPELINE
     out.world_normal = v.normal;
+    if terrain.mining.w > 0.0 {
+        // Test unprojected vertices, before the surface curves at altitude.
+        // The spare homogeneous component interpolates the face mask. Only
+        // triangles with all three vertices inside get the full effect.
+        let d = pos.xyz - terrain.mining.xyz;
+        let inside = all(abs(d) <= vec3<f32>(0.5));
+        let opposite = dot(d, v.normal) <= -0.5 && any(abs(d.xz) >= vec2<f32>(0.5));
+        out.world_position.w = select(1.0, 0.0, inside && !opposite);
+    }
 #endif
 #ifdef VERTEX_OUTPUT_INSTANCE_INDEX
     out.instance_index = v.instance_index;
@@ -83,7 +94,9 @@ fn vertex(v: Vertex) -> VertexOutput {
 #ifndef PREPASS_PIPELINE
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
-    var pbr = pbr_input_from_standard_material(in, front);
+    var surface = in;
+    surface.world_position.w = 1.0;
+    var pbr = pbr_input_from_standard_material(surface, front);
     pbr.material.base_color = alpha_discard(pbr.material, pbr.material.base_color);
     if terrain.wetness.x > 0.0 && in.world_normal.y > 0.0 && in.uv_b.y <= 1.0 {
         // A purely visual film on sky-exposed surfaces. No block edits.
@@ -122,6 +135,15 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         shade = mix(1.0, visibility, strength);
     }
     var lit = vec4<f32>(solar.rgb * sky * shade + base * local * terrain.lighting.x, solar.a);
+    if in.world_position.w < 0.00001 {
+        // The block and leaf sheets both use a 16 x 16 grid. Sampling in
+        // face UVs keeps cracks attached to steps, slabs and cutout shapes.
+        let size = f32(textureDimensions(cracks).x);
+        let pixel = floor(fract(in.uv * 16.0) * size);
+        let row = (terrain.mining.w - 1.0) * size;
+        let shade = textureLoad(cracks, vec2<i32>(pixel + vec2<f32>(0.0, row)), 0).r;
+        lit = vec4<f32>(lit.rgb * (shade * (255.0 / 192.0)), lit.a);
+    }
     let underground = terrain.lighting.w;
     if underground > 0.0 {
         // Chunks extend all the way down. Fade towards the square footprint's

@@ -747,8 +747,7 @@ impl GameSession {
         p.flying = p.mode == GameMode::Spectator;
         p.auto_land = false;
         p.mounted_boat = None;
-        p.mining_target = None;
-        p.mining_progress = 0.0;
+        p.cancel_mining();
         p.on_ground = false;
         if let Some(ss) = saved {
             ss.restore_pose(p, self.current_body.size_blocks);

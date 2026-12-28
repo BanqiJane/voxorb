@@ -202,10 +202,11 @@ fn setup_scene_and_materials(
         reflectance: 0.05,
         ..default()
     });
+    let cracks = images.add(crate::terrain_material::crack_atlas());
     let mut add_terrain = |base| {
         terrain.add(TerrainMaterial {
             base,
-            extension: crate::terrain_material::TerrainExtension::new(&cloud_images),
+            extension: crate::terrain_material::TerrainExtension::new(&cloud_images, &cracks),
         })
     };
     let opaque = add_terrain(StandardMaterial {

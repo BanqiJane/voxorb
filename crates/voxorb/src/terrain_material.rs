@@ -10,7 +10,12 @@ use bevy::{
     asset::load_internal_asset,
     pbr::{ExtendedMaterial, MaterialExtension},
     prelude::*,
-    render::render_resource::{AsBindGroup, ShaderRef, ShaderType},
+    render::{
+        render_asset::RenderAssetUsages,
+        render_resource::{
+            AsBindGroup, Extent3d, ShaderRef, ShaderType, TextureDimension, TextureFormat,
+        },
+    },
 };
 use voxorb_core::{
     block_ids::item,
@@ -43,12 +48,15 @@ pub struct TerrainExtension {
     #[texture(101)]
     #[sampler(102)]
     cloud_shadow: Handle<Image>,
+    #[texture(103)]
+    cracks: Handle<Image>,
 }
 
 impl TerrainExtension {
-    pub fn new(clouds: &CloudImages) -> Self {
+    pub fn new(clouds: &CloudImages, cracks: &Handle<Image>) -> Self {
         Self {
             cloud_shadow: clouds.shadow.clone(),
+            cracks: cracks.clone(),
             ..default()
         }
     }
@@ -62,6 +70,63 @@ struct TerrainParams {
     cloud_anchor: Vec4,
     cloud_slope: Vec4,
     wetness: Vec4,
+    mining: Vec4,
+}
+
+const STAGES: u8 = 10;
+const SIDE: usize = 32;
+
+/// Each hex digit marks the first stage at which a fissure reaches that pixel.
+/// Bake the dark grooves and their lit lower edges once for all terrain materials.
+pub fn crack_atlas() -> Image {
+    let pattern: Vec<_> = include_str!("../assets/mining.txt")
+        .lines()
+        .flat_map(str::chars)
+        .map(|c| c.to_digit(16).unwrap_or(255) as u8)
+        .collect();
+    assert_eq!(pattern.len(), SIDE * SIDE);
+    let mut pixels = Vec::with_capacity(SIDE * SIDE * STAGES as usize);
+    for stage in 1..=STAGES {
+        for (i, &start) in pattern.iter().enumerate() {
+            // 192 is neutral. Older cracks deepen as new branches spread.
+            let shade = if start <= stage {
+                50 - (stage - start).min(6) * 7
+            } else if i >= SIDE && pattern[i - SIDE] <= stage {
+                238
+            } else {
+                192
+            };
+            pixels.push(shade);
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: SIDE as u32,
+            height: SIDE as u32 * STAGES as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::R8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+fn mining_target(session: &GameSession) -> Vec4 {
+    let p = &session.player;
+    let Some(hit) = session.ray_hit else {
+        return Vec4::ZERO;
+    };
+    if p.mode != GameMode::Survival
+        || p.mining_progress <= 0.
+        || p.mining_target != Some(session.world.canonical_pos(hit.bx, hit.by, hit.bz))
+    {
+        return Vec4::ZERO;
+    }
+    // Mesh vertices use the visible chart, even across a planet seam.
+    let center = Vec3::new(hit.bx as f32, hit.by as f32, hit.bz as f32) + Vec3::splat(0.5);
+    let stage = (p.mining_progress * STAGES as f32).floor() + 1.;
+    center.extend(stage.min(STAGES as f32))
 }
 
 impl MaterialExtension for TerrainExtension {
@@ -97,6 +162,7 @@ fn parameters(session: &GameSession, settings: &GameSettings) -> TerrainParams {
             Vec4::ZERO
         },
         lighting: Vec4::new(settings.brightness, SURFACE_DATUM as f32, 0., 0.),
+        mining: mining_target(session),
         wetness: Vec4::new(
             session.weather.precipitation,
             session.weather.snow as u8 as f32,
@@ -169,5 +235,108 @@ fn sync_terrain_material(
         {
             materials.get_mut(h).unwrap().extension.params = params;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        input_sim::step_simulation_and_interactions, session_tests::Scratch, state::UiState,
+    };
+    use bevy::{
+        input::mouse::MouseMotion,
+        window::{CursorGrabMode, PrimaryWindow},
+    };
+    use voxorb_core::block_ids::block;
+
+    #[test]
+    fn each_crack_stage_adds_branches_and_keeps_previous_ones() {
+        let image = crack_atlas();
+        let mut previous = vec![192; SIDE * SIDE];
+        for stage in image.data.chunks_exact(SIDE * SIDE) {
+            assert!(stage
+                .iter()
+                .zip(&previous)
+                .any(|(&now, &old)| now < 192 && old >= 192));
+            assert!(stage
+                .iter()
+                .zip(&previous)
+                .all(|(&now, &old)| old >= 192 || now <= old));
+            previous.copy_from_slice(stage);
+        }
+    }
+
+    #[test]
+    fn mining_follows_the_held_button_and_resets_on_target_change() {
+        let file = Scratch::new("mining");
+        let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+        settings.dynamic_lights = false;
+        game.player.set_mode(GameMode::Survival);
+        game.player.x = 8.5;
+        game.player.y = 192.;
+        game.player.z = 10.5;
+        game.player.yaw = 0.;
+        game.player.pitch = 0.;
+        game.world.ensure_chunk(0, 0);
+        for x in 8..=10 {
+            game.world.set_block(x, 191, 10, block::STONE, 0);
+            game.world.set_block(
+                x,
+                193,
+                8,
+                if x == 10 { block::BEDROCK } else { block::DIRT },
+                0,
+            );
+        }
+
+        let mut app = App::new();
+        let mut window = Window::default();
+        window.cursor_options.grab_mode = CursorGrabMode::Locked;
+        app.world_mut().spawn((window, PrimaryWindow));
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_millis(50));
+        let mut buttons = ButtonInput::default();
+        buttons.press(MouseButton::Left);
+        app.insert_resource(game)
+            .insert_resource(settings)
+            .insert_resource(time)
+            .insert_resource(buttons)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<UiState>()
+            .add_event::<MouseMotion>()
+            .add_systems(Update, step_simulation_and_interactions);
+        let tick = |app: &mut App| {
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .clear();
+            parameters(
+                app.world().resource::<GameSession>(),
+                app.world().resource::<GameSettings>(),
+            )
+            .mining
+        };
+        let first = tick(&mut app);
+        assert_eq!(first.truncate(), Vec3::new(8.5, 193.5, 8.5));
+        assert!(first.w >= 1.);
+        for _ in 0..4 {
+            tick(&mut app);
+        }
+        assert!(tick(&mut app).w > first.w);
+        app.world_mut().resource_mut::<GameSession>().player.x = 9.5;
+        assert_eq!(tick(&mut app), first + Vec4::X);
+        app.world_mut().resource_mut::<GameSession>().player.x = 10.5;
+        assert_eq!(tick(&mut app), Vec4::ZERO);
+        assert_eq!(
+            app.world().resource::<GameSession>().player.mining_progress,
+            0.
+        );
+        app.world_mut().resource_mut::<GameSession>().player.x = 8.5;
+        assert_eq!(tick(&mut app), first);
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        assert_eq!(tick(&mut app), Vec4::ZERO);
     }
 }

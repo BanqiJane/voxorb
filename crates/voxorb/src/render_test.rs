@@ -58,6 +58,94 @@ fn desktop_app(dir: &std::path::Path) -> App {
 
 #[test]
 #[ignore = "requires a graphics adapter and a desktop session"]
+fn desktop_mining() {
+    use voxorb_core::block_ids::block;
+    let dir = output_directory();
+    println!("Mining captures: {}", dir.display());
+    let mut app = desktop_app(&dir);
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    game.player.set_mode(GameMode::Survival);
+    game.player.x = 8.5;
+    game.player.y = 192.;
+    game.player.z = 10.6;
+    game.player.pitch = -0.58;
+    game.player.yaw = 0.;
+    game.world.ensure_chunk(0, 0);
+    for x in 0..16 {
+        for z in 0..16 {
+            game.world.set_block(x, 191, z, block::DIRT, 0);
+        }
+    }
+    for x in 7..=9 {
+        game.world.set_block(x, 192, 8, block::SAVANNA_GRASS, 0);
+    }
+    app.add_systems(
+        Update,
+        (|mut commands: Commands,
+          mut frame: Local<u32>,
+          out: Res<Output>,
+          mut game: ResMut<GameSession>,
+          mut ui: ResMut<UiState>,
+          mut exit: EventWriter<AppExit>| {
+            *frame += 1;
+            ui.modal = ActiveModal::None;
+            game.simulation_seconds = 12.;
+            // Keep the offscreen window unfocused and feed fixed progress to the real shader.
+            let step = frame.saturating_sub(80) / 22;
+            let stages = [
+                ("intact", 0.),
+                ("start", 0.12),
+                ("middle", 0.52),
+                ("end", 0.95),
+                ("reset", 0.),
+            ];
+            if *frame >= 80 && (step as usize) < stages.len() {
+                let (name, progress) = stages[step as usize];
+                if progress > 0. {
+                    game.player.mining_target = Some((8, 192, 8));
+                    game.player.mining_progress = progress;
+                }
+                if (*frame - 80) % 22 == 19 {
+                    commands
+                        .spawn(Screenshot::primary_window())
+                        .observe(save_to_disk(out.0.join(format!("{name}.png"))));
+                }
+            }
+            if *frame == 230 {
+                exit.send(AppExit::Success);
+            }
+        })
+        .after(crate::input_sim::step_simulation_and_interactions)
+        .before(crate::SceneSync),
+    );
+    assert!(!app.run().is_error());
+    let read = |name: &str| {
+        image::open(dir.join(format!("{name}.png")))
+            .unwrap()
+            .into_rgb8()
+    };
+    let intact = read("intact");
+    let darkened = |name: &str, x0, x1, y0, y1| {
+        let frame = read(name);
+        (x0..x1)
+            .flat_map(|x| (y0..y1).map(move |y| (x, y)))
+            .filter(|&(x, y)| {
+                intact.get_pixel(x, y)[0].saturating_sub(frame.get_pixel(x, y)[0]) > 20
+            })
+            .count()
+    };
+    // Count the sunlit top and shaded dirt face independently. Exclude the HUD bar.
+    for (y0, y1) in [(202, 270), (280, 395)] {
+        let counts =
+            ["start", "middle", "end", "reset"].map(|name| darkened(name, 520, 760, y0, y1));
+        println!("Darkened pixels in rows {y0}..{y1}: {counts:?}");
+        assert!(counts[0] > 100 && counts[0] < counts[1] && counts[1] < counts[2]);
+        assert!(counts[3] < 50 && darkened("end", 350, 470, y0, y1) < 50);
+    }
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and a desktop session"]
 fn desktop_tools() {
     let dir = output_directory();
     let mut app = desktop_app(&dir);

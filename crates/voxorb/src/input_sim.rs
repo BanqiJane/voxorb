@@ -307,6 +307,7 @@ pub(crate) fn step_simulation_and_interactions(
 
     // Pause simulation when pause modal is open; star map still advances simulation clock
     if ui.modal == ActiveModal::Pause {
+        session.player.cancel_mining();
         mouse_motion.clear();
         return;
     }
@@ -480,8 +481,7 @@ pub(crate) fn step_simulation_and_interactions(
     // cutting across the camera, even though interaction is disabled.
     if session.player.mode == GameMode::Spectator {
         session.ray_hit = None;
-        session.player.mining_target = None;
-        session.player.mining_progress = 0.0;
+        session.player.cancel_mining();
         return;
     }
 
@@ -492,8 +492,7 @@ pub(crate) fn step_simulation_and_interactions(
     session.ray_hit = raycast_block(&session.world, eye, dir, REACH);
 
     if ui.modal != ActiveModal::None || !cursor_locked || ui.just_grabbed {
-        session.player.mining_target = None;
-        session.player.mining_progress = 0.0;
+        session.player.cancel_mining();
         return;
     }
 
@@ -509,6 +508,7 @@ pub(crate) fn step_simulation_and_interactions(
     // Left click: attack mob or mine block
     if mouse_btn.just_pressed(MouseButton::Left) {
         if let Some(midx) = session.mobs.raycast(eye, dir, 4.2) {
+            session.player.cancel_mining();
             let dmg = session.player.inventory.slots[session.player.selected_slot]
                 .as_ref()
                 .and_then(|s| item_def(s.id))
@@ -524,37 +524,30 @@ pub(crate) fn step_simulation_and_interactions(
         }
     }
 
-    if mouse_btn.pressed(MouseButton::Left) {
-        if let Some(hit) = session.ray_hit {
-            let def = block_def(hit.block_id);
-            if def.hard.is_finite() {
-                if session.player.mode == GameMode::Creative {
-                    if mouse_btn.just_pressed(MouseButton::Left) {
-                        break_block(&mut session, hit.bx, hit.by, hit.bz, false);
-                    }
-                } else {
-                    let pos = session.world.canonical_pos(hit.bx, hit.by, hit.bz);
-                    if session.player.mining_target != Some(pos) {
-                        session.player.mining_target = Some(pos);
-                        session.player.mining_progress = 0.0;
-                    }
-                    let (rate, harvest) = session.player.mining_rate(hit.block_id);
-                    session.player.mining_progress += (dt * rate) / def.hard.max(0.05);
-                    if session.player.mining_progress >= 1.0 {
-                        session.player.mining_progress = 0.0;
-                        session.player.mining_target = None;
-                        session.player.consume_held_durability();
-                        break_block(&mut session, hit.bx, hit.by, hit.bz, harvest);
-                    }
-                }
+    let mining = session.ray_hit.filter(|hit| {
+        mouse_btn.pressed(MouseButton::Left) && block_def(hit.block_id).hard.is_finite()
+    });
+    if let Some(hit) = mining {
+        if session.player.mode == GameMode::Creative {
+            if mouse_btn.just_pressed(MouseButton::Left) {
+                break_block(&mut session, hit.bx, hit.by, hit.bz, false);
             }
         } else {
-            session.player.mining_target = None;
-            session.player.mining_progress = 0.0;
+            let pos = session.world.canonical_pos(hit.bx, hit.by, hit.bz);
+            if session.player.mining_target != Some(pos) {
+                session.player.mining_target = Some(pos);
+                session.player.mining_progress = 0.0;
+            }
+            let (rate, harvest) = session.player.mining_rate(hit.block_id);
+            session.player.mining_progress += (dt * rate) / block_def(hit.block_id).hard.max(0.05);
+            if session.player.mining_progress >= 1.0 {
+                session.player.cancel_mining();
+                session.player.consume_held_durability();
+                break_block(&mut session, hit.bx, hit.by, hit.bz, harvest);
+            }
         }
     } else {
-        session.player.mining_target = None;
-        session.player.mining_progress = 0.0;
+        session.player.cancel_mining();
     }
 
     // Right click: open workbench/chest/sign, place boat, or interact/place block
