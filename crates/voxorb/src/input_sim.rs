@@ -101,6 +101,17 @@ fn handle_shortcuts_and_cursor(
     }
 
     let editing = ui.editing_search || matches!(ui.modal, ActiveModal::Sign { .. });
+    if keys.just_pressed(KeyCode::KeyP)
+        && session.scene == SceneMode::Surface
+        && session.player.mounted_boat.is_some()
+        && session.player.mode != GameMode::Spectator
+    {
+        match ui.modal {
+            ActiveModal::None => ui.modal = ActiveModal::BoatPassenger,
+            ActiveModal::BoatPassenger => ui.modal = ActiveModal::None,
+            _ => {}
+        }
+    }
     if !editing && keys.just_pressed(KeyCode::KeyG) {
         if ui.modal == ActiveModal::StarMap {
             ui.modal = ActiveModal::None;
@@ -305,8 +316,8 @@ pub(crate) fn step_simulation_and_interactions(
         }
     }
 
-    // Pause simulation when pause modal is open; star map still advances simulation clock
-    if ui.modal == ActiveModal::Pause {
+    // Keep the boat and the nearby animals still while choosing a passenger.
+    if matches!(ui.modal, ActiveModal::Pause | ActiveModal::BoatPassenger) {
         session.player.cancel_mining();
         mouse_motion.clear();
         return;
@@ -569,12 +580,14 @@ pub(crate) fn step_simulation_and_interactions(
             return;
         }
         if !sneak {
-            let nearby = session.boats.iter().position(|b| {
-                let offset = Vec3::new(b.x - eye[0], b.y + 0.35 - eye[1], b.z - eye[2]);
-                let along = offset.dot(Vec3::from_array(dir));
-                (0.0..=REACH).contains(&along) && offset.length_squared() - along * along < 0.8
-            });
-            if let Some(idx) = nearby {
+            let nearby = session
+                .boats
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| b.hit_distance(eye, dir, REACH).map(|d| (i, d)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|&(_, d)| raycast_block(&session.world, eye, dir, d).is_none());
+            if let Some((idx, _)) = nearby {
                 let s = &mut *session;
                 s.player.mounted_boat = Some(idx);
                 s.rowing = default();
@@ -597,13 +610,19 @@ pub(crate) fn step_simulation_and_interactions(
                     return;
                 }
                 let yaw = session.player.yaw;
-                session.boats.push(Boat {
+                let boat = Boat {
                     x: x as f32 + 0.5,
                     y: y as f32 + voxorb_core::water::fluid_top_height(block::WATER, 0, false),
                     z: z as f32 + 0.5,
                     yaw,
                     speed: 0.0,
-                });
+                    passenger: None,
+                };
+                if !boat.fits(&session.world) {
+                    ui.status_toast = Some(("船身碰到岸边了，请选更开阔的水面".into(), 2.));
+                    return;
+                }
+                session.boats.push(boat);
                 if session.player.mode == GameMode::Survival {
                     session.player.consume_one_held();
                 }

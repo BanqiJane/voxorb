@@ -423,19 +423,24 @@ pub(super) fn sync_camera_and_lighting(
     let offset_v = if persp == Perspective::First {
         Vec3::ZERO
     } else {
+        let distance = if session.player.mounted_boat.is_some() {
+            crate::rowing::CAMERA_DISTANCE
+        } else {
+            THIRD_PERSON_DISTANCE
+        };
         let raw_off = perspective_offset(
             session.player.yaw as f64,
             session.player.pitch as f64,
             persp,
-            THIRD_PERSON_DISTANCE,
+            distance,
         );
         let dir =
             Vec3::new(raw_off.x as f32, raw_off.y as f32, raw_off.z as f32).normalize_or_zero();
         let dist = if session.player.mode == GameMode::Spectator {
-            THIRD_PERSON_DISTANCE as f32
+            distance as f32
         } else {
             unobstructed_distance(
-                THIRD_PERSON_DISTANCE,
+                distance,
                 |d| {
                     let p = eye + dir * d as f32;
                     aabb_blocked(

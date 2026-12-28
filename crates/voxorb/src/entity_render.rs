@@ -2,7 +2,7 @@
 //! oak boats, item drops, and the player model.
 
 use crate::hand::{full_block, ItemMeshes, BLOCK_SIZE, PIXEL_SIZE};
-use crate::rowing::{arm_rotations, Rowing, GRIP, SEAT, SIDES, UPPER_ARM};
+use crate::rowing::{arm_rotations, Rowing, SEAT, SIDES, UPPER_ARM};
 use crate::state::{GameSession, SceneMode};
 use crate::tools::ToolModels;
 use crate::voxel_render::VoxelMaterials;
@@ -11,12 +11,14 @@ use bevy::prelude::*;
 use bevy::render::render_asset::RenderAssetUsages;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::{HashMap, HashSet};
-use voxorb_core::boats::{Boat, BOAT_L, BOAT_W};
+use voxorb_core::boats::{Boat, Passenger, PASSENGER_Z};
 use voxorb_core::mobs::{mob_spec, MobKind};
 use voxorb_core::perspective::Perspective;
 use voxorb_core::player::GameMode;
 
 pub struct EntityRenderPlugin;
+
+mod boat_mesh;
 
 impl Plugin for EntityRenderPlugin {
     fn build(&self, app: &mut App) {
@@ -24,7 +26,7 @@ impl Plugin for EntityRenderPlugin {
             .add_systems(
                 Update,
                 (
-                    sync_mob_models,
+                    sync_mob_models.in_set(crate::SceneSync),
                     sync_boat_models.in_set(crate::SceneSync),
                     sync_drop_models,
                     sync_player_model.in_set(crate::SceneSync),
@@ -35,6 +37,9 @@ impl Plugin for EntityRenderPlugin {
 
 #[derive(Resource)]
 struct EntityRenderAssets {
+    hull: Handle<Mesh>,
+    oars: [Handle<Mesh>; 2],
+    boat_material: Handle<StandardMaterial>,
     cube: Handle<Mesh>,
     quad: Handle<Mesh>,
     hurt_mat: Handle<StandardMaterial>,
@@ -52,6 +57,7 @@ enum FaceKey {
     Goose,
     Zombie,
     Player,
+    Companion,
 }
 
 impl From<MobKind> for FaceKey {
@@ -166,6 +172,20 @@ fn build_face_image(key: FaceKey) -> Image {
             fill(10, 5, 3, 2, hex_rgb(0x132a13));
             fill(5, 10, 6, 2, hex_rgb(0x132a13));
         }
+        FaceKey::Companion => {
+            fill(0, 0, 16, 16, hex_rgb(0xb77951));
+            fill(0, 0, 16, 4, hex_rgb(0x3b2a1a));
+            for x in [0, 14] {
+                fill(x, 4, 2, 4, hex_rgb(0x3b2a1a));
+            }
+            for x in [3, 10] {
+                fill(x, 5, 3, 1, hex_rgb(0x62351c));
+                fill(x, 7, 3, 2, hex_rgb(0xfdf2e0));
+                fill(if x == 3 { 4 } else { 10 }, 7, 2, 2, hex_rgb(0x263435));
+            }
+            fill(5, 11, 6, 1, hex_rgb(0x713727));
+            fill(6, 12, 4, 1, hex_rgb(0x713727));
+        }
         FaceKey::Player => {
             fill(0, 0, 16, 16, hex_rgb(0xc69c6d));
             fill(0, 0, 16, 4, hex_rgb(0x3b2a1a));
@@ -225,6 +245,7 @@ fn setup_entity_render_assets(
         FaceKey::Goose,
         FaceKey::Zombie,
         FaceKey::Player,
+        FaceKey::Companion,
     ] {
         let img = images.add(build_face_image(key));
         let mat = materials.add(StandardMaterial {
@@ -237,6 +258,13 @@ fn setup_entity_render_assets(
     }
 
     commands.insert_resource(EntityRenderAssets {
+        hull: meshes.add(boat_mesh::hull()),
+        oars: SIDES.map(|side| meshes.add(boat_mesh::oar(side))),
+        boat_material: materials.add(StandardMaterial {
+            perceptual_roughness: 0.77,
+            reflectance: 0.15,
+            ..default()
+        }),
         cube,
         quad,
         hurt_mat,
@@ -308,7 +336,7 @@ fn spawn_head_with_face(
         Quat::IDENTITY,
         parts,
     );
-    let face_plus_z = !matches!(face_key, FaceKey::Player);
+    let face_plus_z = !matches!(face_key, FaceKey::Player | FaceKey::Companion);
     if let Some(fmat) = assets.face_mats.get(&face_key) {
         let z_off = if face_plus_z {
             size[2] * 0.5 + 0.004
@@ -930,6 +958,13 @@ struct BoatModelStore {
 struct BoatRig {
     root: Entity,
     oars: [Entity; 2],
+    passenger: Option<PassengerRig>,
+}
+
+struct PassengerRig {
+    who: Passenger,
+    root: Entity,
+    head: Option<Entity>,
 }
 
 fn boat_pose(boat: &Boat) -> Transform {
@@ -939,132 +974,68 @@ fn boat_pose(boat: &Boat) -> Transform {
 
 fn spawn_boat_mesh(
     commands: &mut Commands,
-    assets: &mut EntityRenderAssets,
-    materials: &mut Assets<StandardMaterial>,
+    assets: &EntityRenderAssets,
     pose: Transform,
     oar_poses: [Transform; 2],
 ) -> BoatRig {
-    let hull_m = assets.color_mat(materials, hex_rgb(0xb0824f));
-    let trim_m = assets.color_mat(materials, hex_rgb(0x7c5733));
-    let seat_m = assets.color_mat(materials, hex_rgb(0x936a3e));
-    let cube = assets.cube.clone();
-    let w = BOAT_W;
-    let l = BOAT_L;
-
-    let root = commands.spawn((pose, Visibility::default())).id();
-    let mut dummy = Vec::new();
-    // Hull bottom & left/right walls
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        hull_m.clone(),
-        ([w - 0.2, 0.12, l - 0.18], [0.0, -0.16, 0.0]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        hull_m.clone(),
-        ([0.13, 0.34, l], [-(w * 0.5) + 0.065, 0.02, 0.0]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        hull_m.clone(),
-        ([0.13, 0.34, l], [(w * 0.5) - 0.065, 0.02, 0.0]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-    // Bow / stern trim
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        trim_m.clone(),
-        ([w - 0.22, 0.30, 0.12], [0.0, 0.05, -(l * 0.5) + 0.06]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        trim_m.clone(),
-        ([w - 0.22, 0.22, 0.12], [0.0, 0.03, (l * 0.5) - 0.06]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-    // Keel & two seats
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        trim_m.clone(),
-        ([w - 0.42, 0.06, l - 0.4], [0.0, -0.10, 0.0]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        seat_m.clone(),
-        ([w - 0.34, 0.07, 0.20], [0.0, 0.06, -0.22]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        seat_m,
-        ([w - 0.34, 0.07, 0.20], [0.0, 0.06, 0.30]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-    // Each oar rotates about its lock on the gunwale. Local X runs along the shaft.
+    let material = MeshMaterial3d(assets.boat_material.clone());
+    let root = commands
+        .spawn((Mesh3d(assets.hull.clone()), material.clone(), pose))
+        .id();
     let oars = std::array::from_fn(|i| {
-        let side = SIDES[i];
-        let pivot = oar_poses[i];
-        spawn_box_child(
-            commands,
-            root,
-            &cube,
-            trim_m.clone(),
-            (
-                [0.10, 0.17, 0.12],
-                (pivot.translation - Vec3::Y * 0.055).to_array(),
-            ),
-            Quat::IDENTITY,
-            &mut dummy,
-        );
-        let oar = commands.spawn((pivot, Visibility::default())).id();
+        let oar = commands
+            .spawn((
+                Mesh3d(assets.oars[i].clone()),
+                material.clone(),
+                oar_poses[i],
+            ))
+            .id();
         commands.entity(root).add_child(oar);
-        for (size, offset, mat) in [
-            ([1.04, 0.058, 0.058], 0.23, &trim_m),
-            ([0.18, 0.075, 0.075], -GRIP, &hull_m),
-            ([0.38, 0.18, 0.055], 0.87, &hull_m),
-            ([0.06, 0.18, 0.055], 1.09, &trim_m),
-        ] {
-            spawn_box_child(
-                commands,
-                oar,
-                &cube,
-                mat.clone(),
-                (size, [side * offset, 0., 0.]),
-                Quat::IDENTITY,
-                &mut dummy,
-            );
-        }
         oar
     });
-    BoatRig { root, oars }
+    BoatRig {
+        root,
+        oars,
+        passenger: None,
+    }
+}
+
+fn spawn_passenger(
+    commands: &mut Commands,
+    assets: &mut EntityRenderAssets,
+    materials: &mut Assets<StandardMaterial>,
+    passenger: Passenger,
+) -> PassengerRig {
+    let (root, head) = match passenger {
+        Passenger::Companion => {
+            let sailor = spawn_player_rig(commands, assets, materials, true);
+            (sailor.root, Some(sailor.head))
+        }
+        Passenger::Animal { kind, .. } => {
+            let pos = Vec3::new(0., 0.097, PASSENGER_Z);
+            // Face the stern to leave the rower's shoulders clear.
+            let rig = spawn_mob_rig(commands, assets, materials, kind, pos, std::f32::consts::PI);
+            if !mob_spec(kind).bird {
+                // A removable board widens the rear bench for four feet.
+                let wood = assets.color_mat(materials, hex_rgb(0xad703e));
+                spawn_box_child(
+                    commands,
+                    rig.root,
+                    &assets.cube,
+                    wood,
+                    ([0.9, 0.065, 0.94], [0., -0.034, 0.]),
+                    Quat::IDENTITY,
+                    &mut Vec::new(),
+                );
+            }
+            (rig.root, None)
+        }
+    };
+    PassengerRig {
+        who: passenger,
+        root,
+        head,
+    }
 }
 
 fn sync_boat_models(
@@ -1103,13 +1074,27 @@ fn sync_boat_models(
                 }
             }
         } else {
-            store.rigs.push(spawn_boat_mesh(
-                &mut commands,
-                &mut assets,
-                &mut materials,
-                pose,
-                oars,
-            ));
+            store
+                .rigs
+                .push(spawn_boat_mesh(&mut commands, &assets, pose, oars));
+        }
+        let rig = &mut store.rigs[i];
+        if rig.passenger.as_ref().map(|p| p.who) != boat.passenger {
+            if let Some(old) = rig.passenger.take() {
+                commands.entity(old.root).despawn_recursive();
+            }
+            if let Some(who) = boat.passenger {
+                let passenger = spawn_passenger(&mut commands, &mut assets, &mut materials, who);
+                commands.entity(rig.root).add_child(passenger.root);
+                rig.passenger = Some(passenger);
+            }
+        }
+        if let Some(head) = rig.passenger.as_ref().and_then(|p| p.head) {
+            if let Ok(mut tf) = tf_q.get_mut(head) {
+                let t = session.simulation_seconds;
+                tf.rotation = Quat::from_rotation_y(0.62 * (t * 0.76).sin() as f32)
+                    * Quat::from_rotation_x(-0.08 + 0.06 * (t * 1.52).sin() as f32);
+            }
         }
     }
 }
@@ -1236,24 +1221,44 @@ fn spawn_player_rig(
     commands: &mut Commands,
     assets: &mut EntityRenderAssets,
     materials: &mut Assets<StandardMaterial>,
+    companion: bool,
 ) -> PlayerRig {
-    let skin_m = assets.color_mat(materials, hex_rgb(0xc69c6d));
+    let skin_m = assets.color_mat(
+        materials,
+        hex_rgb(if companion { 0xb77951 } else { 0xc69c6d }),
+    );
     let hair_m = assets.color_mat(materials, hex_rgb(0x3b2a1a));
-    let shirt_m = assets.color_mat(materials, hex_rgb(0x2e8b8b));
-    let shirt_light_m = assets.color_mat(materials, hex_rgb(0x3fa3a3));
+    let shirt_m = assets.color_mat(
+        materials,
+        hex_rgb(if companion { 0x263d59 } else { 0x2e8b8b }),
+    );
+    let shirt_light_m = assets.color_mat(
+        materials,
+        hex_rgb(if companion { 0xf6e7bd } else { 0x3fa3a3 }),
+    );
     let pants_m = assets.color_mat(materials, hex_rgb(0x3b4a8f));
     let pants_dark_m = assets.color_mat(materials, hex_rgb(0x333f7a));
     let shoe_m = assets.color_mat(materials, hex_rgb(0x2a2a2a));
     let cube = assets.cube.clone();
 
-    let root = commands
-        .spawn((Transform::IDENTITY, Visibility::Hidden))
-        .id();
+    let root = if companion {
+        commands.spawn((
+            Transform::from_xyz(0., SEAT.y, PASSENGER_Z),
+            Visibility::Inherited,
+        ))
+    } else {
+        commands.spawn((Transform::IDENTITY, Visibility::Hidden))
+    }
+    .id();
     let mut dummy = Vec::new();
 
     // Head (neck hinge at y=1.35, faces -Z)
     let head = commands
-        .spawn((Transform::from_xyz(0.0, 1.35, 0.0), Visibility::default()))
+        .spawn((
+            Transform::from_xyz(0.0, 1.35, 0.0)
+                .with_rotation(Quat::from_rotation_y(if companion { -0.35 } else { 0. })),
+            Visibility::default(),
+        ))
         .id();
     commands.entity(root).add_child(head);
     spawn_head_with_face(
@@ -1261,7 +1266,11 @@ fn spawn_player_rig(
         head,
         assets,
         skin_m.clone(),
-        FaceKey::Player,
+        if companion {
+            FaceKey::Companion
+        } else {
+            FaceKey::Player
+        },
         ([0.45, 0.45, 0.45], [0.0, 0.225, 0.0]),
         &mut dummy,
     );
@@ -1285,6 +1294,29 @@ fn spawn_player_rig(
         &mut dummy,
     );
 
+    if companion {
+        // Straw hat with a red hatband and a sailor's neckerchief.
+        for (parent, size, pos, color) in [
+            (head, [0.64, 0.044, 0.64], [0., 0.39, 0.], 0xe7b862),
+            (head, [0.49, 0.146, 0.5], [0., 0.472, 0.], 0xd59a4b),
+            (head, [0.5, 0.047, 0.51], [0., 0.438, 0.], 0xa23627),
+            (root, [0.475, 0.083, 0.277], [0., 1.316, 0.], 0xbd3d2d),
+            (root, [0.10, 0.18, 0.059], [0.092, 1.20, -0.135], 0xc4462c),
+            (root, [0.458, 0.075, 0.236], [0., 0.92, 0.], 0xf6e7bd),
+            (root, [0.458, 0.075, 0.236], [0., 0.78, 0.], 0xf6e7bd),
+        ] {
+            let mat = assets.color_mat(materials, hex_rgb(color));
+            spawn_box_child(
+                commands,
+                parent,
+                &cube,
+                mat,
+                (size, pos),
+                Quat::IDENTITY,
+                &mut dummy,
+            );
+        }
+    }
     // Torso + chest badge
     spawn_box_child(
         commands,
@@ -1309,7 +1341,11 @@ fn spawn_player_rig(
     let arms = SIDES.map(|side| {
         let arm = commands
             .spawn((
-                Transform::from_xyz(side * 0.3375, 1.35, 0.0),
+                Transform::from_xyz(side * 0.3375, 1.35, 0.0).with_rotation(if companion {
+                    Quat::from_rotation_z(-side * 0.19) * Quat::from_rotation_x(0.31)
+                } else {
+                    Quat::IDENTITY
+                }),
                 Visibility::default(),
             ))
             .id();
@@ -1325,7 +1361,8 @@ fn spawn_player_rig(
         );
         let elbow = commands
             .spawn((
-                Transform::from_xyz(0., -UPPER_ARM, 0.),
+                Transform::from_xyz(0., -UPPER_ARM, 0.)
+                    .with_rotation(Quat::from_rotation_x(if companion { 0.34 } else { 0. })),
                 Visibility::default(),
             ))
             .id();
@@ -1353,7 +1390,8 @@ fn spawn_player_rig(
      -> Entity {
         let leg = commands
             .spawn((
-                Transform::from_xyz(side * 0.1125, 0.675, 0.0),
+                Transform::from_xyz(side * 0.1125, 0.675, 0.0)
+                    .with_rotation(Quat::from_rotation_x(if companion { 1.19 } else { 0. })),
                 Visibility::default(),
             ))
             .id();
@@ -1407,7 +1445,7 @@ fn sync_player_model(
 ) {
     let rig = store
         .rig
-        .get_or_insert_with(|| spawn_player_rig(&mut commands, &mut assets, &mut materials));
+        .get_or_insert_with(|| spawn_player_rig(&mut commands, &mut assets, &mut materials, false));
 
     let p = &session.player;
     let boat = p.mounted_boat.and_then(|i| session.boats.get(i));
@@ -1476,7 +1514,7 @@ fn sync_player_model(
         }
         for leg in [rig.leg_l, rig.leg_r] {
             if let Ok(mut tf) = tf_q.get_mut(leg) {
-                tf.rotation = Quat::from_rotation_x(1.65);
+                tf.rotation = Quat::from_rotation_x(1.24);
             }
         }
         for ((arm, side), oar) in rig.arms.iter().zip(SIDES).zip(session.rowing.oars()) {
@@ -1533,6 +1571,7 @@ fn sync_player_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rowing::GRIP;
     use crate::{
         input_sim::InputSimPlugin,
         session_tests::Scratch,
@@ -1544,7 +1583,7 @@ mod tests {
         render::view::RenderLayers,
         window::{WindowCloseRequested, WindowFocused},
     };
-    use voxorb_core::{block_ids::item, blocks::ItemStack, perspective::THIRD_PERSON_DISTANCE};
+    use voxorb_core::{block_ids::item, blocks::ItemStack, boats::ROWER_EYE_Z};
 
     fn ocean_app(file: &Scratch) -> (App, Entity) {
         let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
@@ -1561,6 +1600,7 @@ mod tests {
             z,
             yaw: 0.,
             speed: 0.,
+            passenger: None,
         });
         game.player.yaw = 0.;
         game.player.mounted_boat = Some(0);
@@ -1621,8 +1661,8 @@ mod tests {
             let current = world.resource::<GameSession>().boats[0].z;
             assert!(current < previous);
             assert_eq!(
-                pose(camera).translation.z - THIRD_PERSON_DISTANCE as f32,
-                current
+                pose(camera).translation.z - crate::rowing::CAMERA_DISTANCE as f32,
+                current + ROWER_EYE_Z
             );
             assert_eq!(pose(boat.root).translation.z, current);
             assert_eq!(pose(player.root).translation.z, current + SEAT.z);
@@ -1635,6 +1675,68 @@ mod tests {
             previous = current;
         }
         assert!(previous < z - 15.);
+    }
+
+    #[test]
+    fn passenger_rides_with_the_boat_and_persists_after_the_rower_leaves() {
+        let file = Scratch::new("rear-seat");
+        let (mut app, _) = ocean_app(&file);
+        let toggle = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::KeyP);
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+        };
+        toggle(&mut app);
+        assert_eq!(
+            app.world().resource::<UiState>().modal,
+            crate::state::ActiveModal::BoatPassenger
+        );
+        assert!(app.world_mut().resource_mut::<GameSession>().boats[0].invite());
+        toggle(&mut app);
+        let world = app.world();
+        let rig = &world.resource::<BoatModelStore>().rigs[0];
+        let passenger = rig.passenger.as_ref().unwrap().root;
+        assert_eq!(world.get::<Parent>(passenger).unwrap().get(), rig.root);
+        assert_eq!(
+            world.get::<Transform>(passenger).unwrap().translation.z,
+            PASSENGER_Z
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ShiftLeft);
+        app.world_mut().resource_mut::<GameSession>().manual_save = true;
+        app.update();
+        assert!(app
+            .world()
+            .resource::<GameSession>()
+            .player
+            .mounted_boat
+            .is_none());
+        let (restored, _) = GameSession::bootstrap(&file.options()).unwrap();
+        assert_eq!(restored.boats[0].passenger, Some(Passenger::Companion));
+        {
+            let mut session = app.world_mut().resource_mut::<GameSession>();
+            let s = &mut *session;
+            assert!(s.boats[0].disembark(&s.world, &mut s.mobs));
+            let b = &s.boats[0];
+            let id = s.mobs.spawn_mob(MobKind::Goose, b.x + 2., b.y, b.z);
+            assert!(s.boats[0].board_animal(&s.world, &mut s.mobs, id));
+        }
+        app.update();
+        let world = app.world();
+        assert!(world.get_entity(passenger).is_err());
+        let rig = &world.resource::<BoatModelStore>().rigs[0];
+        assert!(matches!(
+            rig.passenger.as_ref().unwrap().who,
+            Passenger::Animal {
+                kind: MobKind::Goose,
+                ..
+            }
+        ));
     }
 
     #[test]

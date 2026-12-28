@@ -45,6 +45,7 @@ pub enum ActiveModal {
     #[default]
     None,
     Pause,
+    BoatPassenger,
     Inventory {
         workbench: bool,
     },

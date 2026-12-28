@@ -2,13 +2,17 @@
 use bevy::prelude::*;
 use std::f32::consts::TAU;
 use voxorb_core::{
-    boats::{BOAT_SPEED, BOAT_W},
+    boats::{BOAT_SPEED, BOAT_W, ROWER_Z},
     player::MoveInput,
 };
 
 pub const SIDES: [f32; 2] = [-1., 1.];
-pub const SEAT: Vec3 = Vec3::new(0., -0.49, 0.29);
-pub const GRIP: f32 = 0.20;
+pub const SEAT: Vec3 = Vec3::new(0., -0.49, ROWER_Z);
+pub const CAMERA_DISTANCE: f64 = 5.0;
+pub const GRIP: f32 = 0.36;
+pub const LOCK_Z: f32 = SEAT.z - 0.08;
+pub const LOCK_Y: f32 = 0.34;
+pub const BLADE_TIP: f32 = 1.37;
 pub const UPPER_ARM: f32 = 0.325;
 
 #[derive(Default)]
@@ -33,14 +37,15 @@ impl Rowing {
     }
 
     pub fn oars(&self) -> [Transform; 2] {
-        let (swing, dip) = self.phase.sin_cos();
+        // From the parked position, recover above the water before the first pull.
+        let (lift, swing) = self.phase.sin_cos();
         std::array::from_fn(|i| {
             let side = SIDES[i];
             let drive = self.drive[i];
             // The bow faces -Z. Sweep the submerged blade aft, then lift on recovery.
-            let sweep = 1.05 * (1. - drive.abs()) + 0.86 * swing * drive;
-            let angle = 0.10 + drive.abs() * (0.26 + 0.34 * dip);
-            Transform::from_xyz(side * BOAT_W * 0.5, 0.31, 0.11).with_rotation(
+            let sweep = 0.96 * (1. - drive.abs()) + 0.70 * swing * drive;
+            let angle = 0.10 + drive.abs() * (0.23 - 0.315 * lift);
+            Transform::from_xyz(side * BOAT_W * 0.5, LOCK_Y, LOCK_Z).with_rotation(
                 Quat::from_rotation_y(-side * sweep) * Quat::from_rotation_z(-side * angle),
             )
         })
@@ -79,7 +84,7 @@ mod tests {
             let idle = rowing.oars();
             let tips = |rowing: &Rowing| {
                 let oars = rowing.oars();
-                [0, 1].map(|i| oars[i].transform_point(Vec3::X * SIDES[i] * 1.09))
+                [0, 1].map(|i| oars[i].transform_point(Vec3::X * SIDES[i] * BLADE_TIP))
             };
             let mut wet = [false; 2];
             for _ in 0..120 {

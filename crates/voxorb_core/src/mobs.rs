@@ -10,7 +10,7 @@ use crate::world::World;
 pub const EGG_CHECK_INTERVAL: f32 = 5.0;
 pub const EGG_LAY_CHANCE: f32 = 0.015;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MobKind {
     Pig,
     Sheep,

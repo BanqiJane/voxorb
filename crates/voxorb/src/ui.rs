@@ -167,6 +167,7 @@ fn render_game_ui(
     }
     match modal {
         ActiveModal::None => {}
+        ActiveModal::BoatPassenger => draw_boat_passenger(ctx, &mut session, &mut ui),
         ActiveModal::Pause => {
             let mut primary_win = win_q.get_single_mut().ok();
             draw_pause_menu(
@@ -215,6 +216,86 @@ fn render_game_ui(
                         u.colored_label(egui::Color32::from_rgb(245, 232, 170), msg);
                     });
             });
+    }
+}
+
+fn draw_boat_passenger(ctx: &egui::Context, game: &mut GameSession, ui: &mut UiState) {
+    use voxorb_core::boats::{Passenger, BOARDING_RANGE};
+    let Some(boat) = game.player.mounted_boat.and_then(|i| game.boats.get_mut(i)) else {
+        ui.modal = ActiveModal::None;
+        return;
+    };
+    let mut open = true;
+    let anchor = if ctx.screen_rect().width() >= 1000. {
+        (egui::Align2::LEFT_CENTER, [24., 0.])
+    } else {
+        (egui::Align2::CENTER_CENTER, [0., 0.])
+    };
+    egui::Window::new("橡木船 · 后座")
+        .anchor(anchor.0, anchor.1)
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |u| {
+            u.set_width(280.);
+            u.spacing_mut().item_spacing.y = 8.;
+            let button = |u: &mut egui::Ui, text: &str| {
+                u.add_sized([u.available_width(), 32.], egui::Button::new(text))
+                    .clicked()
+            };
+            if let Some(p) = boat.passenger {
+                u.label(format!("同行乘客　{}", p.name()));
+                u.separator();
+                let label = if p == Passenger::Companion {
+                    "与阿澜道别"
+                } else {
+                    "让动物下船"
+                };
+                if button(u, label) {
+                    if boat.disembark(&game.world, &mut game.mobs) {
+                        ui.status_toast = Some((format!("{}已离船", p.name()), 2.));
+                        ui.modal = ActiveModal::None;
+                    } else {
+                        ui.status_toast = Some(("船边没有落脚处，请换个位置".into(), 2.));
+                    }
+                }
+            } else {
+                u.label("后座可以搭载一名船伴或一只动物。");
+                if button(u, "邀请船伴阿澜") && boat.invite() {
+                    ui.status_toast = Some(("阿澜已上船".into(), 2.));
+                    ui.modal = ActiveModal::None;
+                }
+                u.separator();
+                u.label(format!("附近的动物 · {BOARDING_RANGE} 格内"));
+                let mut animals: Vec<_> = game
+                    .mobs
+                    .mobs
+                    .iter()
+                    .filter_map(|m| {
+                        boat.boarding_distance(&game.world, m)
+                            .map(|d| (d, m.id, mob_spec(m.kind).name))
+                    })
+                    .collect();
+                animals.sort_by(|a, b| a.0.total_cmp(&b.0));
+                if animals.is_empty() {
+                    u.weak("靠近岸边的动物后，可以在这里让它上船。");
+                }
+                egui::ScrollArea::vertical().max_height(200.).show(u, |u| {
+                    for (d, id, name) in animals {
+                        if button(u, &format!("带{name}上船　·　{d:.1} 格"))
+                            && boat.board_animal(&game.world, &mut game.mobs, id)
+                        {
+                            ui.status_toast = Some((format!("{name}已上船"), 2.));
+                            ui.modal = ActiveModal::None;
+                        }
+                    }
+                });
+            }
+            u.add_space(6.);
+            u.weak("按 P 或 Esc 返回");
+        });
+    if !open {
+        ui.modal = ActiveModal::None;
     }
 }
 
@@ -351,6 +432,17 @@ fn draw_hud(
                                     ec,
                                     session.eclipse_coverage * 100.0
                                 ),
+                            );
+                        }
+                        if let Some(boat) = session
+                            .player
+                            .mounted_boat
+                            .and_then(|i| session.boats.get(i))
+                        {
+                            let seat = boat.passenger.map_or("空座", |p| p.name());
+                            u.colored_label(
+                                egui::Color32::from_rgb(250, 217, 152),
+                                format!("橡木船 · 后座 {seat}　P 管理乘客　Shift 下船"),
                             );
                         }
                         if session.player.in_shuttle() {
