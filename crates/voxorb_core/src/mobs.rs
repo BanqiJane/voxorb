@@ -313,7 +313,7 @@ impl MobManager {
         Self {
             mobs: Vec::new(),
             spawn_passive: true,
-            spawn_hostile: true,
+            spawn_hostile: false,
             next_id: 1,
             rng_state: seed.max(1),
             spawn_timer: 1.5,

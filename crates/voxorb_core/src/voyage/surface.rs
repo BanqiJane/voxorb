@@ -123,6 +123,7 @@ impl SurfaceSave {
                 .collect(),
             persistent_leaves: world.persistent_leaves.iter().map(key).collect(),
             boats: boats.to_vec(),
+            map_marker: world.map_marker,
             player: Some(SurfacePlayerPose {
                 x,
                 y: player.y as f64,
@@ -192,6 +193,10 @@ impl SurfaceSave {
             .iter()
             .filter_map(|s| pos(s))
             .collect();
+        if let Some(marker) = self.map_marker {
+            let (x, z) = world.canonical_xz(marker.x, marker.z);
+            world.map_marker = Some(SurfaceMarker { x, z });
+        }
     }
 
     pub fn restore_pose(&self, player: &mut PlayerState, size: i32) {

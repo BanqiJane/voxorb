@@ -315,6 +315,83 @@ fn pause_tabs_and_local_time_buttons_work_without_resuming_play() {
 }
 
 #[test]
+fn hostile_spawning_defaults_off_and_requires_confirmation_to_enable() {
+    use crate::state::{ActiveModal, GameSettings};
+    use bevy_egui::egui;
+
+    let file = Scratch::new("hostile-spawn-confirm");
+    let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+    assert!(!settings.spawn_hostile);
+    assert!(!game.mobs.spawn_hostile);
+    let mut ui = UiState {
+        modal: ActiveModal::Pause,
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let click =
+        |label: &str, game: &mut GameSession, settings: &mut GameSettings, ui: &mut UiState| {
+            let mut frame = |events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280., 760.),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                ctx.run(input, |ctx| {
+                    crate::ui::draw_pause_menu(ctx, game, settings, ui, None)
+                })
+            };
+            frame(vec![]);
+            let pos = frame(vec![])
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing control: {label}"));
+            for pressed in [true, false] {
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+            }
+        };
+
+    // Checking the box only opens a confirmation prompt; it stays off until confirmed.
+    click("敌对生物生成", &mut game, &mut settings, &mut ui);
+    assert!(ui.confirm_hostile_spawn);
+    assert!(!settings.spawn_hostile);
+
+    // Cancelling leaves it off.
+    click("取消", &mut game, &mut settings, &mut ui);
+    assert!(!ui.confirm_hostile_spawn);
+    assert!(!settings.spawn_hostile);
+
+    // Confirming enables it.
+    click("敌对生物生成", &mut game, &mut settings, &mut ui);
+    assert!(ui.confirm_hostile_spawn);
+    assert!(!settings.spawn_hostile);
+    click("确认开启", &mut game, &mut settings, &mut ui);
+    assert!(!ui.confirm_hostile_spawn);
+    assert!(settings.spawn_hostile);
+
+    // Turning it off takes effect immediately without confirmation.
+    click("敌对生物生成", &mut game, &mut settings, &mut ui);
+    assert!(!ui.confirm_hostile_spawn);
+    assert!(!settings.spawn_hostile);
+}
+
+#[test]
 fn local_hour_follows_polar_longitude_and_moon_days_and_survives_reload() {
     let file = Scratch::new("local-hour");
     let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
@@ -630,6 +707,7 @@ fn import_does_not_overwrite_existing_progress() {
     assert_eq!(game.player.z, 76840.5);
     assert_eq!(game.player.inventory.count_of(item::COPPER_INGOT), 6);
     assert!(!settings.spawn_passive);
+    assert!(!settings.spawn_hostile);
 }
 
 #[test]
@@ -733,6 +811,57 @@ fn z_toggles_surface_map_and_escape_closes_it() {
         .resource_mut::<GameSession>()
         .launch_to_space();
     assert_eq!(press(&mut app, KeyCode::KeyZ), ActiveModal::None);
+}
+
+#[test]
+fn surface_map_teleport_and_marker_persist_with_the_surface() {
+    use voxorb_core::voyage::SurfaceMarker;
+    let file = Scratch::new("surface-map-actions");
+    let opts = file.options();
+    let (mut game, settings) = GameSession::bootstrap(&opts).unwrap();
+    game.player.vx = 3.0;
+    game.player.vy = -7.0;
+    game.player.vz = 5.0;
+    game.player.air = 2.0;
+    game.player.eye_in_water = true;
+    game.player.eye_in_lava = true;
+    game.player.feet_in_water = true;
+    game.player.feet_in_lava = true;
+    game.player.mounted_boat = Some(0);
+    let (tx, tz) = game.world.canonical_xz(180, -140);
+    let (lx, ly, lz) = game.teleport_to_surface(tx, tz);
+    assert_eq!((lx.floor() as i32, lz.floor() as i32), (tx, tz));
+    assert!(ly > 10.0);
+    assert_eq!((game.player.x, game.player.y, game.player.z), (lx, ly, lz));
+    assert_eq!(
+        (game.player.vx, game.player.vy, game.player.vz),
+        (0., 0., 0.)
+    );
+    assert_eq!(game.player.air, game.player.air_max);
+    assert!(!game.player.eye_in_water);
+    assert!(!game.player.eye_in_lava);
+    assert!(!game.player.feet_in_water);
+    assert!(!game.player.feet_in_lava);
+    assert!(game.player.mounted_boat.is_none());
+    assert!(game.save_pending);
+
+    game.set_surface_marker(Some(SurfaceMarker { x: tx, z: tz }));
+    assert_eq!(game.world.map_marker, Some(SurfaceMarker { x: tx, z: tz }));
+    assert!(game.save_pending);
+    game.save(&settings, &UiState::default()).unwrap();
+    let (mut restored, _) = GameSession::bootstrap(&opts).unwrap();
+    assert_eq!(
+        restored.world.map_marker,
+        Some(SurfaceMarker { x: tx, z: tz })
+    );
+    assert_eq!(restored.player.x, lx);
+    assert_eq!(restored.player.y, ly);
+    assert_eq!(restored.player.z, lz);
+
+    restored.set_surface_marker(None);
+    restored.save(&settings, &UiState::default()).unwrap();
+    let (cleared, _) = GameSession::bootstrap(&opts).unwrap();
+    assert_eq!(cleared.world.map_marker, None);
 }
 
 #[test]

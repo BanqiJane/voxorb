@@ -75,6 +75,7 @@ impl From<WebSurface> for SurfaceSave {
             boats: raw.boats,
             persistent_leaves: raw.persistent_leaves,
             player: raw.player,
+            map_marker: None,
         }
     }
 }

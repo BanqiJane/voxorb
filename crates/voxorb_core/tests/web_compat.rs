@@ -152,6 +152,7 @@ fn original_web_checkpoint_restores_polar_pose_builds_and_slots() {
     );
     assert_eq!(traveler.settings.render_distance, 3);
     assert!(!traveler.settings.show_minimap);
+    assert!(!traveler.settings.spawn_hostile);
     let ss = &galaxy.surfaces["home/p2"];
     let mut world = World::new(PlanetTerrain::new(
         12345,

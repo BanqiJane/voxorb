@@ -27,8 +27,8 @@ use voxorb_core::space_navigation::{
 };
 use voxorb_core::surface_topology::surface_point;
 use voxorb_core::voyage::{
-    CurrentLocation, FlightCheckpoint, SurfaceChart, SurfaceSave, TravelerSave, VoyageStore,
-    WaypointSave,
+    CurrentLocation, FlightCheckpoint, SurfaceChart, SurfaceMarker, SurfaceSave, TravelerSave,
+    VoyageStore, WaypointSave,
 };
 use voxorb_core::water::WaterSim;
 use voxorb_core::world::{BlockPos, ChunkKey, World};
@@ -103,6 +103,7 @@ pub struct UiState {
     pub selected_biome_teleport: String,
     pub selected_archive_surface: String,
     pub confirm_reset_surface: bool,
+    pub confirm_hostile_spawn: bool,
     pub status_toast: Option<(String, f32)>,
 }
 
@@ -135,6 +136,7 @@ impl Default for UiState {
             selected_biome_teleport: String::new(),
             selected_archive_surface: String::new(),
             confirm_reset_surface: false,
+            confirm_hostile_spawn: false,
             status_toast: None,
         }
     }
@@ -390,6 +392,38 @@ impl GameSession {
 
     pub fn record_region_visit(&mut self) {
         self.world.record_region_visit(self.player.x, self.player.z);
+    }
+
+    /// Teleports to the safe landing spot nearest the canonical surface cell.
+    /// Returns the landing position in blocks.
+    pub fn teleport_to_surface(&mut self, wx: i32, wz: i32) -> (f32, f32, f32) {
+        let (wx, wz) = self.world.canonical_xz(wx, wz);
+        let (lx, ly, lz) = self.world.find_teleport_landing(wx, wz);
+        self.player.x = lx;
+        self.player.y = ly;
+        self.player.z = lz;
+        self.player.vx = 0.0;
+        self.player.vy = 0.0;
+        self.player.vz = 0.0;
+        self.player.air = self.player.air_max;
+        self.player.eye_in_water = false;
+        self.player.eye_in_lava = false;
+        self.player.feet_in_water = false;
+        self.player.feet_in_lava = false;
+        self.player.mounted_boat = None;
+        self.player.mining_target = None;
+        self.player.mining_progress = 0.0;
+        self.save_pending = true;
+        self.record_region_visit();
+        (lx, ly, lz)
+    }
+
+    pub fn set_surface_marker(&mut self, marker: Option<SurfaceMarker>) {
+        self.world.map_marker = marker.map(|marker| {
+            let (x, z) = self.world.canonical_xz(marker.x, marker.z);
+            SurfaceMarker { x, z }
+        });
+        self.save_pending = true;
     }
 
     fn longitude_x(&self) -> f64 {

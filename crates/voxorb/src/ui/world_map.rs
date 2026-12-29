@@ -1,7 +1,7 @@
 //! Full-screen surface map opened with Z. It shares the north-up chart
 //! projection of the weather maps but renders terrain albedo only.
-use super::tablet::{self, button, label, INK, MINT, MUTED, TEXT};
-use crate::state::GameSession;
+use super::tablet::{self, button, label, GOLD, INK, MINT, MUTED, TEXT};
+use crate::state::{GameSession, UiState};
 use crate::weather::maps::{terrain_chart_image, Chart, ASPECT};
 use bevy::math::Vec2 as BVec2;
 use bevy::tasks::{block_on, poll_once, AsyncComputeTaskPool, Task};
@@ -11,11 +11,19 @@ use bevy_egui::egui::{
 };
 use std::sync::Arc;
 use voxorb_core::mobs::mob_spec;
+use voxorb_core::voyage::SurfaceMarker;
 
 const IMAGE_W: usize = 321;
 const IMAGE_H: usize = 201;
 const RANGES: [f32; 3] = [512.0, 2048.0, 8192.0];
 const RANGE_LABELS: [&str; 3] = ["近地", "区域", "广域"];
+
+#[derive(Clone, Copy)]
+enum MapAction {
+    Teleport(i32, i32),
+    SetMarker(i32, i32),
+    ClearMarker,
+}
 
 #[derive(Default)]
 pub(super) struct WorldMap {
@@ -23,6 +31,7 @@ pub(super) struct WorldMap {
     texture: Option<TextureHandle>,
     chart: Option<Chart>,
     task: Option<Task<egui::ColorImage>>,
+    menu_target: Option<(i32, i32)>,
 }
 
 impl WorldMap {
@@ -30,6 +39,7 @@ impl WorldMap {
         self.task = None;
         self.chart = None;
         self.texture = None;
+        self.menu_target = None;
     }
 
     fn span(zoom: usize, size: i32) -> f32 {
@@ -70,7 +80,13 @@ impl WorldMap {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, game: &GameSession, show_markers: bool) -> bool {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        game: &mut GameSession,
+        ui_state: &mut UiState,
+        show_markers: bool,
+    ) -> bool {
         let mut close = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::from_black_alpha(136)))
@@ -111,6 +127,28 @@ impl WorldMap {
                 let span = Self::span(self.zoom, game.current_body.size_blocks);
                 let [px, py, pz] =
                     [game.player.x, game.player.y, game.player.z].map(|v| v.floor() as i32);
+                let response =
+                    ui.interact(plot, ui.id().with("world-map-plot"), egui::Sense::click());
+                if response.secondary_clicked() {
+                    if let Some(at) = response.interact_pointer_pos() {
+                        if let Some(chart) = self.chart {
+                            let uv = BVec2::new(
+                                (at.x - plot.left()) / plot.width(),
+                                (at.y - plot.top()) / plot.height(),
+                            );
+                            let n = chart.normal(chart.basis(), uv);
+                            let pos = chart.position(n, uv);
+                            let (x, z) = game.world.canonical_xz(pos.x, pos.y);
+                            self.menu_target = Some((x, z));
+                        }
+                    }
+                }
+                let marker_at = game.world.map_marker.and_then(|marker| {
+                    let chart = self.chart?;
+                    let uv = chart.project(marker.x as f32, marker.z as f32)?;
+                    let at = plot.min + vec2(uv.x * plot.width(), uv.y * plot.height());
+                    plot.contains(at).then_some(at)
+                });
 
                 let p = ui.painter().with_clip_rect(plot);
                 p.rect_filled(plot, 0., INK);
@@ -138,6 +176,16 @@ impl WorldMap {
                     }
                     let center = plot.center();
                     let scale = plot.width() / span;
+                    if let Some(at) = marker_at {
+                        p.circle_filled(at, 6. * s, Color32::from_black_alpha(180));
+                        p.circle_filled(at, 4. * s, GOLD);
+                        p.circle_stroke(at, 4. * s, Stroke::new(1.5 * s, INK));
+                        p.line_segment([at, at - vec2(0., 12. * s)], Stroke::new(2. * s, GOLD));
+                        let head = at - vec2(0., 14. * s);
+                        p.circle_filled(head, 6. * s, GOLD);
+                        p.circle_stroke(head, 6. * s, Stroke::new(1.5 * s, INK));
+                        p.circle_filled(head, 2. * s, INK);
+                    }
                     if show_markers {
                         for mob in &game.mobs.mobs {
                             let at = center
@@ -225,7 +273,7 @@ impl WorldMap {
                 label(
                     p,
                     pos2(plot.left(), footer_y),
-                    format!("图幅宽度  {span:.0} 格"),
+                    format!("图幅宽度  {span:.0} 格   ·   右键传送 / 标记"),
                     13. * s,
                     MUTED,
                 );
@@ -248,6 +296,65 @@ impl WorldMap {
                     FontId::proportional(13. * s),
                     tint,
                 );
+
+                let marker = game.world.map_marker;
+                let mut action = None;
+                if let Some((tx, tz)) = self.menu_target {
+                    response.context_menu(|ui| {
+                        ui.label(format!("目标  X {tx}  Z {tz}"));
+                        ui.separator();
+                        if ui.button("传送到此处").clicked() {
+                            action = Some(MapAction::Teleport(tx, tz));
+                            ui.close_menu();
+                        }
+                        let same = marker.is_some_and(|m| m.x == tx && m.z == tz);
+                        if same {
+                            if ui.button("清除标记").clicked() {
+                                action = Some(MapAction::ClearMarker);
+                                ui.close_menu();
+                            }
+                        } else {
+                            let label = if marker.is_some() {
+                                "移动标记到此"
+                            } else {
+                                "标记此处"
+                            };
+                            if ui.button(label).clicked() {
+                                action = Some(MapAction::SetMarker(tx, tz));
+                                ui.close_menu();
+                            }
+                            if marker.is_some() && ui.button("清除标记").clicked() {
+                                action = Some(MapAction::ClearMarker);
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    if !response.context_menu_opened() && action.is_none() {
+                        self.menu_target = None;
+                    }
+                }
+                if let Some(action) = action {
+                    self.menu_target = None;
+                    match action {
+                        MapAction::Teleport(tx, tz) => {
+                            let (_, ly, _) = game.teleport_to_surface(tx, tz);
+                            ui_state.status_toast = Some((
+                                format!("已传送至 X {tx}  Y {}  Z {tz}", ly.floor() as i32),
+                                2.5,
+                            ));
+                            close = true;
+                        }
+                        MapAction::SetMarker(tx, tz) => {
+                            game.set_surface_marker(Some(SurfaceMarker { x: tx, z: tz }));
+                            ui_state.status_toast =
+                                Some((format!("已标记此处  X {tx}  Z {tz}"), 2.0));
+                        }
+                        MapAction::ClearMarker => {
+                            game.set_surface_marker(None);
+                            ui_state.status_toast = Some(("已清除地表标记".into(), 2.0));
+                        }
+                    }
+                }
             });
         close
     }

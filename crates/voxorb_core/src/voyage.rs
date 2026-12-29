@@ -77,7 +77,7 @@ impl Default for Settings {
             show_f3: false,
             avoid_visited_regions: false,
             spawn_passive: true,
-            spawn_hostile: true,
+            spawn_hostile: false,
         }
     }
 }
@@ -265,6 +265,12 @@ pub struct SurfacePlayerPose {
     pub auto_land: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfaceMarker {
+    pub x: i32,
+    pub z: i32,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SurfaceSave {
     pub time: f64,
@@ -286,6 +292,8 @@ pub struct SurfaceSave {
     pub persistent_leaves: Vec<String>,
     #[serde(default)]
     pub player: Option<SurfacePlayerPose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_marker: Option<SurfaceMarker>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

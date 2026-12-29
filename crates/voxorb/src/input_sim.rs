@@ -92,7 +92,10 @@ fn handle_shortcuts_and_cursor(
         return;
     }
     if keys.just_pressed(KeyCode::Escape) {
-        if ui.modal != ActiveModal::None {
+        if ui.modal == ActiveModal::Pause && ui.confirm_hostile_spawn {
+            ui.confirm_hostile_spawn = false;
+        } else if ui.modal != ActiveModal::None {
+            ui.confirm_hostile_spawn = false;
             return_craft_and_cursor(&mut session, &mut ui);
             ui.modal = ActiveModal::None;
         } else {

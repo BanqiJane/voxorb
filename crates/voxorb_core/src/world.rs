@@ -12,6 +12,7 @@ use crate::shapes::{get_chest_pair, get_shape_boxes, BlockAccess};
 use crate::surface_topology::{nearest_surface_point, surface_block};
 use crate::terrain_common::{CHUNK, CHUNK_USIZE, CHUNK_VOLUME, HEIGHT, HEIGHT_USIZE};
 use crate::textures::{block_tile_index, tile_uv, FaceRole};
+use crate::voyage::SurfaceMarker;
 use crate::water::{
     fluid_corner_heights, is_water_replaceable, water_tint, FluidWorld, WATER_TINT_DEPTH,
 };
@@ -168,6 +169,7 @@ pub struct World {
     pub containers: HashMap<BlockPos, Container>,
     pub signs: HashMap<BlockPos, [String; 4]>,
     pub persistent_leaves: HashSet<BlockPos>,
+    pub map_marker: Option<SurfaceMarker>,
     pub smooth_lighting: bool,
     pub light_dirty: HashSet<ChunkKey>,
     detached: Vec<(BlockPos, u8, u8)>,
@@ -186,6 +188,7 @@ impl World {
             containers: HashMap::new(),
             signs: HashMap::new(),
             persistent_leaves: HashSet::new(),
+            map_marker: None,
             smooth_lighting: true,
             light_dirty: HashSet::new(),
             detached: Vec::new(),

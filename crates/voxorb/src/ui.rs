@@ -171,6 +171,7 @@ fn render_game_ui(
     }
     if modal != ActiveModal::Pause {
         ui.confirm_reset_surface = false;
+        ui.confirm_hostile_spawn = false;
     }
     if modal != ActiveModal::SurfaceMap {
         world_map.close();
@@ -199,7 +200,7 @@ fn render_game_ui(
         ActiveModal::Sign { pos } => draw_sign_modal(ctx, &mut session, &mut ui, pos),
         ActiveModal::StarMap => draw_star_map_modal(ctx, &mut session, &mut ui),
         ActiveModal::SurfaceMap => {
-            if world_map.show(ctx, &session, settings.show_map_markers) {
+            if world_map.show(ctx, &mut session, &mut ui, settings.show_map_markers) {
                 ui.modal = ActiveModal::None;
             }
         }

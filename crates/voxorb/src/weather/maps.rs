@@ -144,6 +144,29 @@ impl Chart {
         );
         IVec2::new(x.floor() as i32, z.floor() as i32)
     }
+
+    /// Projects a world point onto normalized chart coordinates. Returns `None`
+    /// for the antipode where the azimuthal projection is undefined.
+    pub(crate) fn project(self, wx: f32, wz: f32) -> Option<Vec2> {
+        let size = self.size as f64;
+        let origin = surface_point(self.origin.x as f64, self.origin.y as f64, size);
+        let frame = surface_frame(origin.x, origin.z, size, None);
+        let target = surface_point(wx as f64, wz as f64, size);
+        let n = surface_frame(target.x, target.z, size, None).normal;
+        let east = frame.east.dot(n);
+        let up = frame.normal.dot(n);
+        let south = frame.south.dot(n);
+        let angle = up.clamp(-1.0, 1.0).acos();
+        let horiz = east.hypot(south);
+        if angle < 1e-6 {
+            return Some(Vec2::splat(0.5));
+        }
+        if horiz < 1e-6 {
+            return None;
+        }
+        let dir = Vec2::new((east / horiz) as f32, (south / horiz) as f32);
+        Some(Vec2::splat(0.5) + dir * (angle as f32 / self.angle()) * Vec2::new(1.0, ASPECT))
+    }
 }
 
 /// Renders the terrain albedo using the same north-up chart projection as the weather map.
@@ -465,6 +488,11 @@ mod tests {
                     surface_frame(pos.x as f64, pos.y as f64, chart.size as f64, None).normal;
                 let actual = Vec3::new(actual.x as f32, actual.y as f32, actual.z as f32);
                 assert!(actual.distance(n) < 0.00006);
+                let projected = chart.project(pos.x as f32, pos.y as f32).unwrap();
+                assert!(
+                    projected.distance(uv) < 0.002,
+                    "{uv:?} -> {pos:?} -> {projected:?}"
+                );
                 let d = (uv - 0.5) * Vec2::new(1., 1. / ASPECT) * chart.span;
                 let angle = n.cross(basis.y_axis).length().atan2(n.dot(basis.y_axis));
                 assert!(
@@ -472,5 +500,13 @@ mod tests {
                 );
             }
         }
+        let chart = Chart {
+            seed: 12345,
+            size: 153600,
+            origin: Vec2::ZERO,
+            span: 4096.,
+        };
+        assert!(chart.project(0., 0.).unwrap().distance(Vec2::splat(0.5)) < 1e-6);
+        assert!(chart.project(-76800., 0.).is_none());
     }
 }

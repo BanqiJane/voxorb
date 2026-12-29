@@ -37,6 +37,7 @@ pub(crate) fn draw_pause_menu(
                     if u.add_sized([tab_width, 30.0], button).clicked() && ui.pause_tab != tab {
                         ui.pause_tab = tab;
                         ui.confirm_reset_surface = false;
+                        ui.confirm_hostile_spawn = false;
                     }
                 }
             });
@@ -92,6 +93,54 @@ pub(crate) fn draw_pause_menu(
                 }
             });
         });
+    if ui.confirm_hostile_spawn {
+        draw_hostile_spawn_confirm(ctx, settings, ui);
+    }
+}
+
+fn draw_hostile_spawn_confirm(ctx: &egui::Context, settings: &mut GameSettings, ui: &mut UiState) {
+    let frame = egui::Frame::popup(&ctx.style())
+        .inner_margin(16)
+        .corner_radius(10)
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            egui::Color32::from_rgb(68, 86, 108),
+        ));
+    let modal = egui::Modal::new(egui::Id::new("confirm_hostile_spawn"))
+        .frame(frame)
+        .show(ctx, |u| {
+            u.set_width(300.);
+            u.spacing_mut().item_spacing = egui::vec2(8., 7.);
+            u.label(egui::RichText::new("开启敌对生物生成？").size(17.).strong());
+            u.label("默认关闭。开启后夜晚会生成僵尸并主动攻击生存模式玩家。");
+            u.add_space(2.);
+            u.horizontal(|u| {
+                let cancel = u
+                    .add_sized([142., 32.], egui::Button::new("取消"))
+                    .clicked();
+                let confirm = u
+                    .add_sized(
+                        [142., 32.],
+                        egui::Button::new(
+                            egui::RichText::new("确认开启").color(egui::Color32::WHITE),
+                        )
+                        .fill(egui::Color32::from_rgb(158, 71, 50)),
+                    )
+                    .clicked();
+                (cancel, confirm)
+            })
+            .inner
+        });
+    let (cancel, confirm) = modal.inner;
+    if cancel || modal.should_close() {
+        ui.confirm_hostile_spawn = false;
+        return;
+    }
+    if confirm || ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
+        ui.confirm_hostile_spawn = false;
+        settings.spawn_hostile = true;
+        ui.status_toast = Some(("已开启敌对生物生成".to_string(), 2.0));
+    }
 }
 
 fn draw_game(
@@ -140,7 +189,18 @@ fn draw_game(
     });
     u.horizontal(|u| {
         u.checkbox(&mut settings.spawn_passive, "中立生物生成");
-        u.checkbox(&mut settings.spawn_hostile, "敌对生物生成");
+        let mut hostile = settings.spawn_hostile;
+        if u.checkbox(&mut hostile, "敌对生物生成")
+            .on_hover_text("默认关闭。开启前需要确认；开启后夜晚会生成僵尸并主动攻击生存模式玩家。")
+            .changed()
+        {
+            if hostile {
+                ui.confirm_hostile_spawn = true;
+            } else {
+                settings.spawn_hostile = false;
+                ui.confirm_hostile_spawn = false;
+            }
+        }
     });
     u.separator();
     u.horizontal(|u| {
