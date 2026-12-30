@@ -1,5 +1,5 @@
 use voxorb_core::{
-    block_ids::block,
+    block_ids::{block, is_water},
     blocks::block_def,
     galaxy::{Galaxy, MAX_PLANET_SIZE, SIZE_STEP},
     planets::{
@@ -223,6 +223,8 @@ fn freezing_keeps_river_lake_and_ocean_names_distinct() {
 #[test]
 fn swamps_have_shallow_pools_separated_by_mud_banks() {
     for (generation, x0, z0, biome) in [
+        (Generation::CURRENT, 592, 656, "热带沼泽"),
+        (Generation::CURRENT, -1264, 23328, "温带沼泽"),
         (Generation::Continents, 592, 656, "热带沼泽"),
         (Generation::Continents, -1264, 23328, "温带沼泽"),
         (Generation::Legacy, 720, 528, "热带沼泽"),
@@ -242,6 +244,7 @@ fn swamps_have_shallow_pools_separated_by_mud_banks() {
         }
         let mut wet = 0;
         let mut crossings = 0;
+        let (mut leaves, mut flowers) = (0, 0);
         for z in z0 + 1..z0 + 31 {
             for x in x0 + 1..x0 + 31 {
                 let col = world.terrain.column_at(x, z);
@@ -258,19 +261,32 @@ fn swamps_have_shallow_pools_separated_by_mud_banks() {
                 if world.get_block(x, level, z) == block::MANGROVE_ROOTS {
                     continue;
                 }
-                assert_eq!(world.get_block(x, level, z), block::WATER);
+                let water = world.get_block(x, level, z);
+                assert!(matches!(water, block::WATER | block::LOTUS_ROOT));
+                let plant = world.get_block(x, level + 1, z);
+                if water == block::LOTUS_ROOT {
+                    assert!(col.is_swamp_pool());
+                    match plant {
+                        block::LOTUS_LEAF => leaves += 1,
+                        block::LOTUS_FLOWER => flowers += 1,
+                        _ => panic!("missing lotus at {x} {level} {z}"),
+                    }
+                } else {
+                    assert!(!matches!(plant, block::LOTUS_LEAF | block::LOTUS_FLOWER));
+                }
                 wet += 1;
                 for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                     let neighbor = world.get_block(x + dx, level, z + dz);
                     assert!(!voxorb_core::water::is_water_replaceable(neighbor));
                 }
-                if world.get_block(x - 1, level, z) != block::WATER {
+                if !is_water(world.get_block(x - 1, level, z)) {
                     crossings += 1;
                 }
             }
         }
         assert!((180..450).contains(&wet), "{biome}: {wet}/900 wet");
         assert!(crossings > 45, "{biome}: too few separate pools");
+        assert!(flowers > 0 && leaves > flowers && leaves + flowers < wet);
     }
 }
 

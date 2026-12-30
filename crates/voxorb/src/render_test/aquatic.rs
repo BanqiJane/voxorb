@@ -10,6 +10,105 @@ use voxorb_core::{
 
 #[test]
 #[ignore = "requires a graphics adapter and a desktop session"]
+fn desktop_swamp() {
+    let dir = output_directory();
+    println!("Swamp captures: {}", dir.display());
+    let mut app = desktop_scene(&dir);
+    let mut settings = app.world_mut().resource_mut::<GameSettings>();
+    settings.spawn_passive = false;
+    settings.fov_deg = 45.;
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    game.weather_mode = crate::weather::WeatherMode::Clear;
+    game.set_local_hour(13);
+    game.player.set_mode(GameMode::Spectator);
+    (game.player.x, game.player.y, game.player.z) = (601.5, 111., 674.);
+    for cx in 36..=38 {
+        for cz in 41..=43 {
+            game.world.ensure_chunk(cx, cz);
+        }
+    }
+    assert_eq!(game.world.get_block_raw(602, 111, 671), block::LOTUS_LEAF);
+    assert_eq!(game.world.get_block_raw(602, 111, 672), block::LOTUS_FLOWER);
+    app.add_systems(
+        Update,
+        (|mut game: ResMut<GameSession>, mut ui: ResMut<UiState>| {
+            ui.modal = ActiveModal::None;
+            // The pond and lotus are generated. Keep the animals in frame.
+            game.mobs.mobs = [
+                (MobKind::Frog, 602.45, 110.91, 671.48, 2.55),
+                (MobKind::Frog, 600.53, 110.73, 672.45, -2.55),
+                (MobKind::Tadpole, 601.37, 110.68, 672.34, 2.13),
+                (MobKind::Tadpole, 601.07, 110.59, 672.03, -2.16),
+                (MobKind::Tadpole, 601.75, 110.65, 671.96, 1.21),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (kind, x, y, z, yaw))| {
+                let mut m = Mob::new(i as u64 + 500, kind, x, y, z, yaw);
+                m.walk_phase = game.simulation_seconds as f32 * 5.;
+                m
+            })
+            .collect();
+        })
+        .after(crate::input_sim::step_simulation_and_interactions)
+        .before(crate::SceneSync),
+    );
+    app.add_systems(
+        Update,
+        (|mut frame: Local<u32>,
+          mut views: Query<&mut Transform, With<crate::voxel_render::MainCamera>>| {
+            *frame += 1;
+            let (eye, target) = if *frame < 90 {
+                (
+                    Vec3::new(601.05, 112.76, 674.74),
+                    Vec3::new(601.48, 110.94, 672.1),
+                )
+            } else {
+                (
+                    Vec3::new(600.62, 112.25, 673.14),
+                    Vec3::new(602.09, 110.97, 671.89),
+                )
+            };
+            *views.single_mut() = Transform::from_translation(eye).looking_at(target, Vec3::Y);
+        })
+        .after(crate::SceneSync),
+    );
+    app.add_systems(
+        Last,
+        |mut frame: Local<u32>,
+         mut commands: Commands,
+         out: Res<Output>,
+         mut exit: EventWriter<AppExit>| {
+            *frame += 1;
+            let name = match *frame {
+                80 => "pond",
+                115 => "frog",
+                129 => {
+                    exit.send(AppExit::Success);
+                    return;
+                }
+                _ => return,
+            };
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(out.0.join(format!("{name}.png"))));
+        },
+    );
+    assert!(!app.run().is_error());
+    for name in ["pond", "frog"] {
+        let shot = image::open(dir.join(format!("{name}.png")))
+            .unwrap()
+            .into_rgb8();
+        let petals = shot
+            .pixels()
+            .filter(|p| p[0] > 180 && p[1] < 160 && p[2] > 95)
+            .count();
+        assert!(petals > 150, "no lotus petals in {name}");
+    }
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and a desktop session"]
 fn desktop_aquatic() {
     let dir = output_directory();
     println!("Aquatic captures: {}", dir.display());

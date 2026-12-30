@@ -304,6 +304,8 @@ pub struct SurfaceSave {
     pub signs: HashMap<String, [String; 4]>,
     #[serde(default)]
     pub boats: Vec<Boat>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_fish: Vec<crate::mobs::KeptFish>,
     #[serde(default)]
     pub persistent_leaves: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

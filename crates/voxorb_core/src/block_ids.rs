@@ -124,6 +124,9 @@ pub mod block {
     pub const CORAL: u8 = 174;
     pub const FAN_CORAL: u8 = 175;
     pub const WATER_HYACINTH: u8 = 176;
+    pub const LOTUS_ROOT: u8 = 177;
+    pub const LOTUS_LEAF: u8 = 178;
+    pub const LOTUS_FLOWER: u8 = 179;
 }
 
 pub mod item {
@@ -200,13 +203,15 @@ pub mod item {
     pub const WEATHER_FORECASTER: u16 = 259;
     pub const TURTLE_EGG: u16 = 260;
     pub const FISH: u16 = 261;
+    pub const FISH_BUCKET_FIRST: u16 = 262;
+    pub const FISH_BUCKET_LAST: u16 = 273;
 
     pub fn is_tablet(id: u16) -> bool {
         matches!(id, TERRAIN_SCANNER | WEATHER_FORECASTER)
     }
 }
 
-pub const MAX_ITEM_ID: u16 = item::FISH;
+pub const MAX_ITEM_ID: u16 = item::FISH_BUCKET_LAST;
 
 pub const LOG_BLOCKS: [u8; 9] = [
     block::LOG,
@@ -305,7 +310,15 @@ pub fn is_plant_block(id: u8) -> bool {
 pub fn waterlogged(id: u8) -> bool {
     matches!(
         id,
-        block::WATER_GRASS | block::KELP | block::CORAL | block::FAN_CORAL
+        block::WATER_GRASS | block::KELP | block::CORAL | block::FAN_CORAL | block::LOTUS_ROOT
+    )
+}
+
+#[inline]
+pub fn is_floating_plant(id: u8) -> bool {
+    matches!(
+        id,
+        block::WATER_HYACINTH | block::LOTUS_LEAF | block::LOTUS_FLOWER
     )
 }
 
@@ -363,7 +376,7 @@ pub fn leaves_to_sapling(id: u8) -> Option<u8> {
 
 #[inline]
 pub fn is_block_id(id: u16) -> bool {
-    id <= 97 || (164..=block::WATER_HYACINTH as u16).contains(&id)
+    id <= 97 || (164..=block::LOTUS_FLOWER as u16).contains(&id)
 }
 
 #[inline]

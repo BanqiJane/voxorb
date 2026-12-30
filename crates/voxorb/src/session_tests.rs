@@ -530,6 +530,42 @@ fn reversing_a_view_distance_change_keeps_the_surface_covered() {
 }
 
 #[test]
+fn released_fish_follow_their_pond_across_saves_and_world_changes() {
+    use voxorb_core::mobs::FishSpecies;
+    let file = Scratch::new("fish-pond");
+    let opts = file.options();
+    let (mut game, mut settings) = GameSession::bootstrap(&opts).unwrap();
+    let fish = FishSpecies::Clownfish;
+    settings.spawn_passive = false;
+    game.world.set_block(8, 200, 8, block::WATER, 0);
+    assert!(game.mobs.release_fish(&game.world, fish, (8, 200, 8)));
+    game.player
+        .inventory
+        .add(FishSpecies::Herring.bucket(), 1, None);
+    game.save(&settings, &UiState::default()).unwrap();
+    drop(game);
+    let (mut game, _) = GameSession::bootstrap(&opts).unwrap();
+    assert_eq!(
+        game.player
+            .inventory
+            .count_of(FishSpecies::Herring.bucket()),
+        1
+    );
+    assert_eq!(game.mobs.kept_fish().len(), 1);
+    let sys = game.current_system.clone();
+    let home = game.current_body.clone();
+    game.land_on_body(sys.clone(), sys.find_body("p4").unwrap().clone());
+    assert!(game.mobs.kept_fish().is_empty());
+    game.land_on_body(sys, home);
+    assert_eq!(
+        game.mobs
+            .catch_fish(&game.world, [8.5, 202., 8.5], [0., -1., 0.]),
+        Some(fish)
+    );
+    assert!(game.mobs.kept_fish().is_empty());
+}
+
+#[test]
 fn warp_save_resume_switch_and_reset_keep_surfaces_isolated() {
     let file = Scratch::new("warp");
     let opts = file.options();

@@ -438,7 +438,8 @@ fn bucket(m: &mut Model, def: ItemDef) {
         across([6.5, grip, 1.6, 1.6]),
         ASH,
     );
-    if let Some(liquid) = def.bucket_liquid {
+    let fish = voxorb_core::mobs::FishSpecies::from_bucket(def.id);
+    if let Some(liquid) = def.bucket_liquid.or(fish.map(|_| block::WATER)) {
         let (base, glint) = if liquid == block::LAVA {
             (0xff6317, 0xffc635)
         } else {
@@ -448,6 +449,19 @@ fn bucket(m: &mut Model, def: ItemDef) {
         for (x, z) in [(-4., 2.), (1., 5.), (3., -4.)] {
             let patch = upright(16.89, 2.2, 0.55).map(|p| p + vec3(x, 0., z));
             m.cap(patch, glint, false);
+        }
+        if fish.is_some() {
+            let [r, g, b] = def.color;
+            let color = u32::from_be_bytes([0, r, g, b]);
+            m.head(
+                [-7., 18., 2.8, 1.],
+                &[
+                    ([-3., 17., 1., 1.], color),
+                    ([1., 17., 3.5, 2.6], color),
+                    ([5., 17., 3., 2.2], color),
+                    ([7., 17., 1., 1.], color),
+                ],
+            );
         }
     }
 }

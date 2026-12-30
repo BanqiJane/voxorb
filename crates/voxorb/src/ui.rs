@@ -462,7 +462,7 @@ fn draw_hud(
     }
 
     // Name the swimmer under the crosshair without tagging the whole school.
-    if session.player.mode != GameMode::Spectator && session.player.feet_in_water {
+    if session.player.mode != GameMode::Spectator {
         let p = &session.player;
         let look = voxorb_core::perspective::look_vector(p.yaw as f64, p.pitch as f64);
         let dir = [look.x as f32, look.y as f32, look.z as f32];
@@ -1065,16 +1065,23 @@ fn draw_catalog(u: &mut egui::Ui, session: &mut GameSession, ui: &mut UiState) {
                     .min_col_width(0.)
                     .spacing([4., 4.])
                     .show(u, |u| {
-                        for (index, &id) in ids.iter().enumerate() {
-                            if grouped && index % 5 == 0 {
-                                equipment::tool_row_label(u, index / 5);
+                        let mut column = 0;
+                        for &id in &ids {
+                            if grouped && id == voxorb_core::block_ids::item::FISH_BUCKET_FIRST {
+                                u.end_row();
+                                column = 0;
+                            }
+                            if grouped && column == 0 {
+                                equipment::tool_row_label(u, id);
                             }
                             let st = ItemStack::new(id, 1, None);
                             if equipment::catalog_tile(u, &st, equipped == Some(id)).clicked() {
                                 select_catalog_item(session, ui, id);
                             }
-                            if index % 5 == 4 {
+                            column += 1;
+                            if column == 5 {
                                 u.end_row();
+                                column = 0;
                             }
                         }
                     });

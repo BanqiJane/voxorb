@@ -195,6 +195,8 @@ pub fn has_support(id: u8, below: u8) -> bool {
         block::CROP1..=block::CROP3 => below == block::FARMLAND,
         block::CACTUS => matches!(below, block::CACTUS | block::SAND | block::RED_SAND),
         block::WATER_HYACINTH => crate::block_ids::is_water(below),
+        block::LOTUS_LEAF | block::LOTUS_FLOWER => below == block::LOTUS_ROOT,
+        block::LOTUS_ROOT => matches!(below, block::MUD | block::SILT | block::CLAY | block::DIRT),
         block::KELP if below == block::KELP => true,
         _ if crate::block_ids::waterlogged(id) => block_def(below).solid,
         block::REED if below == block::REED => true,
@@ -618,16 +620,24 @@ pub fn block_def(id: u8) -> BlockDef {
             mat: Some(Dirt),
             ..BlockDef::full(id, "粘土", 0.85, [155, 164, 178])
         },
-        block::WATER_HYACINTH => BlockDef {
-            solid: false,
-            transparent: true,
-            cross: true,
-            cross_height: 0.51,
-            opacity: 0,
-            ..BlockDef::full(id, "水浮莲", 0.04, [111, 172, 65])
-        },
-        block::WATER_GRASS | block::KELP | block::CORAL | block::FAN_CORAL => {
+        block::WATER_HYACINTH | block::LOTUS_LEAF | block::LOTUS_FLOWER => {
             let (name, color, height) = match id {
+                block::LOTUS_LEAF => ("莲叶", [62, 153, 83], 0.0),
+                block::LOTUS_FLOWER => ("莲花", [255, 150, 188], 0.31),
+                _ => ("水浮莲", [111, 172, 65], 0.51),
+            };
+            BlockDef {
+                solid: false,
+                transparent: true,
+                cross: true,
+                cross_height: height,
+                opacity: 0,
+                ..BlockDef::full(id, name, 0.04, color)
+            }
+        }
+        block::WATER_GRASS | block::KELP | block::CORAL | block::FAN_CORAL | block::LOTUS_ROOT => {
+            let (name, color, height) = match id {
+                block::LOTUS_ROOT => ("莲藕", [225, 191, 133], 0.897),
                 block::KELP => ("海带", [115, 144, 42], 1.0),
                 block::CORAL => ("鹿角珊瑚", [242, 95, 71], 0.87),
                 block::FAN_CORAL => ("扇珊瑚", [190, 92, 209], 0.95),
@@ -1027,6 +1037,28 @@ pub fn item_def(id: u16) -> Option<ItemDef> {
             food: 2,
             ..ItemDef::simple(id, "鲜鱼", [107, 175, 199])
         },
+        item::FISH_BUCKET_FIRST..=item::FISH_BUCKET_LAST => {
+            use crate::mobs::{mob_spec, FishSpecies::*, MobKind};
+            let fish = crate::mobs::FishSpecies::from_bucket(id)?;
+            let name = match fish {
+                Arowana => "金龙鱼桶",
+                Discus => "七彩神仙鱼桶",
+                Carp => "鲤鱼桶",
+                Perch => "河鲈桶",
+                Grayling => "茴鱼桶",
+                Char => "北极红点鲑桶",
+                Clownfish => "小丑鱼桶",
+                Tang => "蓝倒吊桶",
+                Mackerel => "鲭鱼桶",
+                SeaBass => "海鲈桶",
+                Cod => "鳕鱼桶",
+                Herring => "鲱鱼桶",
+            };
+            ItemDef {
+                bucket: true,
+                ..ItemDef::simple(id, name, mob_spec(MobKind::Fish(fish)).color)
+            }
+        }
         item::GOOSE_EGG => ItemDef {
             food: 3,
             ..ItemDef::simple(id, "鹅蛋", [244, 240, 228])

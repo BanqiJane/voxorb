@@ -12,6 +12,7 @@ const PEARL: u32 = 0xfff3d4;
 enum Joint {
     Body,
     Tail,
+    HindLeg(f32),
     Fluke,
     Flipper(f32),
     Tentacles(f32),
@@ -56,9 +57,15 @@ impl Model {
     pub fn animate(&self, m: &Mob, rig: &MobRig, tf: &mut Query<&mut Transform>) {
         let phase = m.walk_phase;
         let wave = phase.sin();
-        let fish = matches!(m.kind, MobKind::Fish(_));
+        let fish = matches!(m.kind, MobKind::Fish(_) | MobKind::Tadpole);
         if let Ok(mut root) = tf.get_mut(rig.root) {
-            let pitch = if m.on_ground { 0. } else { -m.vy * 0.18 };
+            let pitch = if m.on_ground {
+                0.
+            } else if m.kind == MobKind::Frog {
+                (-m.vy * 0.055).clamp(-0.36, 0.36)
+            } else {
+                -m.vy * 0.18
+            };
             root.rotation *= Quat::from_rotation_x(pitch)
                 * Quat::from_rotation_y(if fish { wave * 0.095 } else { 0. })
                 * Quat::from_rotation_z(if m.on_ground { 0. } else { wave * 0.045 });
@@ -70,6 +77,14 @@ impl Model {
             part.rotation = match *joint {
                 Joint::Body => continue,
                 Joint::Tail => Quat::from_rotation_y(0.55 * (phase - 0.9).sin()),
+                Joint::HindLeg(s) => {
+                    let kick = if m.on_ground {
+                        0.
+                    } else {
+                        (m.vy * 0.16).clamp(0., 1.) + 0.16 * (1. + wave)
+                    };
+                    Quat::from_rotation_x(kick * 0.94) * Quat::from_rotation_y(s * kick * 0.22)
+                }
                 Joint::Fluke => Quat::from_rotation_x(0.29 * wave),
                 Joint::Flipper(s) => {
                     Quat::from_rotation_y(s * 0.29 * wave)
@@ -89,7 +104,7 @@ pub(super) fn models(meshes: &mut Assets<Mesh>) -> HashMap<MobKind, Model> {
     FishSpecies::ALL
         .into_iter()
         .map(Fish)
-        .chain([SeaTurtle, Squid, Dolphin, Whale])
+        .chain([SeaTurtle, Squid, Dolphin, Whale, Tadpole, Frog])
         .map(|kind| {
             let spec = mob_spec(kind);
             let mut model = Model::default();
@@ -108,6 +123,8 @@ pub(super) fn models(meshes: &mut Assets<Mesh>) -> HashMap<MobKind, Model> {
             };
             let body = match kind {
                 Fish(f) => fish(f, &mut add),
+                Frog => frog(&mut add),
+                Tadpole => tadpole(&mut add),
                 Squid => squid(&mut add),
                 SeaTurtle => turtle(&mut add),
                 Dolphin | Whale => cetacean(kind == Whale, &mut add),
@@ -215,6 +232,53 @@ fn fish(f: FishSpecies, add: &mut Add) -> Sculpt {
         tail.block([0., 13. * s, -21.], [4., 6., 4.], stripe);
     }
     add(tail, [0., 23., -26.], Joint::Tail);
+    body
+}
+
+fn tadpole(add: &mut Add) -> Sculpt {
+    let mut body = Sculpt::default();
+    body.bevel([0., 7., 7.], [15., 13., 18.], 4., 0x373039);
+    body.bevel([0., 10., 7.], [13., 8., 14.], 3., 0x57493b);
+    body.bevel([0., 3., 8.], [11., 4., 12.], 1.5, 0x958162);
+    eye(&mut body, [6., 9., 11.], 4.5);
+    let mut tail = Sculpt::default();
+    tail.bevel([0., 0., -7.], [3., 9., 15.], 1., 0x98794c);
+    tail.bevel([0., 0., -6.], [4., 5., 14.], 1., 0x453939);
+    tail.bevel([0., 1., -15.], [2., 5., 7.], 0.8, 0x75573b);
+    add(tail, [0., 7., 0.], Joint::Tail);
+    body
+}
+
+fn frog(add: &mut Add) -> Sculpt {
+    let mut body = Sculpt::default();
+    let green = 0x77bc42;
+    let moss = 0x468336;
+    body.bevel([0., 14., -5.], [34., 24., 33.], 7., moss);
+    body.bevel([0., 18., -4.], [31., 20., 30.], 6., green);
+    body.bevel([0., 12., 10.], [34., 17., 26.], 5., 0xf2e7a1);
+    body.bevel([0., 22., 12.], [39., 17., 26.], 5., green);
+    body.block([0., 17., 25.], [26., 1.6, 1.], 0x344228);
+    for s in SIDES {
+        // Raised eyes, gold irises and a pair of nostrils above the smile.
+        body.bevel([s * 12., 30., 13.], [14., 16., 15.], 4., moss);
+        body.bevel([s * 12., 31., 16.], [12., 12., 12.], 3., 0xffcf50);
+        body.bevel([s * 12., 31., 21.], [10., 7., 4.], 1.7, INK);
+        body.block([s * 10., 33., 23.], [2.6, 2.5, 1.], 0xfffcdb);
+        body.block([s * 6., 24., 25.], [2.5, 2., 1.2], moss);
+        body.block([s * 15., 18., 24.], [4., 1.6, 1.5], 0x344228);
+        body.block([s * 7., 28., -5.], [5., 1.6, 7.], moss);
+        body.block([s * 4., 28., -12.], [4., 1.6, 3.], moss);
+        body.bevel([s * 15., 9., 8.], [8., 15., 9.], 2., 0x90ca43);
+        body.bevel([s * 16., 2., 12.], [11., 4., 12.], 1., 0xb2d857);
+        for i in -1..=1 {
+            body.block([s * 16. + i as f32 * 4., 1.5, 19.], [2., 3., 6.], 0xf5c74e);
+        }
+        let mut leg = Sculpt::default();
+        leg.bevel([s * 3., -2., 2.], [15., 16., 22.], 4., moss);
+        leg.bevel([s * 6., -8., -4.], [9., 9., 23.], 3., green);
+        leg.bevel([s * 6., -11., -7.], [11., 4., 20.], 1., 0xb2d857);
+        add(leg, [s * 15., 13., -9.], Joint::HindLeg(s));
+    }
     body
 }
 

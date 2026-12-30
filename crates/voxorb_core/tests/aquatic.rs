@@ -1,7 +1,7 @@
 use voxorb_core::{
     block_ids::{block, is_water, item, waterlogged},
     galaxy::Galaxy,
-    mobs::{FishSpecies, MobKind, MobManager},
+    mobs::{mob_spec, FishSpecies, MobKind, MobManager, TADPOLE_GROWTH_SECONDS},
     planets::{ClimateZone, PlanetTerrain, WaterBody},
     player::{MoveInput, PlayerState, SwimMode},
     shapes::BlockAccess,
@@ -375,6 +375,9 @@ fn saved_edits_take_precedence_over_new_growth_and_items_round_trip() {
         item::FISH,
         block::WATER_HYACINTH as u16,
         block::KELP as u16,
+        block::LOTUS_ROOT as u16,
+        block::LOTUS_LEAF as u16,
+        block::LOTUS_FLOWER as u16,
     ];
     for id in items {
         p.inventory.add(id, 2, None);
@@ -419,4 +422,181 @@ fn harvesting_a_source_releases_its_plant_and_floating_rosette() {
         w.take_detached().iter().map(|a| a.1).collect::<Vec<_>>(),
         [block::WATER_GRASS, block::WATER_HYACINTH]
     );
+}
+
+#[test]
+fn lotus_planting_and_cutting_preserve_the_source() {
+    use voxorb_core::player::{raycast_block, raycast_source};
+    let mut w = pool();
+    let y = w.terrain.config.sea_level;
+    w.set_block(8, y - 1, 8, block::MUD, 0);
+    let mut p = PlayerState::new([8.5, y as f32 + 1., 8.5]);
+    let eye = p.eye_pos();
+    let down = [0., -1., 0.];
+    for pad in [block::LOTUS_LEAF, block::LOTUS_FLOWER] {
+        let floor = raycast_block(&w, eye, down, 5.).unwrap();
+        let source = raycast_source(&w, eye, down, 5.).unwrap();
+        p.inventory.add(pad as u16, 1, None);
+        assert!(!p.interact_or_place(&mut w, source, false));
+        p.inventory.add(block::LOTUS_ROOT as u16, 1, None);
+        p.selected_slot = 1;
+        assert!(p.interact_or_place(&mut w, floor, false));
+        p.selected_slot = 0;
+        assert!(p.interact_or_place(&mut w, source, false));
+        assert_eq!(w.get_block(8, y + 1, 8), pad);
+        assert_eq!(raycast_source(&w, eye, down, 5.).unwrap().by, y);
+        w.set_block(8, y, 8, block::WATER, 0);
+        assert_eq!(w.take_detached(), [((8, y + 1, 8), pad, 0)]);
+        assert_eq!(w.get_block(8, y + 1, 8), block::AIR);
+    }
+}
+
+#[test]
+fn frogs_and_tadpoles_spawn_in_loaded_swamp_pools() {
+    let mut w = home();
+    for (x, z) in [(608, 672), (-1248, 23344)] {
+        for i in x / 16 - 1..=x / 16 + 1 {
+            for j in z / 16 - 1..=z / 16 + 1 {
+                w.ensure_chunk(i, j);
+            }
+        }
+        let mut mobs = MobManager::new(814);
+        mobs.spawn_passive = false;
+        mobs.initial_spawn(&w, x as f32, z as f32);
+        assert!(mobs.mobs.is_empty());
+        mobs.spawn_passive = true;
+        mobs.initial_spawn(&w, x as f32, z as f32);
+        for kind in [MobKind::Tadpole, MobKind::Frog] {
+            let mut seen = false;
+            for m in mobs.mobs.iter().filter(|m| m.kind == kind) {
+                let (i, j, k) = (m.x.floor() as i32, m.y.floor() as i32, m.z.floor() as i32);
+                assert!(w.terrain.column_at(i, k).is_swamp_pool());
+                assert!(is_water(w.get_block(i, j, k)));
+                seen = true;
+            }
+            assert!(seen, "missing {kind:?} at {x} {z}");
+        }
+    }
+}
+
+fn one_block_pond() -> World {
+    let mut w = home();
+    let mut data = vec![block::AIR; CHUNK_VOLUME];
+    for i in 0..256 {
+        data[119 * 256 + i] = block::MUD;
+        data[120 * 256 + i] = block::MUD;
+    }
+    data[Chunk::idx(8, 120, 8)] = block::WATER;
+    w.insert_generated_chunk((0, 0), data);
+    w
+}
+
+#[test]
+fn tadpole_grows_in_water_then_hops_onto_the_bank() {
+    let mut w = one_block_pond();
+    let mut p = PlayerState::new([8., 121., 8.]);
+    let mut mobs = MobManager::new(31);
+    mobs.spawn_passive = false;
+    let id = mobs.spawn_mob(MobKind::Tadpole, 8.5, 120.45, 8.5);
+    w.set_block(8, 120, 8, block::AIR, 0);
+    for _ in 0..50 {
+        mobs.update(&w, &mut p, false, 0.1);
+    }
+    w.set_block(8, 120, 8, block::LOTUS_ROOT, 0);
+    for _ in 0..(TADPOLE_GROWTH_SECONDS * 10.) as usize - 1 {
+        assert!(mobs.update(&w, &mut p, false, 0.1).is_empty());
+        let m = &mobs.mobs[0];
+        assert_eq!(m.kind, MobKind::Tadpole);
+        assert!((8.18..=8.82).contains(&m.x) && (8.18..=8.82).contains(&m.z));
+        assert!((120.0..120.74).contains(&m.y));
+    }
+    let mut landed = false;
+    for _ in 0..70 {
+        mobs.update(&w, &mut p, false, 0.05);
+        assert_eq!(mobs.mobs.len(), 1);
+        let m = &mobs.mobs[0];
+        if m.on_ground && m.y >= 121. {
+            assert_eq!(m.id, id);
+            assert_eq!(m.kind, MobKind::Frog);
+            assert_eq!(m.hp, mob_spec(MobKind::Frog).hp);
+            landed = true;
+            break;
+        }
+    }
+    assert!(landed);
+}
+
+#[test]
+fn natural_fish_can_spawn_in_a_single_layer_of_river_or_sea_water() {
+    let mut w = home();
+    for (x, body) in [(-136, WaterBody::Fresh), (-340, WaterBody::Marine)] {
+        let z = -1000;
+        let col = w.terrain.column_at(x, z);
+        assert_eq!(col.water_body(), Some(body));
+        assert_eq!(col.under_water_depth, 1);
+        let ((cx, cz), _, _) = World::chunk_of(x, z);
+        // Only load the one-deep cells near the player.
+        for cx in cx - 1..=cx + 1 {
+            for cz in cz - 1..=cz + 1 {
+                let mut data = vec![block::AIR; CHUNK_VOLUME];
+                for i in 0..16 {
+                    for k in 0..16 {
+                        let c = w.terrain.column_at(cx * 16 + i, cz * 16 + k);
+                        if c.under_water_depth == 1 && c.water_body() == Some(body) {
+                            data[Chunk::idx(i as usize, (c.height + 1) as usize, k as usize)] =
+                                block::WATER;
+                        }
+                    }
+                }
+                w.insert_generated_chunk((cx, cz), data);
+            }
+        }
+        let mut mobs = MobManager::new(714);
+        // A narrow shoreline can be missed by a single random spawn pass.
+        for _ in 0..16 {
+            mobs.initial_spawn(&w, x as f32, z as f32);
+            if !mobs.mobs.is_empty() {
+                break;
+            }
+        }
+        assert!(!mobs.mobs.is_empty(), "missing fish at {x}");
+        assert!(mobs
+            .mobs
+            .iter()
+            .all(|m| matches!(m.kind, MobKind::Fish(species)
+            if FishSpecies::native(body, col.climate).contains(&species))));
+    }
+}
+
+#[test]
+fn every_fish_can_be_kept_and_recaptured_in_one_source_block() {
+    let w = one_block_pond();
+    for fish in FishSpecies::ALL {
+        let mut mobs = MobManager::new(62);
+        mobs.spawn_passive = false;
+        assert_eq!(FishSpecies::from_bucket(fish.bucket()), Some(fish));
+        assert!(!mobs.release_fish(&w, fish, (7, 120, 8)));
+        assert!(mobs.release_fish(&w, fish, (8, 120, 8)));
+        assert!(!mobs.release_fish(&w, fish, (8, 120, 8)));
+        let mut p = PlayerState::new([8., 121., 8.]);
+        let old_yaw = mobs.mobs[0].yaw;
+        for _ in 0..300 {
+            mobs.update(&w, &mut p, false, 0.05);
+            let m = &mobs.mobs[0];
+            let spec = mob_spec(m.kind);
+            let r = spec.width * 0.5;
+            assert!((8. + r..=9. - r).contains(&m.x) && (8. + r..=9. - r).contains(&m.z));
+            assert!(m.y >= 120. && m.y + spec.height <= 120.889);
+        }
+        assert_ne!(mobs.mobs[0].yaw, old_yaw);
+        p.x = 200.;
+        mobs.update(&w, &mut p, false, 0.05);
+        let saved = serde_json::to_string(&mobs.kept_fish()).unwrap();
+        let mut loaded = MobManager::new(1);
+        loaded.restore_fish(&serde_json::from_str::<Vec<_>>(&saved).unwrap());
+        let m = &loaded.mobs[0];
+        let eye = [m.x, 122., m.z];
+        assert_eq!(loaded.catch_fish(&w, eye, [0., -1., 0.]), Some(fish));
+        assert!(loaded.kept_fish().is_empty());
+    }
 }

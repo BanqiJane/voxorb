@@ -297,6 +297,9 @@ impl GameSession {
         let mut mobs = MobManager::new((current_body.seed as u32) ^ 0x55aa_1357);
         mobs.spawn_passive = settings.spawn_passive;
         mobs.spawn_hostile = settings.spawn_hostile;
+        if let Some(ss) = saved {
+            mobs.restore_fish(&ss.kept_fish);
+        }
         if settings.spawn_passive {
             mobs.initial_spawn(&world, player.x, player.z);
         }
@@ -805,6 +808,7 @@ impl GameSession {
         p.cancel_mining();
         p.on_ground = false;
         if let Some(ss) = saved {
+            self.mobs.restore_fish(&ss.kept_fish);
             ss.restore_pose(p, self.current_body.size_blocks);
             if p.y as f64 >= HANDOFF_ALTITUDE {
                 p.y = (HANDOFF_ALTITUDE - 2.0) as f32;
@@ -918,12 +922,13 @@ impl GameSession {
     fn record_surface(&mut self) {
         if self.scene == SceneMode::Surface {
             let key = VoyageStore::surface_key(&self.surface_id.0, &self.surface_id.1);
-            let saved = SurfaceSave::capture(
+            let mut saved = SurfaceSave::capture(
                 &self.world,
                 &self.boats,
                 &self.player,
                 self.simulation_seconds,
             );
+            saved.kept_fish = self.mobs.kept_fish();
             self.store
                 .galaxies
                 .get_mut(&self.galaxy.seed.to_string())

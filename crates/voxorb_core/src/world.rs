@@ -1,7 +1,8 @@
 //! Voxel world, chunk lifecycle, 0..15 sky+block BFS lighting, and smooth+AO meshing.
 
 use crate::block_ids::{
-    block, is_leaves_block, is_log_block, is_sapling_block, is_water, waterlogged,
+    block, is_floating_plant, is_leaves_block, is_log_block, is_sapling_block, is_water,
+    waterlogged,
 };
 use crate::blocks::{block_def, has_support, light_emit, light_opacity};
 use crate::container::Container;
@@ -18,10 +19,11 @@ use crate::textures::{block_tile_index, tile_uv, FaceRole};
 use crate::trees::{Foliage, GeneratedChunk, TreePart};
 use crate::voyage::SurfaceMarker;
 use crate::water::{
-    fluid_corner_heights, is_water_replaceable, water_tint, FluidWorld, WATER_TINT_DEPTH,
+    fluid_corner_heights, is_water_replaceable, water_tint_over, FluidWorld, WATER_TINT_DEPTH,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
+mod lotus;
 mod regions;
 use regions::RegionMask;
 pub use regions::{RegionLanding, RegionVisits};
@@ -295,7 +297,7 @@ impl World {
                 for above in y as usize + 1..HEIGHT_USIZE {
                     let i = Chunk::idx(lx as usize, above, lz as usize);
                     let id = data[i];
-                    if !(waterlogged(id) || id == block::WATER_HYACINTH)
+                    if !(waterlogged(id) || is_floating_plant(id))
                         || has_support(id, data[i - CHUNK_USIZE * CHUNK_USIZE])
                     {
                         break;
@@ -1252,13 +1254,11 @@ impl World {
             let b = self.get_block_raw(wx, y, wz);
             // A spring or curtain can be higher than sea level. Do not
             // continue down through the water and land in a cave below it.
-            if is_water(b)
-                && matches!(
-                    self.get_block_raw(wx, y + 1, wz),
-                    block::AIR | block::WATER_HYACINTH
-                )
-            {
-                return (wx as f32 + 0.5, (y + 2) as f32, wz as f32 + 0.5);
+            if is_water(b) {
+                let above = self.get_block_raw(wx, y + 1, wz);
+                if above == block::AIR || is_floating_plant(above) {
+                    return (wx as f32 + 0.5, (y + 2) as f32, wz as f32 + 0.5);
+                }
             }
             let def = block_def(b);
             if def.solid && !def.foliage {
@@ -1469,29 +1469,35 @@ impl World {
                     if def.cross {
                         let [u0, v0, u1, v1] = tile_uv(block_tile_index(id, FaceRole::Side));
                         let (sl, bl) = self.get_light(wx, wy, wz);
+                        let light = voxel_light(sl as f32 / 15., bl as f32 / 15., def.light);
                         let col = tint(0.95, 1.0);
                         let h = def.cross_height;
                         let fx = wx as f32;
-                        let floating = id == block::WATER_HYACINTH;
+                        let floating = is_floating_plant(id);
                         let fy = wy as f32 - if floating { 0.10 } else { 0. };
                         let fz = wz as f32;
                         let uvs = [[u0, v1], [u1, v1], [u0, v0], [u1, v0]];
                         let inset = if is_sapling_block(id) { 0.04 } else { 0.12 };
                         let far = 1.0 - inset;
                         // Two crossed diagonals (rendered via main-atlas alpha-cutout material with cull_mode: None)
-                        for &(p0, p1) in &[
-                            ([fx + inset, fy, fz + inset], [fx + far, fy, fz + far]),
-                            ([fx + far, fy, fz + inset], [fx + inset, fy, fz + far]),
-                        ] {
-                            let q1 = [p0, p1, [p0[0], fy + h, p0[2]], [p1[0], fy + h, p1[2]]];
-                            out.cutout.light.extend(
-                                [voxel_light(sl as f32 / 15.0, bl as f32 / 15.0, def.light); 4],
-                            );
-                            out.cutout
-                                .push_quad(q1, [0.0, 1.0, 0.0], uvs, [col; 4], false);
+                        if h > 0. {
+                            for &(p0, p1) in &[
+                                ([fx + inset, fy, fz + inset], [fx + far, fy, fz + far]),
+                                ([fx + far, fy, fz + inset], [fx + inset, fy, fz + far]),
+                            ] {
+                                let q1 = [p0, p1, [p0[0], fy + h, p0[2]], [p1[0], fy + h, p1[2]]];
+                                out.cutout.light.extend([light; 4]);
+                                out.cutout
+                                    .push_quad(q1, [0.0, 1.0, 0.0], uvs, [col; 4], false);
+                            }
                         }
-                        if floating {
-                            // Rosette lying flat on the water and a pair of flowering stalks.
+                        if matches!(
+                            id,
+                            block::LOTUS_ROOT | block::LOTUS_FLOWER | block::LOTUS_LEAF
+                        ) {
+                            out.cutout.lotus(id, [fx, fy, fz], light);
+                        } else if floating {
+                            // The pad sits just above the source surface (8/9).
                             let [a, b, c, d] = tile_uv(block_tile_index(id, FaceRole::Top));
                             let points = [
                                 [fx, fy, fz + 1.],
@@ -1499,9 +1505,7 @@ impl World {
                                 [fx, fy, fz],
                                 [fx + 1., fy, fz],
                             ];
-                            out.cutout
-                                .light
-                                .extend([voxel_light(sl as f32 / 15., bl as f32 / 15., 0); 4]);
+                            out.cutout.light.extend([light; 4]);
                             out.cutout.push_quad(
                                 points,
                                 [0., 1., 0.],
@@ -1773,7 +1777,7 @@ impl World {
                             {
                                 depth += 1;
                             }
-                            let tint = water_tint(depth);
+                            let tint = water_tint_over(depth, sample(wx, wy - depth, wz).0);
                             for color in &mut cols {
                                 for (channel, factor) in color.iter_mut().zip(tint) {
                                     *channel *= factor;

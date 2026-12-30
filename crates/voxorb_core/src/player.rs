@@ -1068,7 +1068,7 @@ impl PlayerState {
         {
             return false;
         }
-        if bid == block::WATER_HYACINTH
+        if crate::block_ids::is_floating_plant(bid)
             && (existing != block::AIR || world.get_meta(px, py - 1, pz) != 0)
         {
             return false;

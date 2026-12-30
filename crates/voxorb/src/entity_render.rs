@@ -305,6 +305,8 @@ fn spawn_mob_rig(
 
     match kind {
         MobKind::Fish(_)
+        | MobKind::Tadpole
+        | MobKind::Frog
         | MobKind::Squid
         | MobKind::SeaTurtle
         | MobKind::Dolphin
@@ -627,6 +629,9 @@ fn sync_mob_models(
     let mut alive_ids = HashSet::with_capacity(session.mobs.mobs.len());
 
     for m in &session.mobs.mobs {
+        if (m.x - session.player.x).hypot(m.z - session.player.z) > 80. {
+            continue;
+        }
         alive_ids.insert(m.id);
         // A planet change starts a new ID sequence.
         if store

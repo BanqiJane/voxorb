@@ -3,6 +3,9 @@ use crate::block_ids::block;
 use crate::shapes::{ChestPair, FACING_DIRS};
 
 pub const TILE_PX: usize = 16;
+pub const LOTUS_CENTER: u8 = 207;
+pub const LOTUS_PETAL: u8 = 208;
+pub const LOTUS_RHIZOME: u8 = 209;
 pub const ATLAS_TILES_X: usize = 16;
 pub const ATLAS_TILES_Y: usize = 16;
 pub const ATLAS_WIDTH: usize = TILE_PX * ATLAS_TILES_X; // 256
@@ -31,7 +34,8 @@ pub fn tile_uv(tile_idx: u8) -> [f32; 4] {
 pub fn block_tile_index(id: u8, role: FaceRole) -> u8 {
     use FaceRole::*;
     match (id, role) {
-        (block::WATER_HYACINTH, Top) => 177,
+        (block::WATER_HYACINTH, Top) => 206,
+        (block::LOTUS_FLOWER, Top) => block::LOTUS_LEAF,
         (block::GRASS, Top) => 180,
         (block::GRASS | block::SAVANNA_GRASS | block::PODZOL, Bottom) => block::DIRT,
         (block::LOG, Top | Bottom) => 181,

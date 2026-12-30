@@ -19,11 +19,16 @@ pub enum WaterBody {
 }
 
 impl ColumnSample {
+    pub fn is_swamp_pool(&self) -> bool {
+        self.under_water_depth == 1 && matches!(self.biome_name, "热带沼泽" | "温带沼泽")
+    }
+
     pub fn water_body(&self) -> Option<WaterBody> {
         if self.under_water_depth <= 0 {
             return None;
         }
         match self.biome_name {
+            _ if self.is_swamp_pool() => Some(WaterBody::Fresh),
             "岩石河床" | "砾石河床" | "泥质河床" | "沙质河床" | "冰封河道" | "冰封湖泊"
             | "山涧" | "瀑布深潭" => Some(WaterBody::Fresh),
             "热带海洋" | "温带海洋" | "冰封海洋" | "深海海盆" | "砾石海床" | "浅海" => {
@@ -114,6 +119,19 @@ impl PlanetTerrain {
         let patch = self.sample_field(x, z, |p, seed| p.scale(0.113).fbm(seed ^ 0x6852, 2));
         let roll = hash2(x, z, self.seed ^ 0x24df);
         let variation = hash2(x, z, self.seed ^ 0xb691);
+        if col.is_swamp_pool() {
+            // One waterlogged rhizome supports either a pad or a flowering pad.
+            let density = self.config.richness.plant_density() + (patch - 0.35).max(0.) * 0.85;
+            if roll < density {
+                data[at(base)] = block::LOTUS_ROOT;
+                data[at(top + 1)] = if variation < 0.30 {
+                    block::LOTUS_FLOWER
+                } else {
+                    block::LOTUS_LEAF
+                };
+            }
+            return;
+        }
         let cold = col.climate == ClimateZone::Frigid;
         if fresh && !cold && depth <= 9 && patch > 0.55 && variation < 0.28 {
             data[at(top + 1)] = block::WATER_HYACINTH;

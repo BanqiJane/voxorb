@@ -22,6 +22,7 @@ impl Entry {
         let category = match item_def(id) {
             None => 1,
             Some(_) if item::is_tablet(id) => 2,
+            Some(_) if crate::mobs::FishSpecies::from_bucket(id).is_some() => 2,
             Some(d) if d.armor_slot.is_some() => {
                 alias.push_str(" 装备 防具 盔甲");
                 3
@@ -167,7 +168,8 @@ mod tests {
 
     #[test]
     fn searches_match_materials_aliases_and_sparse_ids() {
-        assert_eq!(search(0, "").len(), 178);
+        assert_eq!(search(0, "").len(), 193);
+        assert_eq!(search(1, "荷叶")[0], block::LOTUS_LEAF as u16);
         assert_eq!(search(2, "平板")[0], item::TERRAIN_SCANNER);
         assert!(search(2, "平板").contains(&item::WEATHER_FORECASTER));
         assert_eq!(search(2, "天气")[0], item::WEATHER_FORECASTER);

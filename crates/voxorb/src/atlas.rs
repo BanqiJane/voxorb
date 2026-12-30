@@ -4,21 +4,22 @@ use crate::weather::Sky;
 use bevy_egui::egui;
 use voxorb_core::block_ids::item;
 use voxorb_core::blocks::{item_def, ToolKind};
-use voxorb_core::textures::{ATLAS_HEIGHT, ATLAS_TILES_X, ATLAS_TILES_Y, ATLAS_WIDTH, TILE_PX};
+use voxorb_core::textures::{ATLAS_HEIGHT, ATLAS_TILES_X, ATLAS_WIDTH, TILE_PX};
 
 const BLOCKS: &[u8] = include_bytes!("../assets/blocks.png");
 const HAND_SPRITES: &[u8] = include_bytes!("../assets/icons.png");
-// Both item sheets use the same ID grid, with an extra row for IDs above 255.
+// Both item sheets use the same ID grid, including IDs above 255.
+const ITEM_ROWS: usize = voxorb_core::block_ids::MAX_ITEM_ID as usize / ATLAS_TILES_X + 1;
 const ICONS: &[u8] = include_bytes!("../assets/inventory.png");
 const ICON_PX: usize = 48;
 const ICON_WIDTH: usize = ATLAS_TILES_X * ICON_PX;
-const ICON_HEIGHT: usize = (ATLAS_TILES_Y + 1) * ICON_PX;
+const ICON_HEIGHT: usize = ITEM_ROWS * ICON_PX;
 const ICON_KEY: &str = "voxorb.item-icons";
 const TOOL_KEY: &str = "voxorb.tool-icons";
 const TOOLS: &[u8] = include_bytes!("../assets/tools.png");
 const TOOL_PX: usize = 96;
 const TOOL_WIDTH: usize = TOOL_PX * 5;
-const TOOL_HEIGHT: usize = TOOL_PX * 6;
+const TOOL_HEIGHT: usize = TOOL_PX * 8;
 const WEATHER: &[u8] = include_bytes!("../assets/weather.png");
 const WEATHER_KEY: &str = "voxorb.weather";
 const SYMBOLS: usize = 11;
@@ -37,7 +38,7 @@ pub fn block_pixels() -> Vec<u8> {
 
 pub fn hand_pixels() -> &'static [u8] {
     static PIXELS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-    PIXELS.get_or_init(|| decode(HAND_SPRITES, ATLAS_WIDTH, ATLAS_HEIGHT + TILE_PX))
+    PIXELS.get_or_init(|| decode(HAND_SPRITES, ATLAS_WIDTH, ITEM_ROWS * TILE_PX))
 }
 
 pub fn load_icons(ctx: &egui::Context) {
@@ -123,8 +124,11 @@ pub fn draw_icon(painter: &egui::Painter, id: u16, rect: egui::Rect) {
     painter.image(texture.id(), rect, uv, egui::Color32::WHITE);
 }
 
-// Rows are wood, stone, iron, diamond, buckets and instruments.
+// The sheet ends with buckets, instruments and live fish buckets.
 pub fn tool_index(id: u16) -> Option<usize> {
+    if (item::FISH_BUCKET_FIRST..=item::FISH_BUCKET_LAST).contains(&id) {
+        return Some(27 + (id - item::FISH_BUCKET_FIRST) as usize);
+    }
     if id == item::TERRAIN_SCANNER {
         return Some(25);
     }
@@ -155,15 +159,10 @@ pub fn tool_index(id: u16) -> Option<usize> {
 }
 
 fn icon_uv(id: u16) -> egui::Rect {
-    // Extended item IDs occupy the extra row and must never be truncated to u8.
+    // Extended item IDs occupy the extra rows and must never be truncated to u8.
     let col = id as usize % ATLAS_TILES_X;
     let row = id as usize / ATLAS_TILES_X;
-    let point = |x, y| {
-        egui::pos2(
-            x as f32 / ATLAS_TILES_X as f32,
-            y as f32 / (ATLAS_TILES_Y + 1) as f32,
-        )
-    };
+    let point = |x, y| egui::pos2(x as f32 / ATLAS_TILES_X as f32, y as f32 / ITEM_ROWS as f32);
     egui::Rect::from_min_max(point(col, row), point(col + 1, row + 1))
 }
 
@@ -175,7 +174,7 @@ mod tests {
     #[test]
     fn tool_sheet_covers_the_entire_tool_catalog() {
         let pixels = decode(TOOLS, TOOL_WIDTH, TOOL_HEIGHT);
-        let mut seen = [false; 27];
+        let mut seen = [false; 27 + voxorb_core::mobs::FishSpecies::ALL.len()];
         for id in voxorb_core::catalog::search(2, "") {
             let tile = tool_index(id).unwrap();
             assert!(!seen[tile], "duplicate icon {id}");

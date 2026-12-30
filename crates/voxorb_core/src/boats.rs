@@ -263,10 +263,8 @@ impl Boat {
         let nx = self.x - yaw.sin() * self.speed * dt;
         let nz = self.z - yaw.cos() * self.speed * dt;
         if let Some(surf) = Self::water_surface_at(world, nx, self.y, nz) {
-            let clear = matches!(
-                world.get_block(nx.floor() as i32, surf.ceil() as i32, nz.floor() as i32),
-                block::AIR | block::WATER_HYACINTH
-            );
+            let above = world.get_block(nx.floor() as i32, surf.ceil() as i32, nz.floor() as i32);
+            let clear = above == block::AIR || crate::block_ids::is_floating_plant(above);
             if (surf - self.y).abs() <= 1.05 && clear && can_move(nx, surf, nz, yaw) {
                 self.x = nx;
                 self.y = surf;

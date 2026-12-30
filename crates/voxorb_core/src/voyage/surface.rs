@@ -129,6 +129,7 @@ impl SurfaceSave {
             forest: world.terrain.forest.snapshot(),
             growing: world.growing.iter().map(|(&p, &tree)| (p, tree)).collect(),
             boats: boats.to_vec(),
+            kept_fish: Vec::new(),
             map_marker: world.map_marker,
             player: Some(SurfacePlayerPose {
                 x,

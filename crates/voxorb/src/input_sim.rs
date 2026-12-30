@@ -10,6 +10,7 @@ use voxorb_core::block_ids::{block, is_sapling_block, item};
 use voxorb_core::blocks::{block_def, item_def, ItemStack, ShapeKind};
 use voxorb_core::boats::Boat;
 use voxorb_core::eclipse::Vec3d;
+use voxorb_core::mobs::FishSpecies;
 use voxorb_core::orbits::{
     body_orientation, body_spin_axis, rotate_around, rotation_angular_speed, solar_day_period,
 };
@@ -709,16 +710,37 @@ pub(crate) fn step_simulation_and_interactions(
                 return;
             }
         }
+        if held == Some(item::IRON_BUCKET_WATER) && !sneak {
+            let s = &mut *session;
+            if let Some(fish) = s.mobs.catch_fish(&s.world, eye, dir) {
+                s.player.inventory.slots[s.player.selected_slot] =
+                    Some(ItemStack::new(fish.bucket(), 1, None));
+                return;
+            }
+        }
+        let fish = held.and_then(FishSpecies::from_bucket);
+        let floating = held
+            .and_then(|id| u8::try_from(id).ok())
+            .is_some_and(voxorb_core::block_ids::is_floating_plant);
         if matches!(
             held,
             Some(item::BOAT | item::WOOD_BUCKET | item::IRON_BUCKET)
-        ) || held == Some(block::WATER_HYACINTH as u16)
+        ) || floating
+            || fish.is_some()
         {
             let Some(mut source) = raycast_source(&session.world, eye, dir, REACH) else {
                 return;
             };
             let (x, y, z) = (source.bx, source.by, source.bz);
-            if held == Some(block::WATER_HYACINTH as u16) {
+            if let Some(species) = fish {
+                let s = &mut *session;
+                if s.mobs.release_fish(&s.world, species, (x, y, z)) {
+                    s.player.inventory.slots[s.player.selected_slot] =
+                        Some(ItemStack::new(item::IRON_BUCKET_WATER, 1, None));
+                } else {
+                    ui.status_toast = Some(("请选择一格空闲的水源放鱼".into(), 1.8));
+                }
+            } else if floating {
                 (source.nx, source.ny, source.nz) = (0, 1, 0);
                 let s = &mut *session;
                 if s.player.interact_or_place(&mut s.world, source, sneak) {

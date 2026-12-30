@@ -90,13 +90,15 @@ cargo run --release -- --debug --seed 88888 --mode creative
 
 生存模式下，眼睛没入水中后显示十颗氧气泡。满氧可潜水约 15 秒，剩两颗时气泡变红，耗尽后每秒损失两点生命。出水后气泡逐颗恢复，回满后自动隐藏。想潜到海沟底部看地形，可以按 **F4** 切换至创造或旁观模式。
 
-鱼群随水域和纬度气候带刷新。游近后将准星对准鱼，可以看到鱼名。捕获鱼可获得能直接食用的鲜鱼。
+鱼群随水域和纬度气候带刷新，一格深的河水或海水也能出现小鱼。靠近后将准星对准鱼，可以看到鱼名。击杀鱼可获得能直接食用的鲜鱼。
 
 | 气候带 | 淡水鱼 | 海鱼 |
 | --- | --- | --- |
 | 热带 | 金龙鱼、七彩神仙鱼 | 小丑鱼、蓝倒吊 |
 | 温带 | 鲤鱼、河鲈 | 鲭鱼、海鲈 |
 | 寒带 | 茴鱼、北极红点鲑 | 鳕鱼、鲱鱼 |
+
+**一格水养鱼**　上表的 12 种鱼都能养在只有一格水源的小池里。手持装水的铁桶，对准鱼按右键捞起活鱼，再对准池中空闲的水源按右键放鱼。放鱼后桶里仍有水。放养的鱼会随星球存档保留，连通的水域里可以游到其他格。创造模式也可以在物品库搜索「鱼桶」。
 
 - **河流**　泥质河床有成片的淤泥和粘土，沙质河床下也有粘土。河底长水草，热带和温带的浅水区能看到开紫花的水浮莲。按 **Esc → 地图与传送 → 山地与水域** 可选泥质、沙质、砾石、岩石河床或冰封河道。
 - **海洋**　沙子和沙砾覆盖大部分海床。水草与海带随水流摆动，热带近海常见鹿角珊瑚和扇珊瑚，温带偶尔能见到扇珊瑚。采掉水下植物或珊瑚会留下水源。海带可以在水中逐节叠种，水浮莲可放在水源表面。
@@ -107,6 +109,15 @@ cargo run --release -- --debug --seed 88888 --mode creative
 ![青屿热带海洋实机截图，渲染测试将动物集中在天然珊瑚区展示](docs/aquatic.png)
 
 [查看水面游泳、潜水和自然生成的河流画面](docs/swimming.png)
+
+### 沼泽水潭
+
+按 **Esc → 地图与传送 → 地貌传送**，在热带或温带选择沼泽。新版青屿（种子 `12345`）的 `(602, 672)` 附近就有一片莲塘。
+
+- **莲**　水下的莲藕扎根在泥底，水面铺着莲叶，部分会开粉色莲花。采走莲藕会留下水源，莲叶或莲花也会掉落。移栽时，先把莲藕种在泥巴、泥土、淤泥或粘土上方的一格水源里，再对准这格水放置莲叶或莲花。
+- **青蛙和蝌蚪**　青蛙会在水面和莲叶上停留，也会跳上泥岸。蝌蚪在水里摆尾游动，累计生长 120 秒后变成青蛙。野生蝌蚪出现时已有不同的生长进度，留在水潭附近通常能在 1～2 分钟内看到它们陆续长大。两者都受「中立生物生成」开关控制。
+
+![青屿热带沼泽实机截图，渲染测试将青蛙和蝌蚪集中在自然生成的莲塘中展示](docs/swamp.png)
 
 ### 旅行者衣橱与地表动物
 
@@ -361,6 +372,7 @@ cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
 cargo test --locked --workspace
 cargo test --locked --release -p voxorb desktop_wardrobe -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_aquatic -- --ignored --nocapture
+cargo test --locked --release -p voxorb desktop_swamp -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_sprint -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_tree_felling -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_tools -- --ignored --nocapture
@@ -369,7 +381,7 @@ cargo test --locked --release -p voxorb desktop_scenes -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_flight -- --ignored --nocapture
 ```
 
-常规单元测试无需图形窗口。最后八条命令分别验证角色装扮与动物、水域生态与游泳、奔跑摆臂与蹲卧动作、树形与倒树动画、工具、天气地图、游戏场景和飞行画面，需要图形桌面。请分开运行各项渲染测试，每个进程只能创建一次窗口事件循环。测试使用独立存档，截图输出至 `target\render-test\<进程号>-<时间戳>\`。
+常规单元测试无需图形窗口。最后九条命令分别验证角色装扮与动物、水域生态与游泳、沼泽莲塘与青蛙、奔跑摆臂与蹲卧动作、树形与倒树动画、工具、天气地图、游戏场景和飞行画面，需要图形桌面。请分开运行各项渲染测试，每个进程只能创建一次窗口事件循环。测试使用独立存档，截图输出至 `target\render-test\<进程号>-<时间戳>\`。
 
 如需测量本机帧率表现，可通过 `VOXORB_BENCH` 指定预设（支持 `low`、`low-far`、`medium`、`high`、`12`、`cap`、`far`、`ground`）：
 

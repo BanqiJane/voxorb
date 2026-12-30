@@ -16,7 +16,7 @@ use voxorb_core::{
     terrain_common::CHUNK,
     textures::{block_tile_index, tile_uv, FaceRole},
     voyage::GraphicsQuality,
-    water::{fluid_top_height, water_tint},
+    water::{fluid_top_height, water_tint_over},
     world::{voxel_light, BlockPos, ChunkMeshData, MeshBuffer},
 };
 
@@ -479,7 +479,7 @@ impl Tile {
                         if lava {
                             [1.0; 4]
                         } else {
-                            water_tint(level - height)
+                            water_tint_over(level - height, id)
                         },
                         fluid,
                     );

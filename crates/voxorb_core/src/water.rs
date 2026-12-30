@@ -17,6 +17,15 @@ pub const LAVA_TICK_MS: u64 = 1500;
 const OPAQUE_DEPTH: i32 = 24;
 pub const WATER_TINT_DEPTH: i32 = 100;
 
+/// Low, green reflections over a muddy pond leave the small swimmers visible.
+pub fn water_tint_over(depth: i32, bed: u8) -> [f32; 4] {
+    if depth == 1 && bed == block::MUD {
+        [0.045, 0.235, 0.175, 0.32]
+    } else {
+        water_tint(depth)
+    }
+}
+
 pub fn water_tint(depth: i32) -> [f32; 4] {
     let t = (depth as f32 / OPAQUE_DEPTH as f32).clamp(0.0, 1.0);
     let shallow = (1.0 - t).powi(2);
@@ -56,9 +65,9 @@ pub fn is_water_replaceable(id: u8) -> bool {
             | block::FERN
             | block::DEAD_BUSH
             | block::REED
-            | block::WATER_HYACINTH
             | block::TORCH
     ) || is_sapling_block(id)
+        || crate::block_ids::is_floating_plant(id)
 }
 
 #[inline]

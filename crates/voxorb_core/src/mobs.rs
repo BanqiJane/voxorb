@@ -1,7 +1,7 @@
 //! Animal and hostile spawning, AI, eggs and combat.
 
 mod aquatic;
-pub use aquatic::FishSpecies;
+pub use aquatic::{FishSpecies, KeptFish};
 
 use crate::block_ids::{block, is_grass_like_block, is_leaves_block, is_log_block, item};
 use crate::blocks::block_def;
@@ -12,6 +12,7 @@ use crate::world::World;
 
 pub const EGG_CHECK_INTERVAL: f32 = 5.0;
 pub const EGG_LAY_CHANCE: f32 = 0.015;
+pub const TADPOLE_GROWTH_SECONDS: f32 = 120.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MobKind {
@@ -27,13 +28,21 @@ pub enum MobKind {
     SeaTurtle,
     Dolphin,
     Whale,
+    Frog,
+    Tadpole,
 }
 
 impl MobKind {
     pub fn is_aquatic(self) -> bool {
         matches!(
             self,
-            Self::Fish(_) | Self::Squid | Self::SeaTurtle | Self::Dolphin | Self::Whale
+            Self::Fish(_)
+                | Self::Squid
+                | Self::SeaTurtle
+                | Self::Dolphin
+                | Self::Whale
+                | Self::Frog
+                | Self::Tadpole
         )
     }
 }
@@ -65,7 +74,7 @@ pub struct MobSpec {
 pub fn mob_spec(kind: MobKind) -> MobSpec {
     use MobKind::*;
     match kind {
-        Fish(_) | Squid | SeaTurtle | Dolphin | Whale => aquatic::spec(kind),
+        Fish(_) | Squid | SeaTurtle | Dolphin | Whale | Frog | Tadpole => aquatic::spec(kind),
         Pig => MobSpec {
             kind,
             name: "猪",
@@ -467,7 +476,11 @@ impl MobManager {
 
             // Despawn far mobs
             if (m.x - player.x).hypot(m.z - player.z) > 80.0 {
-                self.mobs.swap_remove(i);
+                if m.swim.kept {
+                    i += 1;
+                } else {
+                    self.mobs.swap_remove(i);
+                }
                 continue;
             }
 
@@ -526,6 +539,7 @@ impl MobManager {
             // against the swimmer's local length and beam for aiming.
             let beam = match m.kind {
                 MobKind::Fish(_) => hw * 0.38,
+                MobKind::Tadpole => hw * 0.55,
                 MobKind::Squid | MobKind::Dolphin | MobKind::Whale => hw * 0.42,
                 _ => hw,
             };

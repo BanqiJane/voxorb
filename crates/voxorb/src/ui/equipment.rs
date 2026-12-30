@@ -143,8 +143,9 @@ pub(super) fn draw_item_badge(
     }
 }
 
-pub(super) fn tool_row_label(u: &mut Ui, row: usize) {
-    let (label, color) = match row {
+pub(super) fn tool_row_label(u: &mut Ui, id: u16) {
+    let (label, color) = match crate::atlas::tool_index(id).unwrap() / 5 {
+        _ if voxorb_core::mobs::FishSpecies::from_bucket(id).is_some() => ("鱼桶", MINT),
         0 => ("木制", GOLD),
         1 => ("石制", Color32::from_rgb(186, 184, 209)),
         2 => ("铁制", Color32::from_rgb(192, 219, 245)),
@@ -195,6 +196,12 @@ fn tool_action(id: u16) -> Option<String> {
         }
         None if id == voxorb_core::block_ids::item::WEATHER_FORECASTER => {
             return Some("右键查看当地未来 30 天的天气".into())
+        }
+        None if voxorb_core::mobs::FishSpecies::from_bucket(id).is_some() => {
+            return Some("对准水源右键放鱼".into())
+        }
+        None if id == voxorb_core::block_ids::item::IRON_BUCKET_WATER => {
+            return Some("对准鱼右键捕捉，潜行右键倒水".into())
         }
         None if def.bucket_liquid.is_some() => return Some("右键倾倒".into()),
         None if def.can_hold_lava => return Some("可盛水或岩浆".into()),
