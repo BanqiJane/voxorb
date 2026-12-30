@@ -20,7 +20,7 @@ use bevy::{
 use voxorb_core::{
     block_ids::item,
     blocks::light_emit,
-    planet_frame::{smooth_band, SURFACE_DATUM, SURFACE_EYE},
+    planet_frame::{smooth_band, SURFACE_DATUM},
     player::GameMode,
 };
 
@@ -151,7 +151,7 @@ fn emission(id: u16) -> u8 {
 
 fn parameters(session: &GameSession, settings: &GameSettings) -> TerrainParams {
     let p = &session.player;
-    let eye = Vec3::new(p.x, p.y + SURFACE_EYE as f32, p.z);
+    let eye = Vec3::from_array(p.eye_pos());
     let curve = smooth_band(eye.y as f64, 215., 299.) as f32;
     let radius = session.current_body.size_blocks as f32 / std::f32::consts::PI;
     let shadow = CloudProjection::new(session, settings);

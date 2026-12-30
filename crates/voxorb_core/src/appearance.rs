@@ -38,6 +38,8 @@ pub enum Top {
     Hoodie,
     Sailor,
     Suit,
+    SailorUniform,
+    Gakuran,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +47,7 @@ pub enum Bottom {
     Cargo,
     Shorts,
     Skirt,
+    Slacks,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +55,7 @@ pub enum Shoes {
     Boots,
     Trainers,
     HighTops,
+    Loafers,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

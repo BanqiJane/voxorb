@@ -352,6 +352,7 @@ fn color(c: u32) -> Color {
 fn choices<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: &mut T, items: &[(T, &str)]) {
     let options_width = ui.available_width() - 60.;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().button_padding.x = 4.;
         ui.add_sized(
             [52., 35.],
             egui::Label::new(RichText::new(label).color(MUTED)),
@@ -390,6 +391,8 @@ fn clothes(ui: &mut Ui, a: &mut Look) {
             (Top::Hoodie, "连帽衫"),
             (Top::Sailor, "海魂衫"),
             (Top::Suit, "航天服"),
+            (Top::SailorUniform, "水手服"),
+            (Top::Gakuran, "立领服"),
         ],
     );
     choices(
@@ -400,6 +403,7 @@ fn clothes(ui: &mut Ui, a: &mut Look) {
             (Bottom::Cargo, "工装裤"),
             (Bottom::Shorts, "短裤"),
             (Bottom::Skirt, "百褶裙"),
+            (Bottom::Slacks, "直筒裤"),
         ],
     );
     choices(
@@ -410,6 +414,7 @@ fn clothes(ui: &mut Ui, a: &mut Look) {
             (Shoes::Boots, "长靴"),
             (Shoes::Trainers, "运动鞋"),
             (Shoes::HighTops, "高帮鞋"),
+            (Shoes::Loafers, "乐福鞋"),
         ],
     );
     choices(
@@ -533,7 +538,7 @@ fn dye(ui: &mut Ui, a: &mut Look) {
     );
 }
 
-pub(crate) fn styles() -> [(&'static str, Look); 4] {
+pub(crate) fn styles() -> [(&'static str, Look); 6] {
     [
         ("林地行者", Look::default()),
         (
@@ -592,6 +597,46 @@ pub(crate) fn styles() -> [(&'static str, Look); 4] {
                 ..Default::default()
             },
         ),
+        (
+            "日系校服·水手",
+            Look {
+                hat: Hat::None,
+                hair: Hair::Bob,
+                hair_color: 0x322738,
+                eye_color: 0x663f37,
+                freckles: false,
+                top: Top::SailorUniform,
+                bottom: Bottom::Skirt,
+                shoes: Shoes::Loafers,
+                accessory: Accessory::None,
+                gloves: false,
+                fabric: 0xfff9ed,
+                trim: 0xc62f48,
+                pants: 0x23375b,
+                leather: 0x55302d,
+                ..Default::default()
+            },
+        ),
+        (
+            "日系校服·立领",
+            Look {
+                hat: Hat::None,
+                hair: Hair::Crop,
+                hair_color: 0x262334,
+                eye_color: 0x364056,
+                freckles: false,
+                top: Top::Gakuran,
+                bottom: Bottom::Slacks,
+                shoes: Shoes::Loafers,
+                accessory: Accessory::None,
+                gloves: false,
+                fabric: 0x242c40,
+                trim: 0xffc259,
+                pants: 0x242c40,
+                leather: 0x36242a,
+                ..Default::default()
+            },
+        ),
     ]
 }
 
@@ -625,7 +670,7 @@ fn presets(ui: &mut Ui, room: &mut DressingRoom) {
     for row in sets.chunks(2) {
         ui.horizontal(|ui| {
             for &(name, look) in row {
-                let (rect, b) = ui.allocate_exact_size(vec2(width, 42.), Sense::click());
+                let (rect, b) = ui.allocate_exact_size(vec2(width, 36.), Sense::click());
                 ui.painter()
                     .rect_filled(rect, 6, if b.hovered() { EDGE } else { TILE });
                 ui.painter().text(
@@ -644,7 +689,7 @@ fn presets(ui: &mut Ui, room: &mut DressingRoom) {
                     try_on(&mut draft.worn, preset, room.keep_face);
                     room.overwrite = None;
                 }
-                if width > 160. {
+                if width > 180. {
                     for (i, c) in [look.pants, look.trim, look.fabric].into_iter().enumerate() {
                         ui.painter().circle_filled(
                             rect.right_center() - vec2(20. + i as f32 * 15., 0.),
@@ -759,6 +804,16 @@ mod tests {
         click("取消", &mut game, &mut ui);
         assert_eq!(game.player.wardrobe, Wardrobe::default());
         assert_eq!(ui.modal, ActiveModal::None);
+        ui.open_wardrobe(&game);
+        click("套装", &mut game, &mut ui);
+        click("日系校服·立领", &mut game, &mut ui);
+        assert_eq!(ui.dressing.draft.worn.top, Top::Gakuran);
+        click("女", &mut game, &mut ui);
+        click("日系校服·水手", &mut game, &mut ui);
+        assert_eq!(ui.dressing.draft.worn.top, Top::SailorUniform);
+        assert_eq!(ui.dressing.draft.worn.gender, Gender::Female);
+        assert_eq!(ui.dressing.draft.worn.shoes, Shoes::Loafers);
+        click("取消", &mut game, &mut ui);
         ui.open_wardrobe(&game);
         for label in [
             "女",

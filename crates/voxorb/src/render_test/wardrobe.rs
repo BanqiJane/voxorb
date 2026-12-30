@@ -140,6 +140,18 @@ fn position(mut frame: Local<u32>, mut game: ResMut<GameSession>, mut ui: ResMut
         ui.dressing.yaw = -0.66;
         ui.dressing.pose = TryPose::Fly;
     }
+    if *frame == 216 {
+        ui.dressing.select(Tab::Presets);
+        ui.dressing.draft.worn = styles()[4].1;
+        ui.dressing.draft.worn.gender = Gender::Female;
+        ui.dressing.yaw = 0.35;
+        ui.dressing.pose = TryPose::Idle;
+    }
+    if *frame == 244 {
+        ui.dressing.draft.worn = styles()[5].1;
+        ui.dressing.select(Tab::Clothes);
+        ui.dressing.yaw = -0.35;
+    }
     game.player.on_ground = true;
     game.player.vx = 0.;
     game.player.vz = 0.;
@@ -184,7 +196,9 @@ fn capture(
         163 => "dressed",
         190 => "dye",
         212 => "flight",
-        235 => {
+        240 => "sailor-uniform",
+        269 => "gakuran",
+        280 => {
             exit.send(AppExit::Success);
             return;
         }

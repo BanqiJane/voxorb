@@ -31,7 +31,7 @@ use voxorb_core::perspective::{
     perspective_offset, perspective_rotation, unobstructed_distance, Perspective,
     THIRD_PERSON_DISTANCE,
 };
-use voxorb_core::planet_frame::{smooth_band, HANDOFF_ALTITUDE, SURFACE_EYE};
+use voxorb_core::planet_frame::{smooth_band, HANDOFF_ALTITUDE};
 use voxorb_core::player::GameMode;
 use voxorb_core::shapes::{aabb_blocked, BlockAccess, ShapeBox};
 use voxorb_core::terrain_common::CHUNK;
@@ -411,7 +411,7 @@ pub(super) fn sync_camera_and_lighting(
         return;
     }
 
-    let eye_y = session.player.y as f64 + SURFACE_EYE;
+    let eye_y = session.player.eye_y();
     let in_high_sky = eye_y >= ORBITAL_BLEND_START_Y;
     if let Projection::Perspective(p) = &mut *proj {
         p.fov = settings.fov_deg.to_radians();

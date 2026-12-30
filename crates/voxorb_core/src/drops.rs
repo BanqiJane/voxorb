@@ -249,7 +249,7 @@ impl DropManager {
             // Magnetic pickup
             if player.mode != GameMode::Spectator && d.no_pickup <= 0.0 {
                 let dx = player.x - d.x;
-                let dy = (player.y + 0.9) - d.y;
+                let dy = (player.y + player.height() * 0.5) - d.y;
                 let dz = player.z - d.z;
                 let dist = (dx * dx + dy * dy + dz * dz).sqrt();
                 if dist < 1.6 {

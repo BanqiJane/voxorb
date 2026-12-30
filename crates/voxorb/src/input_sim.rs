@@ -5,6 +5,7 @@ use bevy::input::mouse::{MouseMotion, MouseWheel};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, PrimaryWindow, WindowCloseRequested, WindowFocused};
 use std::ops::{Add, Sub};
+use std::time::Duration;
 use voxorb_core::block_ids::{block, is_sapling_block, item};
 use voxorb_core::blocks::{block_def, item_def, ItemStack, ShapeKind};
 use voxorb_core::boats::Boat;
@@ -18,7 +19,7 @@ use voxorb_core::planet_frame::{
     surface_coordinates, surface_height_at_radius, surface_velocity_to_orbit, Pose,
     APPROACH_ALTITUDE, FLIGHT_PITCH_LIMIT, HANDOFF_ALTITUDE, SURFACE_EYE,
 };
-use voxorb_core::player::{raycast_block, raycast_source, GameMode, MoveInput, REACH};
+use voxorb_core::player::{raycast_block, raycast_source, GameMode, MoveInput, Stance, REACH};
 use voxorb_core::shapes::{get_chest_pair, BlockAccess};
 use voxorb_core::space_navigation::{
     moving_sphere_entry_fraction, space_flight_speed, space_planet_entry_radius,
@@ -318,9 +319,66 @@ pub fn return_craft_and_cursor(session: &mut GameSession, ui: &mut UiState) {
     }
 }
 
+/// A held key generates only one tap. Consume the pair on success so a third
+/// press after stopping starts a new walk.
+#[derive(Default)]
+pub(crate) struct SprintGesture {
+    first_tap: Option<Duration>,
+    running: bool,
+}
+
+impl SprintGesture {
+    fn update(&mut self, keys: &ButtonInput<KeyCode>, now: Duration, enabled: bool) -> bool {
+        if !enabled || keys.any_pressed([KeyCode::KeyS, KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            *self = Self::default();
+        } else if keys.just_pressed(KeyCode::KeyW) {
+            self.running = self
+                .first_tap
+                .is_some_and(|t| now.saturating_sub(t) <= Duration::from_millis(300));
+            self.first_tap = (!self.running).then_some(now);
+        }
+        self.running &= keys.pressed(KeyCode::KeyW);
+        self.running
+    }
+}
+
+#[test]
+fn sprint_needs_two_quick_presses_and_ends_on_release_or_menu() {
+    let mut gesture = SprintGesture::default();
+    let mut keys = ButtonInput::default();
+    let mut sample = |ms, down, enabled| {
+        keys.clear();
+        if down {
+            keys.press(KeyCode::KeyW)
+        } else {
+            keys.release(KeyCode::KeyW)
+        }
+        gesture.update(&keys, Duration::from_millis(ms), enabled)
+    };
+    assert!(!sample(0, true, true));
+    assert!(!sample(90, true, true));
+    assert!(!sample(120, false, true));
+    assert!(!sample(400, true, true));
+    assert!(!sample(460, false, true));
+    assert!(sample(520, true, true));
+    assert!(sample(1500, true, true));
+    assert!(!sample(1600, false, true));
+    assert!(!sample(1700, true, true));
+    assert!(!sample(1740, false, false));
+    assert!(!sample(1820, true, true));
+    assert!(!sample(1870, false, true));
+    assert!(sample(1930, true, true));
+    assert!(!sample(1980, true, false));
+    assert!(!sample(2050, true, true));
+}
+
 pub(crate) fn step_simulation_and_interactions(
     time: Res<Time>,
-    (keys, mouse_btn): (Res<ButtonInput<KeyCode>>, Res<ButtonInput<MouseButton>>),
+    (keys, mouse_btn, mut sprint): (
+        Res<ButtonInput<KeyCode>>,
+        Res<ButtonInput<MouseButton>>,
+        Local<SprintGesture>,
+    ),
     mut mouse_motion: EventReader<MouseMotion>,
     mut session: ResMut<GameSession>,
     settings: Res<GameSettings>,
@@ -337,8 +395,25 @@ pub(crate) fn step_simulation_and_interactions(
         }
     }
 
+    let toggle_prone = keys.any_just_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let p = &session.player;
+    let running = sprint.update(
+        &keys,
+        time.elapsed(),
+        ui.modal == ActiveModal::None
+            && session.scene == SceneMode::Surface
+            && !toggle_prone
+            && p.stance == Stance::Standing
+            && !p.flying
+            && p.mode != GameMode::Spectator
+            && p.mounted_boat.is_none()
+            && !p.feet_in_water
+            && !p.feet_in_lava
+            && p.hp > 0,
+    );
     // Pause the world during longer edits and passenger selection.
     if ui.pauses_world() {
+        session.player.sprinting = false;
         session.player.cancel_mining();
         mouse_motion.clear();
         return;
@@ -393,6 +468,9 @@ pub(crate) fn step_simulation_and_interactions(
             strafe: (keys.pressed(KeyCode::KeyD) as i32 - keys.pressed(KeyCode::KeyA) as i32)
                 as f32,
             jump: keys.pressed(KeyCode::Space),
+            sprint: running,
+            toggle_prone,
+            auto_jump: settings.auto_jump,
             descend: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
             boost: keys.pressed(KeyCode::KeyR),
         }
@@ -411,6 +489,7 @@ pub(crate) fn step_simulation_and_interactions(
 
     // Mounted boat control
     if let Some(bidx) = session.player.mounted_boat {
+        session.player.sprinting = false;
         if input.descend {
             session.player.mounted_boat = None;
             session.player.y += 1.1;

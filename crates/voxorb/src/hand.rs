@@ -1,6 +1,7 @@
 //! First-person view model. A separate depth buffer keeps the hand out of the terrain.
 use crate::{
     atlas::hand_pixels,
+    entity_render::view_arm,
     state::{ActiveModal, GameSession, SceneMode, UiState},
     tools::{self, ToolModels},
     voxel_render::{sync_camera_and_lighting, to_bevy_mesh, MainCamera, VoxelMaterials},
@@ -11,7 +12,7 @@ use voxorb_core::{
     block_ids::is_block_id,
     blocks::{block_def, item_def, ToolKind},
     perspective::Perspective,
-    player::GameMode,
+    player::{GameMode, Stance, SPRINT_SPEED, WALK_SPEED},
     textures::{block_tile_index, tile_uv, FaceRole, ATLAS_WIDTH, TILE_PX},
     world::MeshBuffer,
 };
@@ -38,6 +39,7 @@ struct Hand {
     weather_screen: Option<([usize; 4], Handle<Image>)>,
     equip: f32,
     phase: f32,
+    run: f32,
     last_look: Option<Vec2>,
     lag: Vec2,
     flat_material: Handle<StandardMaterial>,
@@ -59,6 +61,9 @@ impl ItemMeshes {
 
 #[derive(Component)]
 struct HandCamera;
+
+#[derive(Component)]
+struct ViewArm;
 
 #[derive(Component)]
 struct HandLight {
@@ -180,20 +185,25 @@ fn setup(
         unlit: true,
         ..default()
     });
-    commands.spawn((
-        Hand {
-            flat_material,
-            ..default()
-        },
-        Mesh3d(meshes.add(tools::glove(default()))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            perceptual_roughness: 0.86,
-            reflectance: 0.17,
-            ..default()
-        })),
-        Visibility::Hidden,
-        RenderLayers::layer(LAYER),
-    ));
+    commands
+        .spawn((
+            Hand {
+                flat_material,
+                ..default()
+            },
+            Transform::IDENTITY,
+            Visibility::Hidden,
+        ))
+        .with_child((
+            ViewArm,
+            Mesh3d(meshes.add(view_arm(default()))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                perceptual_roughness: 0.92,
+                reflectance: 0.09,
+                ..default()
+            })),
+            RenderLayers::layer(LAYER),
+        ));
 }
 
 pub(crate) fn full_block(id: u16) -> bool {
@@ -277,8 +287,7 @@ fn shared_acacia_mesh_uses_bark_on_sides_and_end_grain_on_caps() {
     }
 }
 
-// The fist closes along its local Y axis. Roll it around the bail so the
-// bucket hangs from the fingers and the wrist clears the rim.
+// Roll the grip around the bail so the bucket hangs below the hand.
 fn bucket_wrist() -> Quat {
     Quat::from_rotation_x(0.53) * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
 }
@@ -315,7 +324,8 @@ fn update_hand(
     mut cameras: Query<&mut Camera, With<HandCamera>>,
     (mut meshes, mut materials, mut images): HandAssets,
     mut items: ResMut<ItemMeshes>,
-    mut query: Query<(Entity, &mut Hand, &mut Transform, &mut Visibility)>,
+    mut query: Query<(Entity, &mut Hand, &mut Transform, &mut Visibility), Without<ViewArm>>,
+    mut arms: Query<(&mut Mesh3d, &mut Transform), With<ViewArm>>,
 ) {
     let Ok((root, mut hand, mut transform, mut visible)) = query.get_single_mut() else {
         return;
@@ -336,14 +346,14 @@ fn update_hand(
         *visible = Visibility::Hidden;
         hand.last_look = None;
         hand.lag = Vec2::ZERO;
+        hand.run = 0.;
         return;
     }
+    let (mut arm_mesh, mut arm) = arms.single_mut();
     *visible = Visibility::Inherited;
     if p.wardrobe.worn != hand.look {
         hand.look = p.wardrobe.worn;
-        commands
-            .entity(root)
-            .insert(Mesh3d(meshes.add(tools::glove(hand.look))));
+        *arm_mesh = Mesh3d(meshes.add(view_arm(hand.look)));
     }
     let id = p.inventory.slots[p.selected_slot].as_ref().map(|s| s.id);
     let def = id.and_then(item_def);
@@ -440,16 +450,23 @@ fn update_hand(
     let delta = look - hand.last_look.replace(look).unwrap_or(look);
     let turn = Vec2::new(delta.x.sin(), delta.y);
     hand.lag = (hand.lag * (-14. * dt).exp() + turn * 0.32).clamp_length_max(0.09);
-    let speed = if p.on_ground {
-        p.vx.hypot(p.vz).min(7.0)
+    let speed = if p.on_ground && !p.flying && !p.feet_in_water && !p.feet_in_lava {
+        p.vx.hypot(p.vz).min(SPRINT_SPEED)
     } else {
         0.0
     };
-    hand.phase += speed * 2.3 * dt;
+    let prone = p.prone_amount();
+    hand.phase = (hand.phase + speed * (1.72 + 2. * prone) * dt) % std::f32::consts::TAU;
+    let running = if p.sprinting {
+        (speed / WALK_SPEED).min(1.)
+    } else {
+        0.
+    };
+    hand.run += (running - hand.run) * (1. - (-14. * dt).exp());
     hand.equip = (hand.equip - dt / 0.22).max(0.0);
-    let walk = (speed / 3.0).min(1.0);
-    let bob = hand.phase.sin() * 0.014 * walk + (session.elapsed_secs * 1.8).sin() * 0.0035;
-    let sway = (hand.phase * 0.5).cos() * 0.009 * walk;
+    let walk = (speed / 3.0).min(1.0) * (1. - hand.run);
+    let bob = (hand.phase * 2.).sin() * 0.010 * walk + (session.elapsed_secs * 1.8).sin() * 0.0035;
+    let sway = hand.phase.cos() * 0.012 * walk;
     let airborne = if p.on_ground || p.flying {
         0.
     } else {
@@ -462,6 +479,19 @@ fn update_hand(
     };
     let swing = (p.swing_timer * std::f32::consts::PI).sin().max(0.);
     let strike = swing * swing;
+    // Fold the elbow and pump the fist inward on the forward stride.
+    // Keep the grip steady enough to read a tablet and let the strike take over.
+    let run = hand.run
+        * (1. - strike)
+        * if bucket || id.is_some_and(voxorb_core::block_ids::item::is_tablet) {
+            0.32
+        } else if id.is_some() {
+            0.65
+        } else {
+            1.
+        };
+    let (drive, recovery) = hand.phase.sin_cos();
+    let crawl = prone * (1. - strike) * (speed / Stance::Prone.speed()).min(1.);
     let lift = -swing * (p.swing_timer * std::f32::consts::TAU).sin();
     let (reach, tilt, arc) = match tool {
         Some(ToolKind::Sword) => (0.155, 0.36, 0.94),
@@ -478,16 +508,26 @@ fn update_hand(
         .map_or(1.68, |size| size.x / size.y);
     let fit = (aspect / 1.57).clamp(0.45, 1.);
     let grip_x = (aspect * 0.245).min(0.56) + (1.68 - aspect).clamp(0., 0.36) * 0.1;
-    let grip_y = if bucket { -0.062 } else { -0.315 };
+    let grip_y = if bucket {
+        -0.062
+    } else if id.is_none() {
+        -0.275
+    } else {
+        -0.315
+    };
     transform.scale = Vec3::splat(fit);
     transform.translation = Vec3::new(
-        grip_x + sway - (grip_x - (0.413 - reach) * fit) * strike + 0.14 * hand.lag.x,
+        grip_x + sway - (grip_x - (0.413 - reach) * fit) * strike + 0.14 * hand.lag.x
+            - fit * (0.045 * prone + 0.034 * drive * crawl)
+            - run * fit * (0.041 + 0.062 * drive),
         grip_y - 0.7 * fade + bob + 0.047 * lift
             - 0.23 * hand.equip
             - 0.14 * hand.lag.y
             - 0.04 * airborne
-            + paddle,
-        -0.595 - 0.095 * strike + lift * 0.04,
+            + 0.03 * recovery.max(0.) * crawl
+            + paddle
+            + run * (0.035 + 0.065 * drive + 0.019 * recovery),
+        -0.595 - 0.095 * strike + lift * 0.04 - 0.058 * drive * run - 0.085 * drive * crawl,
     );
     if bucket {
         transform.rotation = Quat::from_euler(
@@ -496,12 +536,28 @@ fn update_hand(
             0.26 + bob - 0.54 * strike - hand.lag.y,
             -0.06 + 2. * sway + 0.18 * lift - 0.25 * hand.equip,
         ) * bucket_wrist();
-        return;
+    } else {
+        transform.rotation = Quat::from_euler(
+            EulerRot::ZXY,
+            -0.40 + 1.7 * sway + arc * strike - 0.18 * lift - 0.25 * hand.equip - hand.lag.x
+                + 0.16 * drive * run,
+            -0.29 + bob * 1.4 - tilt * strike + 0.16 * lift - hand.lag.y - 0.16 * recovery * run,
+            0.10 + 0.36 * strike + 2. * sway - hand.lag.x,
+        );
     }
-    transform.rotation = Quat::from_euler(
-        EulerRot::ZXY,
-        -0.40 + 1.7 * sway + arc * strike - 0.18 * lift - 0.25 * hand.equip - hand.lag.x,
-        -0.29 + bob * 1.4 - tilt * strike + 0.16 * lift - hand.lag.y,
-        0.10 + 0.36 * strike + 2. * sway - hand.lag.x,
+    // The hand and item share a pivot, but the elbow always points back
+    // toward the right shoulder, independently of the tool's wrist rotation.
+    let toward_shoulder = Quat::from_euler(
+        EulerRot::YXZ,
+        0.40 + 0.36 * strike + run * (0.23 + 0.17 * drive) - hand.lag.x,
+        std::f32::consts::FRAC_PI_2
+            + 0.53
+            + 0.17 * lift
+            + run * (0.16 + 0.20 * recovery)
+            + if bucket { 0.25 } else { 0. }
+            - hand.lag.y,
+        -0.14 + 0.33 * strike + run * 0.22 * drive,
     );
+    arm.rotation = transform.rotation.inverse() * toward_shoulder;
+    arm.scale = Vec3::splat(0.78);
 }

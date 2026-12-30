@@ -7,6 +7,13 @@ const INK: u32 = 0x211923;
 const IVORY: u32 = 0xfff5de;
 const BRASS: u32 = 0xffc661;
 
+pub fn upper_width(a: Look) -> f32 {
+    match a.gender {
+        Gender::Male => 1.,
+        Gender::Female => 0.91,
+    }
+}
+
 pub fn head(a: Look) -> Sculpt {
     let mut m = Sculpt::default();
     let female = a.gender == Gender::Female;
@@ -174,12 +181,54 @@ pub fn head(a: Look) -> Sculpt {
     m
 }
 
+fn sailor_uniform(m: &mut Sculpt, a: Look) {
+    // The square back flap folds over each shoulder into a striped V.
+    m.bevel([0., 121., 14.], [44., 23., 4.], 1., a.pants);
+    m.block([0., 112.5, 16.2], [39., 1.6, 0.8], IVORY);
+    for s in SIDES {
+        m.block([s * 19., 122., 16.2], [1.5, 20., 0.8], IVORY);
+        m.bevel([s * 15., 130., 0.], [15., 6., 30.], 1., a.pants);
+        let collar = Quat::from_rotation_z(-s * 0.62);
+        m.piece([s * 10., 121., -15.], [11., 28., 4.], 1., collar, a.pants);
+        m.piece([s * 11.8, 120., -17.], [1.6, 27., 1.], 0., collar, IVORY);
+        let ribbon = Quat::from_rotation_z(s * 0.34);
+        m.piece([s * 4., 101., -17.], [5., 16., 3.], 0.7, ribbon, a.trim);
+        m.piece([s * 6., 110., -18.], [10., 8., 5.], 1., ribbon, a.trim);
+    }
+    m.bevel([0., 110., -20.], [6., 7., 6.], 1., a.trim);
+    m.bevel([0., 76., 0.], [47., 5., 30.], 1., a.pants);
+}
+
+fn gakuran(m: &mut Sculpt, a: Look) {
+    m.bevel([0., 133., 0.], [31., 6., 25.], 1.5, IVORY);
+    m.bevel([0., 131., 0.], [33., 8., 27.], 1.5, a.fabric);
+    m.block([0., 102., -14.], [4., 56., 2.], INK);
+    for y in [82., 93., 104., 115., 126.] {
+        m.bevel([0., y, -16.], [3.6, 3.6, 2.5], 0.8, a.trim);
+    }
+    m.bevel([12., 112., -14.], [12., 11., 3.], 1., a.fabric);
+    m.block([12., 117., -15.7], [12., 1.7, 1.], INK);
+    m.piece(
+        [12., 113., -16.],
+        [3.5, 3.5, 1.],
+        0.,
+        Quat::from_rotation_z(0.785),
+        a.trim,
+    );
+    for s in SIDES {
+        m.bevel([s * 13., 88., -14.], [14., 4., 3.], 0.8, a.fabric);
+    }
+    m.bevel([0., 75., 0.], [47., 8., 30.], 1., a.fabric);
+}
+
 pub fn chest(a: Look) -> Sculpt {
     let mut m = Sculpt::default();
     m.bevel([0., 134., 0.], [23., 13., 20.], 2., a.skin);
     m.bevel([0., 101., 0.], [46., 62., 28.], 3., a.fabric);
     m.bevel([0., 73., 0.], [46.5, 13., 29.], 2., a.pants);
     match a.top {
+        Top::SailorUniform => sailor_uniform(&mut m, a),
+        Top::Gakuran => gakuran(&mut m, a),
         Top::Jacket => {
             m.block([0., 106., -14.], [17., 49., 2.], IVORY);
             for s in SIDES {
@@ -299,7 +348,23 @@ pub fn chest(a: Look) -> Sculpt {
         for (y, w) in [(71., 48.), (63., 52.), (55., 56.)] {
             m.bevel([0., y, 0.], [w, 9., w - 16.], 2., a.pants);
         }
-        m.bevel([0., 53., 0.], [56.4, 3., 40.4], 1., a.trim);
+        if a.top == Top::SailorUniform {
+            m.bevel([0., 47., 0.], [59., 10., 43.], 2., a.pants);
+            for s in SIDES {
+                for i in -3..=3 {
+                    m.piece(
+                        [i as f32 * 7.5, 57., s * 19.6],
+                        [6.5, 30., 3.],
+                        0.7,
+                        Quat::from_rotation_x(-s * 0.20) * Quat::from_rotation_y(s * 0.16),
+                        a.pants,
+                    );
+                }
+            }
+            m.bevel([0., 44., 0.], [59.6, 1.8, 48.6], 0.7, IVORY);
+        } else {
+            m.bevel([0., 53., 0.], [56.4, 3., 40.4], 1., a.trim);
+        }
     }
     m
 }
@@ -312,7 +377,9 @@ pub fn sleeve(a: Look) -> Sculpt {
         m.bevel([0., -21., 0.], [19., 5., 20.], 1., IVORY);
     } else {
         m.bevel([0., -16., 0.], [18., 35., 19.], 2.5, a.fabric);
-        m.bevel([0., -12., 0.], [18.6, 5., 19.6], 1., a.trim);
+        if !matches!(a.top, Top::Gakuran | Top::SailorUniform) {
+            m.bevel([0., -12., 0.], [18.6, 5., 19.6], 1., a.trim);
+        }
         if a.top == Top::Suit {
             m.bevel([0., -5., 0.], [21., 12., 22.], 3., IVORY);
         }
@@ -320,7 +387,22 @@ pub fn sleeve(a: Look) -> Sculpt {
     m
 }
 
-pub fn hand(a: Look) -> Sculpt {
+pub const PALM_DISTANCE: f32 = 0.28;
+
+/// The view model pivots at the grip. Include the upper sleeve so the elbow
+/// stays covered even when lifting a bucket or swinging a tool.
+pub(crate) fn view_arm(a: Look) -> Mesh {
+    let mut arm = forearm(a);
+    let upper = sleeve(a)
+        .build()
+        .scaled_by(Vec3::new(upper_width(a), 1., 1.))
+        .translated_by(Vec3::Y * crate::rowing::UPPER_ARM);
+    arm.merge(&upper);
+    arm.translated_by(Vec3::Y * PALM_DISTANCE)
+}
+
+/// Both cameras use the same elbow-local mesh, including the dyed cuff and palm.
+pub fn forearm(a: Look) -> Mesh {
     let mut m = Sculpt::default();
     let sleeve = if a.top == Top::Sailor {
         a.skin
@@ -329,9 +411,23 @@ pub fn hand(a: Look) -> Sculpt {
     };
     let palm = if a.gloves { a.leather } else { a.skin };
     m.bevel([0., -9., 0.], [16., 22., 17.], 2., sleeve);
-    m.bevel([0., -18., 0.], [17., 6., 18.], 1., a.trim);
-    m.bevel([0., -28., 0.], [16., 17., 17.], 2.5, palm);
-    m
+    match a.top {
+        Top::SailorUniform => {
+            m.bevel([0., -17., 0.], [17.5, 9., 18.5], 1., a.pants);
+            for y in [-15., -18.5] {
+                m.bevel([0., y, 0.], [18., 1.3, 19.], 0.5, IVORY);
+            }
+        }
+        Top::Gakuran => {
+            m.bevel([0., -18., 0.], [17., 6., 18.], 1., a.fabric);
+            for y in [-12., -17.] {
+                m.bevel([0., y, -9.], [2.6, 2.6, 1.8], 0.5, a.trim);
+            }
+        }
+        _ => m.bevel([0., -18., 0.], [17., 6., 18.], 1., a.trim),
+    }
+    m.bevel([0., -PALM_DISTANCE * 100., 0.], [16., 17., 17.], 2.5, palm);
+    m.build().scaled_by(Vec3::new(upper_width(a), 1., 1.))
 }
 
 pub fn thigh(a: Look, side: f32) -> Sculpt {
@@ -340,7 +436,7 @@ pub fn thigh(a: Look, side: f32) -> Sculpt {
     if a.bottom == Bottom::Cargo {
         m.bevel([side * 10., -16., 0.], [5., 15., 16.], 1., a.pants);
         m.block([side * 12.5, -12., 0.], [1., 3., 15.], a.trim);
-    } else {
+    } else if a.bottom != Bottom::Slacks {
         m.bevel([0., -31., 0.], [21.4, 9., 23.4], 1., a.skin);
         if a.bottom == Bottom::Shorts {
             m.bevel([0., -25., 0.], [22., 5., 24.], 1., a.trim);
@@ -351,22 +447,33 @@ pub fn thigh(a: Look, side: f32) -> Sculpt {
 
 pub fn shin(a: Look) -> Sculpt {
     let mut m = Sculpt::default();
-    let cloth = if a.bottom == Bottom::Cargo {
+    let cloth = if matches!(a.bottom, Bottom::Cargo | Bottom::Slacks) {
         a.pants
+    } else if a.shoes == Shoes::Loafers {
+        IVORY
     } else {
         a.skin
     };
     m.bevel([0., -12., 0.], [18., 28., 20.], 2., cloth);
+    if a.bottom == Bottom::Slacks {
+        m.bevel([0., -13., 0.], [20., 30., 22.], 1.5, a.pants);
+    }
     let (h, sole) = match a.shoes {
         Shoes::Boots => (24., INK),
         Shoes::Trainers => (12., IVORY),
         Shoes::HighTops => (19., IVORY),
+        Shoes::Loafers => (10., INK),
     };
     m.bevel([0., -33., -3.5], [21., 5., 30.], 1.4, sole);
     m.bevel([0., -27., -3.5], [20., 10., 29.], 2., a.leather);
     m.bevel([0., -32. + h * 0.5, 0.], [20., h, 22.], 2., a.leather);
-    m.bevel([0., -33. + h, 0.], [21., 4., 23.], 1., a.trim);
-    if a.shoes != Shoes::Boots {
+    if a.shoes == Shoes::Loafers {
+        m.bevel([0., -23., -11.], [20.5, 4., 6.], 1., a.leather);
+        m.block([0., -21., -11.], [8., 1., 2.], BRASS);
+    } else {
+        m.bevel([0., -33. + h, 0.], [21., 4., 23.], 1., a.trim);
+    }
+    if matches!(a.shoes, Shoes::Trainers | Shoes::HighTops) {
         m.block([0., -27., -18.], [13., 3., 1.], IVORY);
     }
     m

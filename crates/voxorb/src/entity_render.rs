@@ -25,6 +25,7 @@ mod preview;
 mod sculpt;
 mod traveler;
 use bevy::render::view::RenderLayers;
+pub(crate) use outfit::view_arm;
 pub(crate) use preview::PreviewPlugin;
 use traveler::{spawn_player_rig, PlayerRig};
 
@@ -1035,7 +1036,8 @@ fn sync_player_model(
             commands.entity(entity).despawn_recursive();
         }
         if let Some(id) = selected {
-            let mut pose = Transform::from_xyz(0., -0.28, -0.035).with_scale(Vec3::splat(1.55));
+            let mut pose = Transform::from_xyz(0., -outfit::PALM_DISTANCE, -0.035)
+                .with_scale(Vec3::splat(1.55));
             if voxorb_core::blocks::item_def(id).is_some_and(|def| def.bucket) {
                 pose.rotation = Quat::from_rotation_x(-0.58);
                 pose.translation -= pose.rotation * (pose.scale * crate::tools::BUCKET_GRIP);
@@ -1083,6 +1085,8 @@ fn sync_player_model(
         time: (session.simulation_seconds % 10000.) as f32,
         velocity: facing.inverse() * Vec3::new(p.vx, p.vy, p.vz),
         pitch: p.pitch,
+        crouch: p.crouch_amount(),
+        prone: p.prone_amount(),
         flying: p.flying,
         jumping: !p.on_ground && !p.flying && !swimming && p.vy.abs() > 0.01,
         swimming,

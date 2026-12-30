@@ -29,7 +29,7 @@ use voxorb_core::{
     orbits::body_orientation,
     planet_frame::{
         orbit_radius_at_height, orbit_vector_to_surface, smooth_band, space_planet_radius,
-        surface_frame, HANDOFF_ALTITUDE, SURFACE_EYE,
+        surface_frame, HANDOFF_ALTITUDE,
     },
     space_navigation::{space_planet_position, space_system_position, space_system_radius},
 };
@@ -264,7 +264,7 @@ fn update_cloud_view(
     } else {
         orbit.view.is_some()
     };
-    target.cloud_opacity = if surface && visible && p.y as f64 + SURFACE_EYE < FULL_ORBIT {
+    target.cloud_opacity = if surface && visible && p.eye_y() < FULL_ORBIT {
         1. - view.underground
     } else {
         0.
@@ -400,7 +400,7 @@ fn update_sky(
 ) {
     let space = session.scene == SceneMode::Space;
     let mut resized = false;
-    let y = session.player.y as f64 + SURFACE_EYE;
+    let y = session.player.eye_y();
     if let Ok(mut camera) = cameras.get_single_mut() {
         if !matches!(camera.target, RenderTarget::Image(_)) {
             camera.target = RenderTarget::Image(target.orbit.clone());

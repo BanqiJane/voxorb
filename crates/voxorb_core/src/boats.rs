@@ -3,7 +3,7 @@
 use crate::block_ids::block;
 use crate::blocks::block_def;
 use crate::mobs::{mob_spec, Mob, MobKind, MobManager};
-use crate::player::{raycast_block, MoveInput, PlayerState};
+use crate::player::{raycast_block, MoveInput, PlayerState, Stance};
 use crate::shapes::{aabb_blocked, BlockAccess};
 use crate::water::fluid_top_height;
 use crate::world::World;
@@ -280,6 +280,7 @@ impl Boat {
     }
 
     pub fn seat_rider(&self, player: &mut PlayerState) {
+        player.restore_stance(Stance::Standing);
         // Put the eye and interaction rays just forward of the seated shoulders.
         player.x = self.x + self.yaw.sin() * ROWER_EYE_Z;
         player.y = self.y + 0.03;

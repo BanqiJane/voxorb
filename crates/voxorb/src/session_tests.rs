@@ -219,6 +219,7 @@ fn pause_tabs_and_local_time_buttons_work_without_resuming_play() {
 
     let file = Scratch::new("pause-menu");
     let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+    assert!(!settings.auto_jump);
     let mut ui = UiState {
         modal: ActiveModal::Pause,
         ..Default::default()
@@ -312,6 +313,15 @@ fn pause_tabs_and_local_time_buttons_work_without_resuming_play() {
     click("进入", &mut game, &mut ui);
     assert_eq!(game.current_body.id, "p2");
     assert_eq!(ui.modal, ActiveModal::None);
+
+    ui.modal = ActiveModal::Pause;
+    click("游戏", &mut game, &mut ui);
+    game.save_pending = false;
+    click("自动跳跃", &mut game, &mut ui);
+    assert!(game.save_pending && settings.auto_jump);
+    game.save(&settings, &ui).unwrap();
+    let (_, restored) = GameSession::bootstrap(&file.options()).unwrap();
+    assert!(restored.auto_jump);
 }
 
 #[test]

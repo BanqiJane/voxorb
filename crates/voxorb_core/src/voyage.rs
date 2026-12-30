@@ -4,7 +4,7 @@ use crate::blocks::ItemStack;
 use crate::boats::Boat;
 use crate::container::Container;
 use crate::planets::Generation;
-use crate::player::GameMode;
+use crate::player::{GameMode, Stance};
 use crate::surface_topology::{surface_point, wrap_surface_x};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -40,6 +40,7 @@ pub struct Settings {
     pub distant_distance: i32,
     pub fov_deg: f32,
     pub mouse_sensitivity: f32,
+    pub auto_jump: bool,
     pub smooth_lighting: bool,
     pub sun_shadows: bool,
     pub dynamic_lights: bool,
@@ -65,6 +66,7 @@ impl Default for Settings {
             distant_distance: 32,
             fov_deg: 75.0,
             mouse_sensitivity: 0.0022,
+            auto_jump: false,
             smooth_lighting: true,
             sun_shadows: true,
             dynamic_lights: true,
@@ -164,6 +166,16 @@ mod graphics_tests {
     }
 
     #[test]
+    fn auto_jump_is_opt_in_for_new_and_existing_travelers() {
+        assert!(!Settings::default().auto_jump);
+        let mut legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.auto_jump);
+        legacy.auto_jump = true;
+        let json = serde_json::to_string(&legacy).unwrap();
+        assert!(serde_json::from_str::<Settings>(&json).unwrap().auto_jump);
+    }
+
+    #[test]
     fn minimap_size_and_coords_default_clamp_and_round_trip() {
         let legacy: Settings = serde_json::from_str(r#"{"minimap_zoom":3}"#).unwrap();
         assert_eq!(legacy.minimap_zoom, 3);
@@ -259,6 +271,8 @@ pub struct SurfacePlayerPose {
     pub pitch: f64,
     #[serde(default)]
     pub roll: f64,
+    #[serde(default)]
+    pub stance: Stance,
     #[serde(default, alias = "polarChart")]
     pub polar_chart: bool,
     #[serde(default)]

@@ -29,7 +29,7 @@ use voxorb_core::crafting::{
     all_recipes, find_matching_recipe, near_furnace, take_result, RECIPE_CATEGORIES,
 };
 use voxorb_core::mobs::mob_spec;
-use voxorb_core::player::GameMode;
+use voxorb_core::player::{GameMode, Stance};
 use voxorb_core::terrain_common::CHUNK;
 use voxorb_core::voyage::{MINIMAP_SIZE_MAX, MINIMAP_SIZE_MIN};
 
@@ -437,9 +437,7 @@ fn draw_hud(
         painter.galley(rect.min, text, egui::Color32::WHITE);
     }
 
-    if session.scene == SceneMode::Space
-        || session.player.y as f64 + voxorb_core::planet_frame::SURFACE_EYE >= 240.
-    {
+    if session.scene == SceneMode::Space || session.player.eye_y() >= 240. {
         draw_space_hud(ctx, session, settings);
         if settings.show_f3 {
             egui::Area::new(egui::Id::new("f3_panel"))
@@ -525,6 +523,17 @@ fn draw_hud(
                                     session.eclipse_coverage * 100.0
                                 ),
                             );
+                        }
+                        let stance = match session.player.stance {
+                            Stance::Standing => None,
+                            Stance::Crouching => Some("蹲下"),
+                            Stance::Prone if session.player.wants_prone() => {
+                                Some("卧倒　Ctrl 起身")
+                            }
+                            Stance::Prone => Some("卧倒　离开低处后起身"),
+                        };
+                        if let Some(text) = stance {
+                            u.colored_label(egui::Color32::from_rgb(250, 217, 152), text);
                         }
                         if let Some(boat) = session
                             .player

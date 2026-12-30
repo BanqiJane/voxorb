@@ -138,7 +138,7 @@ fn update(
     };
     match room.pose {
         TryPose::Idle => {}
-        TryPose::Run => motion.velocity = Vec3::NEG_Z * 4.7,
+        TryPose::Run => motion.velocity = Vec3::NEG_Z * voxorb_core::player::SPRINT_SPEED,
         TryPose::Fly => motion.flying = true,
         TryPose::Strike => motion.swing = (1. - (t % 1.25) * 1.9).max(0.),
     }

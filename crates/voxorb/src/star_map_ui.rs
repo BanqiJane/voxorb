@@ -131,7 +131,7 @@ fn draw_dashed_circle(
 // ============================================================
 
 pub fn draw_space_hud(ctx: &egui::Context, session: &mut GameSession, settings: &GameSettings) {
-    let eye_y = session.player.y as f64 + voxorb_core::planet_frame::SURFACE_EYE;
+    let eye_y = session.player.eye_y();
     let high_atmo_surface = session.scene == SceneMode::Surface && eye_y >= 240.0;
     if session.scene != SceneMode::Space && !high_atmo_surface {
         return;

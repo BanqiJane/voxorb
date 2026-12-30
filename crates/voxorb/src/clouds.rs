@@ -145,7 +145,7 @@ impl CloudField {
             body.size_blocks as f64,
             None,
         );
-        let eye = s.player.y as f64 + voxorb_core::planet_frame::SURFACE_EYE;
+        let eye = s.player.eye_y();
         let mut field = Self::new(body, settings, s.simulation_seconds, eye, s.weather.regime);
         field.genera.w = s.weather.flash;
         // Match the longitude scale of terrain.wgsl. When the terrain bends

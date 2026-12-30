@@ -137,6 +137,8 @@ impl SurfaceSave {
                 yaw: player.yaw as f64,
                 pitch: player.pitch as f64,
                 roll: player.roll as f64,
+                // The last movement substep can carry a rising player under a new ceiling.
+                stance: player.fitting_stance(world, player.stance == Stance::Crouching),
                 polar_chart,
                 flying: player.flying,
                 auto_land: player.auto_land,
@@ -247,6 +249,11 @@ impl SurfaceSave {
         player.pitch = (p.pitch as f32).clamp(-1.55, 1.55);
         player.roll = p.roll as f32;
         player.flying = p.flying || player.mode == GameMode::Spectator;
+        player.restore_stance(if player.mode == GameMode::Spectator {
+            Stance::Standing
+        } else {
+            p.stance
+        });
         player.auto_land = p.auto_land && player.in_shuttle();
     }
 }

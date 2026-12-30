@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use voxorb_core::{player::GameMode, voyage::GraphicsQuality};
 
 mod clouds;
+mod sprint;
 mod trees;
 mod wardrobe;
 

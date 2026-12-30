@@ -21,7 +21,7 @@ use voxorb_core::planet_frame::{
     space_planet_radius, surface_to_space, vector_heading, Pose, HANDOFF_ALTITUDE, SURFACE_EYE,
 };
 use voxorb_core::planets::PlanetTerrain;
-use voxorb_core::player::{GameMode, PlayerState, RayHit};
+use voxorb_core::player::{GameMode, PlayerState, RayHit, Stance};
 use voxorb_core::space_navigation::{
     space_planet_entry_radius, space_planet_position, space_system_position, space_system_radius,
 };
@@ -496,7 +496,7 @@ impl GameSession {
             body_pos,
             Pose {
                 x: self.player.x as f64,
-                y: self.player.y as f64 + SURFACE_EYE,
+                y: self.player.eye_y(),
                 z: self.player.z as f64,
                 yaw: 0.0,
                 pitch: 0.0,
@@ -558,7 +558,7 @@ impl GameSession {
             center,
             Pose {
                 x: self.player.x as f64,
-                y: self.player.y as f64 + SURFACE_EYE,
+                y: self.player.eye_y(),
                 z: self.player.z as f64,
                 yaw: self.player.yaw as f64,
                 pitch: self.player.pitch as f64,
@@ -599,7 +599,7 @@ impl GameSession {
         // if triggered from Star Map while on the ground, place just outside the handoff boundary.
         let natural_ascent = self.player.y as f64 >= HANDOFF_ALTITUDE - 4.0;
         let launch_y = if natural_ascent {
-            self.player.y as f64 + SURFACE_EYE
+            self.player.eye_y()
         } else {
             HANDOFF_ALTITUDE + SURFACE_EYE + 18.0
         };
@@ -754,6 +754,7 @@ impl GameSession {
         self.player.vx = 0.0;
         self.player.vy = 0.0;
         self.player.vz = 0.0;
+        self.player.restore_stance(Stance::Standing);
         self.player.flying = true;
         self.player.auto_land = self.player.mode == GameMode::Survival;
 
@@ -800,6 +801,7 @@ impl GameSession {
         p.flying = p.mode == GameMode::Spectator;
         p.auto_land = false;
         p.mounted_boat = None;
+        p.restore_stance(Stance::Standing);
         p.cancel_mining();
         p.on_ground = false;
         if let Some(ss) = saved {

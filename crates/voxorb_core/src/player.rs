@@ -19,11 +19,40 @@ use serde::{Deserialize, Serialize};
 pub const GRAVITY: f32 = 30.0;
 pub const JUMP_V: f32 = 8.5;
 pub const WALK_SPEED: f32 = 6.0;
+pub const SPRINT_SPEED: f32 = WALK_SPEED * 1.45;
 pub const FLY_SPEED: f32 = 18.0;
 pub const FLY_VSPEED: f32 = 15.0;
 pub const REACH: f32 = 5.0;
 pub const HALF_W: f32 = 0.3;
 pub const P_HEIGHT: f32 = 1.8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stance {
+    #[default]
+    Standing,
+    Crouching,
+    Prone,
+}
+
+impl Stance {
+    pub const fn height(self) -> f32 {
+        match self {
+            Self::Standing => P_HEIGHT,
+            // Leave a little room above the head for the last landing substep.
+            Self::Crouching => 1.42,
+            Self::Prone => 0.68,
+        }
+    }
+
+    pub const fn speed(self) -> f32 {
+        match self {
+            Self::Standing => WALK_SPEED,
+            Self::Crouching => 2.4,
+            Self::Prone => 1.4,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -57,6 +86,10 @@ pub struct MoveInput {
     pub forward: f32,
     pub strafe: f32,
     pub jump: bool,
+    pub auto_jump: bool,
+    pub sprint: bool,
+    /// One press, independent of the number of physics substeps.
+    pub toggle_prone: bool,
     pub descend: bool,
     pub boost: bool,
 }
@@ -103,6 +136,10 @@ pub struct PlayerState {
     pub roll: f32,
     pub spawn: [f32; 3],
     pub on_ground: bool,
+    pub sprinting: bool,
+    pub stance: Stance,
+    prone_requested: bool,
+    height: f32,
     pub flying: bool,
     pub auto_land: bool,
     pub mode: GameMode,
@@ -144,6 +181,10 @@ impl PlayerState {
             roll: 0.0,
             spawn,
             on_ground: false,
+            sprinting: false,
+            stance: Stance::Standing,
+            prone_requested: false,
+            height: P_HEIGHT,
             flying: false,
             auto_land: false,
             mode: GameMode::Survival,
@@ -173,8 +214,79 @@ impl PlayerState {
     }
 
     #[inline]
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
+    /// Blend through the crouch on the way down to, or up from, the ground.
+    pub fn crouch_amount(&self) -> f32 {
+        ((P_HEIGHT - self.height) / (P_HEIGHT - Stance::Crouching.height())).clamp(0., 1.)
+    }
+
+    pub fn prone_amount(&self) -> f32 {
+        let crouch = Stance::Crouching.height();
+        ((crouch - self.height) / (crouch - Stance::Prone.height())).clamp(0., 1.)
+    }
+
+    #[inline]
+    pub fn eye_y(&self) -> f64 {
+        self.y as f64 + SURFACE_EYE - (P_HEIGHT - self.height) as f64
+    }
+
+    #[inline]
     pub fn eye_pos(&self) -> [f32; 3] {
-        [self.x, self.y + SURFACE_EYE as f32, self.z]
+        [self.x, self.eye_y() as f32, self.z]
+    }
+
+    pub fn wants_prone(&self) -> bool {
+        self.prone_requested
+    }
+
+    /// For spawn, loading and boarding. Normal changes go through headroom checks.
+    pub fn restore_stance(&mut self, stance: Stance) {
+        self.stance = stance;
+        self.prone_requested = stance == Stance::Prone;
+        self.height = stance.height();
+        self.sprinting = false;
+    }
+
+    fn blocked_at(world: &World, x: f32, y: f32, z: f32, height: f32) -> bool {
+        aabb_blocked(
+            world,
+            x - HALF_W,
+            y,
+            z - HALF_W,
+            x + HALF_W,
+            y + height,
+            z + HALF_W,
+        )
+    }
+
+    pub(crate) fn fitting_stance(&self, world: &World, crouch: bool) -> Stance {
+        // Check the whole footprint again while rising, including after a sideways step.
+        let fits = |stance: Stance| {
+            stance.height() <= self.height
+                || !Self::blocked_at(world, self.x, self.y, self.z, stance.height())
+        };
+        if self.prone_requested {
+            Stance::Prone
+        } else if !crouch && fits(Stance::Standing) {
+            Stance::Standing
+        } else if fits(Stance::Crouching) {
+            Stance::Crouching
+        } else {
+            Stance::Prone
+        }
+    }
+
+    fn update_stance(&mut self, world: &World, crouch: bool, dt: f32) {
+        self.stance = self.fitting_stance(world, crouch);
+        // The view, interaction rays, collision box and body share a single transition.
+        let delta = 4.8 * dt;
+        self.height = self
+            .stance
+            .height()
+            .clamp(self.height - delta, self.height + delta);
     }
 
     #[inline]
@@ -191,6 +303,7 @@ impl PlayerState {
         self.cancel_mining();
         self.mode = mode;
         if mode == GameMode::Spectator {
+            self.restore_stance(Stance::Standing);
             self.flying = true;
             self.auto_land = false;
         } else if mode == GameMode::Survival && !self.flying {
@@ -250,6 +363,7 @@ impl PlayerState {
 
     pub fn respawn(&mut self) {
         self.cancel_mining();
+        self.restore_stance(Stance::Standing);
         self.x = self.spawn[0];
         self.y = self.spawn[1];
         self.z = self.spawn[2];
@@ -299,14 +413,32 @@ impl PlayerState {
         self.swing_timer = (self.swing_timer - dt * 4.5).max(0.0);
 
         if self.mounted_boat.is_some() {
+            self.restore_stance(Stance::Standing);
             return false;
         }
+        if self.flying || self.mode == GameMode::Spectator {
+            self.prone_requested = false;
+        } else if input.toggle_prone
+            && (self.on_ground
+                || self.prone_requested
+                || (self.vy <= 0. && Self::blocked_at(world, self.x, self.y - 0.04, self.z, 0.04)))
+        {
+            self.prone_requested = !self.prone_requested;
+        }
+        self.sprinting = input.sprint
+            && input.forward > 0.
+            && !input.descend
+            && !self.prone_requested
+            && self.height == P_HEIGHT
+            && !self.flying
+            && self.mode != GameMode::Spectator;
 
         let steps = ((dt * 120.0).ceil() as usize).clamp(1, 12);
         let h = dt / steps as f32;
         let has_planet_space = world.terrain.surface_size.is_some();
 
         for _ in 0..steps {
+            self.update_stance(world, input.descend && !self.flying, h);
             let feet_b = world.get_block(
                 self.x.floor() as i32,
                 (self.y + 0.1).floor() as i32,
@@ -314,13 +446,16 @@ impl PlayerState {
             );
             let eye_b = world.get_block(
                 self.x.floor() as i32,
-                (self.y + SURFACE_EYE as f32).floor() as i32,
+                (self.eye_y() as f32).floor() as i32,
                 self.z.floor() as i32,
             );
             self.feet_in_water = feet_b == block::WATER;
             self.feet_in_lava = feet_b == block::LAVA;
             self.eye_in_water = eye_b == block::WATER;
             self.eye_in_lava = eye_b == block::LAVA;
+            if self.feet_in_water || self.feet_in_lava {
+                self.sprinting = false;
+            }
 
             let (sy, cy) = self.yaw.sin_cos();
             let fwd_x = -sy;
@@ -404,7 +539,7 @@ impl PlayerState {
                     self.y += self.vy * h;
                     self.z += self.vz * h;
                 } else {
-                    self.move_and_collide(world, h);
+                    self.move_and_collide(world, h, false);
                     if self.in_shuttle() && (self.on_ground || self.feet_in_water) {
                         self.flying = false;
                         self.auto_land = false;
@@ -415,8 +550,10 @@ impl PlayerState {
                     1.9
                 } else if self.feet_in_water {
                     3.2
+                } else if self.sprinting {
+                    SPRINT_SPEED
                 } else {
-                    WALK_SPEED
+                    self.stance.speed()
                 };
                 let accel = if self.on_ground {
                     12.0
@@ -465,7 +602,15 @@ impl PlayerState {
                     self.vy = self.vy.clamp(-2.0, 2.5);
                 } else {
                     self.vy = (self.vy - GRAVITY * h).max(-40.0);
-                    if self.on_ground && input.jump {
+                    if self.on_ground
+                        && self.stance != Stance::Prone
+                        && (input.jump
+                            || (input.auto_jump
+                                && self.height == P_HEIGHT
+                                && self.stance == Stance::Standing
+                                && ml > 1e-4
+                                && self.can_jump_step(world, mx, mz)))
+                    {
                         self.vy = JUMP_V;
                         self.on_ground = false;
                     }
@@ -473,7 +618,9 @@ impl PlayerState {
 
                 let pre_vy = self.vy;
                 let was_ground = self.on_ground;
-                let hit_wall = self.move_and_collide(world, h);
+                let guard_edge =
+                    input.descend && was_ground && !self.feet_in_water && !self.feet_in_lava;
+                let hit_wall = self.move_and_collide(world, h, guard_edge);
                 if hit_wall && input.jump && (self.feet_in_water || self.feet_in_lava) {
                     self.vy = if self.feet_in_water { 8.5 } else { 7.5 };
                 }
@@ -543,18 +690,46 @@ impl PlayerState {
         has_planet_space && self.flying && self.y >= HANDOFF_ALTITUDE as f32
     }
 
-    fn move_and_collide(&mut self, world: &World, dt: f32) -> bool {
+    /// Look ahead to where the feet will be when a normal jump clears one block.
+    /// Test the player's full width so corners, fences and low ceilings still collide.
+    fn can_jump_step(&self, world: &World, mx: f32, mz: f32) -> bool {
+        let speed = self.vx * mx + self.vz * mz;
+        if speed <= 0.0 {
+            return false;
+        }
+        let distance = (speed.min(SPRINT_SPEED) * 0.18).max(0.2);
+        let steps = (distance / HALF_W).ceil() as i32;
+        let blocked = |index: i32, bottom: f32, top: f32| {
+            let d = distance * index as f32 / steps as f32;
+            let (x, z) = (self.x + mx * d, self.z + mz * d);
+            aabb_blocked(
+                world,
+                x - HALF_W,
+                self.y + bottom,
+                z - HALF_W,
+                x + HALF_W,
+                self.y + top,
+                z + HALF_W,
+            )
+        };
+        for i in 1..=steps {
+            if blocked(i, 0., 1.) {
+                // The landing footprint and the path up to it must both be clear.
+                return !(0..=i).any(|j| blocked(j, 1., 1. + P_HEIGHT));
+            }
+        }
+        false
+    }
+
+    fn move_and_collide(&mut self, world: &World, dt: f32, guard_edge: bool) -> bool {
+        // Holding Shift lets builders back up to an edge and still slide along it.
+        let can_move = |p: &Self, x, z| {
+            !Self::blocked_at(world, x, p.y, z, p.height)
+                && (!guard_edge || Self::blocked_at(world, x, p.y - 0.6, z, 0.6))
+        };
         let mut hit_wall = false;
         let nx = self.x + self.vx * dt;
-        if !aabb_blocked(
-            world,
-            nx - HALF_W,
-            self.y,
-            self.z - HALF_W,
-            nx + HALF_W,
-            self.y + P_HEIGHT,
-            self.z + HALF_W,
-        ) {
+        if can_move(self, nx, self.z) {
             self.x = nx;
         } else {
             self.vx = 0.0;
@@ -562,15 +737,7 @@ impl PlayerState {
         }
 
         let nz = self.z + self.vz * dt;
-        if !aabb_blocked(
-            world,
-            self.x - HALF_W,
-            self.y,
-            nz - HALF_W,
-            self.x + HALF_W,
-            self.y + P_HEIGHT,
-            nz + HALF_W,
-        ) {
+        if can_move(self, self.x, nz) {
             self.z = nz;
         } else {
             self.vz = 0.0;
@@ -578,15 +745,7 @@ impl PlayerState {
         }
 
         let ny = self.y + self.vy * dt;
-        if !aabb_blocked(
-            world,
-            self.x - HALF_W,
-            ny,
-            self.z - HALF_W,
-            self.x + HALF_W,
-            ny + P_HEIGHT,
-            self.z + HALF_W,
-        ) {
+        if !Self::blocked_at(world, self.x, ny, self.z, self.height) {
             self.y = ny;
             self.on_ground = false;
         } else {
@@ -661,7 +820,7 @@ impl PlayerState {
         let fz = bz as f32;
         self.x + HALF_W > fx
             && self.x - HALF_W < fx + 1.0
-            && self.y + P_HEIGHT > fy
+            && self.y + self.height > fy
             && self.y < fy + 1.0
             && self.z + HALF_W > fz
             && self.z - HALF_W < fz + 1.0

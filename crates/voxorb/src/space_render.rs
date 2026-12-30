@@ -713,7 +713,7 @@ fn sync_space_scene_meshes(
         mut atmo_mats,
     } = scene_assets;
     orbital.view = None;
-    let surface_eye_y = session.player.y as f64 + SURFACE_EYE;
+    let surface_eye_y = session.player.eye_y();
     let active_in_surface =
         session.scene == SceneMode::Surface && surface_eye_y >= ORBITAL_BLEND_START_Y - 20.;
     let space_active = session.scene == SceneMode::Space || active_in_surface;

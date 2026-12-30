@@ -188,6 +188,15 @@ fn draw_game(
         }
     });
     u.horizontal(|u| {
+        if u.checkbox(&mut settings.auto_jump, "自动跳跃")
+            .on_hover_text("步行或奔跑时自动跳上前方一格高的台阶。蹲下和卧倒时暂停自动跳跃。")
+            .changed()
+        {
+            session.save_pending = true;
+        }
+        u.weak("双击 W 奔跑 · 按住 Shift 蹲下 · Ctrl 切换卧倒");
+    });
+    u.horizontal(|u| {
         u.checkbox(&mut settings.spawn_passive, "中立生物生成");
         let mut hostile = settings.spawn_hostile;
         if u.checkbox(&mut hostile, "敌对生物生成")
