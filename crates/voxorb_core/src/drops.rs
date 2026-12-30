@@ -206,7 +206,7 @@ impl DropManager {
                     self.drops.swap_remove(i);
                     continue;
                 }
-            } else if cur_b == block::WATER {
+            } else if crate::block_ids::is_water(cur_b) {
                 d.vy = (d.vy + 20.0 * dt).min(2.2);
                 let drag = (-2.5 * dt).exp();
                 d.vx *= drag;

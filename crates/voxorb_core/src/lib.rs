@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(groups[2].group, "寒带");
         assert_eq!(groups[3].group, "山地与水域");
         let total_biomes: usize = groups.iter().map(|g| g.labels.len()).sum();
-        assert_eq!(total_biomes, 30);
+        assert_eq!(total_biomes, 35);
 
         let (gx, gz, _) = world
             .find_nearest_region(0.0, 0.0, "温带草原")

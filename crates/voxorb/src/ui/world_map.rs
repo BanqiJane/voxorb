@@ -279,9 +279,14 @@ impl WorldMap {
                 );
                 let (status, tint) = if let Some((_, pos)) = hover_at {
                     let column = game.world.terrain.column_at(pos.x, pos.y);
+                    let depth = if column.water_body().is_some() {
+                        format!("  ·  水深 {} 格", column.under_water_depth)
+                    } else {
+                        String::new()
+                    };
                     (
                         format!(
-                            "光标位置  X {}  Y {}  Z {}  ·  {}",
+                            "光标位置  X {}  Y {}  Z {}  ·  {}{depth}",
                             pos.x, column.height, pos.y, column.biome_name
                         ),
                         MINT,

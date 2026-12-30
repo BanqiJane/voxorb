@@ -194,6 +194,9 @@ pub fn has_support(id: u8, below: u8) -> bool {
     match id {
         block::CROP1..=block::CROP3 => below == block::FARMLAND,
         block::CACTUS => matches!(below, block::CACTUS | block::SAND | block::RED_SAND),
+        block::WATER_HYACINTH => crate::block_ids::is_water(below),
+        block::KELP if below == block::KELP => true,
+        _ if crate::block_ids::waterlogged(id) => block_def(below).solid,
         block::REED if below == block::REED => true,
         _ if is_sapling_block(id) => is_tree_soil_block(below),
         block::TORCH | block::SNOW_LAYER | block::SIGN | block::OAK_DOOR | block::IRON_DOOR => {
@@ -607,6 +610,39 @@ pub fn block_def(id: u8) -> BlockDef {
             drop: Some(block::DIRT as u16),
             ..BlockDef::full(id, "缠根泥土", 0.9, [123, 86, 54])
         },
+        block::SILT => BlockDef {
+            mat: Some(Dirt),
+            ..BlockDef::full(id, "淤泥", 0.55, [93, 78, 64])
+        },
+        block::CLAY => BlockDef {
+            mat: Some(Dirt),
+            ..BlockDef::full(id, "粘土", 0.85, [155, 164, 178])
+        },
+        block::WATER_HYACINTH => BlockDef {
+            solid: false,
+            transparent: true,
+            cross: true,
+            cross_height: 0.51,
+            opacity: 0,
+            ..BlockDef::full(id, "水浮莲", 0.04, [111, 172, 65])
+        },
+        block::WATER_GRASS | block::KELP | block::CORAL | block::FAN_CORAL => {
+            let (name, color, height) = match id {
+                block::KELP => ("海带", [115, 144, 42], 1.0),
+                block::CORAL => ("鹿角珊瑚", [242, 95, 71], 0.87),
+                block::FAN_CORAL => ("扇珊瑚", [190, 92, 209], 0.95),
+                _ => ("水草", [37, 153, 97], 0.79),
+            };
+            BlockDef {
+                solid: false,
+                transparent: true,
+                cross: true,
+                cross_height: height,
+                liquid: true,
+                opacity: 1,
+                ..BlockDef::full(id, name, 0.06, color)
+            }
+        }
         block::MUD => BlockDef {
             mat: Some(Dirt),
             ..BlockDef::full(id, "泥巴", 0.75, [68, 62, 66])
@@ -982,6 +1018,14 @@ pub fn item_def(id: u16) -> Option<ItemDef> {
         item::DUCK_EGG => ItemDef {
             food: 2,
             ..ItemDef::simple(id, "鸭蛋", [214, 232, 226])
+        },
+        item::TURTLE_EGG => ItemDef {
+            food: 3,
+            ..ItemDef::simple(id, "海龟蛋", [239, 231, 192])
+        },
+        item::FISH => ItemDef {
+            food: 2,
+            ..ItemDef::simple(id, "鲜鱼", [107, 175, 199])
         },
         item::GOOSE_EGG => ItemDef {
             food: 3,

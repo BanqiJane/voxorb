@@ -73,7 +73,7 @@ impl Boat {
 
     pub fn boarding_distance(&self, world: &World, m: &Mob) -> Option<f32> {
         let spec = mob_spec(m.kind);
-        if self.passenger.is_some() || m.hp <= 0 || spec.hostile {
+        if self.passenger.is_some() || m.hp <= 0 || spec.hostile || m.kind.is_aquatic() {
             return None;
         }
         let origin = [self.x, self.y + 0.95, self.z];
@@ -143,7 +143,7 @@ impl Boat {
                 if block_def(id).solid {
                     return Some((x, y, z));
                 }
-                if id == block::WATER && water.is_none() {
+                if crate::block_ids::is_water(id) && water.is_none() {
                     water = Some((x, y, z));
                 }
             }
@@ -229,8 +229,8 @@ impl Boat {
         let bz = z.floor() as i32;
         let by0 = y.floor() as i32;
         for by in (by0 - 1..=by0 + 1).rev() {
-            if world.get_block(bx, by, bz) == block::WATER {
-                let above = world.get_block(bx, by + 1, bz) == block::WATER;
+            if crate::block_ids::is_water(world.get_block(bx, by, bz)) {
+                let above = crate::block_ids::is_water(world.get_block(bx, by + 1, bz));
                 let h = fluid_top_height(block::WATER, world.get_meta(bx, by, bz), above);
                 return Some(by as f32 + h);
             }
@@ -263,8 +263,10 @@ impl Boat {
         let nx = self.x - yaw.sin() * self.speed * dt;
         let nz = self.z - yaw.cos() * self.speed * dt;
         if let Some(surf) = Self::water_surface_at(world, nx, self.y, nz) {
-            let clear = world.get_block(nx.floor() as i32, surf.ceil() as i32, nz.floor() as i32)
-                == block::AIR;
+            let clear = matches!(
+                world.get_block(nx.floor() as i32, surf.ceil() as i32, nz.floor() as i32),
+                block::AIR | block::WATER_HYACINTH
+            );
             if (surf - self.y).abs() <= 1.05 && clear && can_move(nx, surf, nz, yaw) {
                 self.x = nx;
                 self.y = surf;
@@ -277,6 +279,8 @@ impl Boat {
         }
         self.yaw = yaw;
         self.seat_rider(player);
+        player.air = (player.air + 4. * dt).min(player.air_max);
+        player.drown_tick = 0.;
     }
 
     pub fn seat_rider(&self, player: &mut PlayerState) {

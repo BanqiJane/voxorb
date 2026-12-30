@@ -210,7 +210,7 @@ impl GeneratedChunk {
             let i = (c.y * 256 + z * 16 + x) as usize;
             let cur = self.data[i];
             if c.kind == TreeKind::Root {
-                if is_tree_soil_block(cur) && self.data[i + 256] != block::WATER {
+                if is_tree_soil_block(cur) && !crate::block_ids::is_water(self.data[i + 256]) {
                     self.data[i] = block::ROOTED_DIRT;
                 }
                 continue;

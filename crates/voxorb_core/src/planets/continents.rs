@@ -90,8 +90,7 @@ impl Continents {
         let mut bed = -4.0 - 9.0 * shelf;
         if abyss > 0.0 {
             let s = self.seed;
-            let fault = p.divide(2350.0).fbm(s ^ 0x4fc7, 3);
-            let trench = smooth01(1.0 - (fault - 0.48).abs() / 0.045);
+            let trench = super::aquatic::trench_at(p, s);
             let ridge = smooth01((p.divide(940.0).fbm(s ^ 0x28ce, 4) - 0.58) / 0.24);
             let plain = (p.divide(240.0).fbm(s ^ 0x71e3, 3) - 0.5) * 7.0;
             bed = lerp(bed, -47.0 + plain - 26.0 * trench + 31.0 * ridge, abyss);

@@ -1,4 +1,4 @@
-//! Real 3D Bevy mesh rendering for mobs (pig, sheep, cow, chicken, duck, goose, zombie),
+//! Real 3D Bevy mesh rendering for mobs,
 //! oak boats, item drops, and the player model.
 
 use crate::hand::{full_block, ItemMeshes, BLOCK_SIZE, PIXEL_SIZE};
@@ -18,6 +18,7 @@ use voxorb_core::player::GameMode;
 
 pub struct EntityRenderPlugin;
 
+mod aquatic;
 mod boat_mesh;
 mod farm;
 mod outfit;
@@ -50,6 +51,7 @@ struct EntityRenderAssets {
     oars: [Handle<Mesh>; 2],
     boat_material: Handle<StandardMaterial>,
     farm: [(MobKind, farm::Model); 4],
+    aquatic: HashMap<MobKind, aquatic::Model>,
     cloth: Handle<StandardMaterial>,
     cube: Handle<Mesh>,
     quad: Handle<Mesh>,
@@ -180,6 +182,7 @@ fn setup_entity_render_assets(
 
     commands.insert_resource(EntityRenderAssets {
         farm: farm::models(&mut meshes),
+        aquatic: aquatic::models(&mut meshes),
         cloth: materials.add(StandardMaterial {
             perceptual_roughness: 0.92,
             reflectance: 0.09,
@@ -220,7 +223,7 @@ struct MobRig {
 
 #[derive(Resource, Default)]
 struct MobModelStore {
-    rigs: HashMap<u64, MobRig>,
+    rigs: HashMap<u64, (MobKind, MobRig)>,
 }
 
 fn spawn_box_child(
@@ -301,6 +304,13 @@ fn spawn_mob_rig(
     let cube = assets.cube.clone();
 
     match kind {
+        MobKind::Fish(_)
+        | MobKind::Squid
+        | MobKind::SeaTurtle
+        | MobKind::Dolphin
+        | MobKind::Whale => {
+            return assets.aquatic[&kind].spawn(commands, root, &assets.cloth);
+        }
         MobKind::Zombie => {
             let body_m = assets.color_mat(materials, hex_rgb(0x3a7a3a));
             let head_m = assets.color_mat(materials, hex_rgb(0x4a8a4a));
@@ -603,7 +613,7 @@ fn sync_mob_models(
     mut mat_q: Query<&mut MeshMaterial3d<StandardMaterial>>,
 ) {
     if session.scene != SceneMode::Surface {
-        for (_, rig) in store.rigs.drain() {
+        for (_, (_, rig)) in store.rigs.drain() {
             commands.entity(rig.root).despawn_recursive();
         }
         return;
@@ -618,14 +628,26 @@ fn sync_mob_models(
 
     for m in &session.mobs.mobs {
         alive_ids.insert(m.id);
-        let rig = store.rigs.entry(m.id).or_insert_with(|| {
-            spawn_mob_rig(
-                &mut commands,
-                &mut assets,
-                &mut materials,
+        // A planet change starts a new ID sequence.
+        if store
+            .rigs
+            .get(&m.id)
+            .is_some_and(|(kind, _)| *kind != m.kind)
+        {
+            let (_, old) = store.rigs.remove(&m.id).unwrap();
+            commands.entity(old.root).despawn_recursive();
+        }
+        let (_, rig) = store.rigs.entry(m.id).or_insert_with(|| {
+            (
                 m.kind,
-                Vec3::new(m.x, m.y, m.z),
-                m.yaw,
+                spawn_mob_rig(
+                    &mut commands,
+                    &mut assets,
+                    &mut materials,
+                    m.kind,
+                    Vec3::new(m.x, m.y, m.z),
+                    m.yaw,
+                ),
             )
         });
 
@@ -635,6 +657,9 @@ fn sync_mob_models(
             tf.rotation = Quat::from_rotation_y(m.yaw + std::f32::consts::PI);
         }
 
+        if m.kind.is_aquatic() {
+            assets.aquatic[&m.kind].animate(m, rig, &mut tf_q);
+        }
         // Leg walking animation
         let moving = m.vx.hypot(m.vz) > 0.2;
         let leg_count = rig.legs.len();
@@ -700,7 +725,7 @@ fn sync_mob_models(
         .filter(|id| !alive_ids.contains(id))
         .collect();
     for id in dead {
-        if let Some(rig) = store.rigs.remove(&id) {
+        if let Some((_, rig)) = store.rigs.remove(&id) {
             commands.entity(rig.root).despawn_recursive();
         }
     }
@@ -1080,7 +1105,7 @@ fn sync_player_model(
     if let Ok(mut root) = tf_q.get_mut(rig.root) {
         *root = Transform::from_xyz(p.x, p.y, p.z).with_rotation(facing);
     }
-    let swimming = !p.flying && (p.eye_in_water || (p.feet_in_water && !p.on_ground));
+    let swimming = p.swim_mode();
     let pose = traveler::Motion {
         time: (session.simulation_seconds % 10000.) as f32,
         velocity: facing.inverse() * Vec3::new(p.vx, p.vy, p.vz),
@@ -1088,7 +1113,7 @@ fn sync_player_model(
         crouch: p.crouch_amount(),
         prone: p.prone_amount(),
         flying: p.flying,
-        jumping: !p.on_ground && !p.flying && !swimming && p.vy.abs() > 0.01,
+        jumping: !p.on_ground && !p.flying && swimming.is_none() && p.vy.abs() > 0.01,
         swimming,
         swing: p.swing_timer,
         armed: selected.is_some(),

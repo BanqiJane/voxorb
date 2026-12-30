@@ -19,6 +19,7 @@ struct TerrainParams {
     cloud_anchor: vec4<f32>,
     cloud_slope: vec4<f32>,
     wetness: vec4<f32>,
+    water: vec4<f32>,
     mining: vec4<f32>,
 }
 @group(2) @binding(100) var<uniform> terrain: TerrainParams;
@@ -58,7 +59,22 @@ fn vertex(v: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let model = mesh_functions::get_world_from_local(v.instance_index);
     let pos = mesh_functions::mesh_position_local_to_world(model, vec4<f32>(v.position, 1.0));
-    out.world_position = vec4<f32>(project_surface(pos.xyz), 1.0);
+    var displaced = pos.xyz;
+#ifdef VERTEX_UVS_A
+    if terrain.water.z > 0.0 {
+        let uv = v.uv * 16.0;
+        let id = floor(uv.y) * 16.0 + floor(uv.x);
+        // Water grass and kelp. Adjacent kelp segments sample the same
+        // displacement at their shared edge in both depth and color passes.
+        if id == 172.0 || id == 173.0 {
+            let weight = select(1.0 - fract(uv.y), 1.0, id == 173.0);
+            let phase = dot(floor(pos.xz), vec2<f32>(0.71, 0.37)) + pos.y * 0.85;
+            displaced.x += weight * 0.075 * sin(phase + terrain.water.x * 1.4);
+            displaced.z += weight * 0.044 * cos(phase + terrain.water.x);
+        }
+    }
+#endif
+    out.world_position = vec4<f32>(project_surface(displaced), 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);
 #ifdef DEPTH_CLAMP_ORTHO
     out.clip_position_unclamped = out.position;
@@ -135,6 +151,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         shade = mix(1.0, visibility, strength);
     }
     var lit = vec4<f32>(solar.rgb * sky * shade + base * local * terrain.lighting.x, solar.a);
+    // At depth only a faint blue fill remains. Keep local lights warm.
+    lit = vec4<f32>(lit.rgb + base * vec3<f32>(0.001, 0.012, 0.032) * terrain.water.w, lit.a);
+    // Short, intersecting ribbons of refracted sunlight on submerged surfaces.
+    if terrain.water.y > 0.0 && sky > 0.06 {
+        let p = in.world_position.xz + vec2<f32>(0.23, 0.19) * in.world_position.y;
+        let t = terrain.water.x;
+        let waves = sin(p.x * 4.2 + sin(p.y * 3.5 + t)) +
+                    cos(p.y * 4.6 + cos(p.x * 3.1 + t * 0.9) + t * 0.6);
+        let ripple = 1.0 - smoothstep(0.015, 0.21, abs(waves));
+        let light = (0.08 + 0.36 * ripple * ripple) * sky * terrain.water.y;
+        lit = vec4<f32>(lit.rgb + light * base * vec3<f32>(0.68, 1.06, 1.14), lit.a);
+    }
     if in.world_position.w < 0.00001 {
         // The block and leaf sheets both use a 16 x 16 grid. Sampling in
         // face UVs keeps cracks attached to steps, slabs and cutout shapes.

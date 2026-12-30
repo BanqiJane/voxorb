@@ -712,12 +712,20 @@ pub(crate) fn step_simulation_and_interactions(
         if matches!(
             held,
             Some(item::BOAT | item::WOOD_BUCKET | item::IRON_BUCKET)
-        ) {
+        ) || held == Some(block::WATER_HYACINTH as u16)
+        {
             let Some(mut source) = raycast_source(&session.world, eye, dir, REACH) else {
                 return;
             };
             let (x, y, z) = (source.bx, source.by, source.bz);
-            if held == Some(item::BOAT) {
+            if held == Some(block::WATER_HYACINTH as u16) {
+                (source.nx, source.ny, source.nz) = (0, 1, 0);
+                let s = &mut *session;
+                if s.player.interact_or_place(&mut s.world, source, sneak) {
+                    s.water_sim
+                        .on_block_change(&mut s.world, x, y + 1, z, sim_ms);
+                }
+            } else if held == Some(item::BOAT) {
                 if source.block_id != block::WATER
                     || session.world.get_block(x, y + 1, z) != block::AIR
                 {
@@ -886,7 +894,12 @@ pub(crate) fn break_block(session: &mut GameSession, bx: i32, by: i32, bz: i32, 
                 .spawn_stack(bx as f32 + 0.5, by as f32 + 0.5, bz as f32 + 0.5, stack);
         }
     }
-    session.world.set_block(bx, by, bz, block::AIR, 0);
+    let replacement = if voxorb_core::block_ids::waterlogged(id) {
+        block::WATER
+    } else {
+        block::AIR
+    };
+    session.world.set_block(bx, by, bz, replacement, 0);
     session
         .water_sim
         .on_block_change(&mut session.world, bx, by, bz, session.sim_ms);

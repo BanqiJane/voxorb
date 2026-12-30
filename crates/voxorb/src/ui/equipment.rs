@@ -245,6 +245,46 @@ pub(super) fn equipped_tool(u: &mut Ui, player: &PlayerState) {
     }
 }
 
+fn draw_air(p: &Painter, row: Rect, air: f32, max: f32) {
+    let units = (air / max.max(0.01)).clamp(0., 1.) * 10.;
+    let low = units <= 2.;
+    let pulse = (p.ctx().input(|i| i.time) * 6.).sin() as f32;
+    let edge = if low {
+        Color32::from_rgb(255, (144. + 46. * pulse) as u8, 119)
+    } else {
+        Color32::from_rgb(141, 238, 255)
+    };
+    let fill = if low {
+        Color32::from_rgb(207, 71, 64)
+    } else {
+        Color32::from_rgb(42, 164, 219)
+    };
+    for i in 0..10 {
+        let center = row.right_center() - vec2(15. + (9 - i) as f32 * 16., 0.);
+        let remaining = (units - i as f32).clamp(0., 1.);
+        p.circle(
+            center,
+            6.,
+            Color32::from_rgb(15, 39, 59),
+            Stroke::new(
+                1_f32,
+                if low {
+                    edge
+                } else {
+                    Color32::from_rgb(79, 118, 141)
+                },
+            ),
+        );
+        if remaining > 0. {
+            // Shrink the active bubble continuously, keeping the empty socket visible.
+            let r = 2. + 4. * remaining.sqrt();
+            p.circle(center, r, fill, Stroke::new(1.2_f32, edge));
+            p.circle_filled(center + vec2(-0.31, -0.34) * r, r * 0.23, Color32::WHITE);
+            p.circle_filled(center + vec2(0.36, 0.35) * r, r * 0.14, edge);
+        }
+    }
+}
+
 pub(super) fn draw_hotbar(p: &Painter, player: &PlayerState, screen: Rect) {
     // Leave the right-hand grip clear on 4:3 displays.
     let size = (screen.width() * 0.044).clamp(30., 52.).floor();
@@ -280,15 +320,8 @@ pub(super) fn draw_hotbar(p: &Painter, player: &PlayerState, screen: Rect) {
         let hearts: String = (0..10)
             .map(|i| if i * 2 < player.hp { '♥' } else { '♡' })
             .collect();
-        let mut status = String::new();
         let defense = player.inventory.total_defense();
-        if defense > 0 {
-            status.push_str(&format!("护甲 {defense}   "));
-        }
-        if player.air < player.air_max - 0.1 {
-            let bubbles = (player.air * 10. / player.air_max).ceil() as i32;
-            status.push_str(&format!("氧气 {bubbles}/10"));
-        }
+        let show_air = player.eye_in_water || player.air < player.air_max;
         let row = Rect::from_center_size(center, vec2(dock.width(), 24.));
         p.rect_filled(row, 5., Color32::from_black_alpha(175));
         p.text(
@@ -298,14 +331,25 @@ pub(super) fn draw_hotbar(p: &Painter, player: &PlayerState, screen: Rect) {
             FontId::proportional(16.),
             CORAL,
         );
-        p.text(
-            row.right_center() - vec2(8., 0.),
-            Align2::RIGHT_CENTER,
-            status.trim_end(),
-            FontId::proportional(13.),
-            Color32::LIGHT_BLUE,
-        );
+        let mut air_row = row;
+        if defense > 0 {
+            p.text(
+                row.right_center() - vec2(8., 0.),
+                Align2::RIGHT_CENTER,
+                format!("护甲 {defense}"),
+                FontId::proportional(13.),
+                Color32::LIGHT_BLUE,
+            );
+        }
         center.y -= 29.;
+        if show_air {
+            if defense > 0 || row.width() < 335. {
+                air_row = Rect::from_center_size(center, vec2(174., 23.));
+                p.rect_filled(air_row, 8., Color32::from_black_alpha(175));
+                center.y -= 29.;
+            }
+            draw_air(p, air_row, player.air, player.air_max);
+        }
     }
     if let Some(st) = &slots[player.selected_slot] {
         let name = p.layout_no_wrap(

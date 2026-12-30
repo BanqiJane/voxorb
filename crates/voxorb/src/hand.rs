@@ -40,6 +40,8 @@ struct Hand {
     equip: f32,
     phase: f32,
     run: f32,
+    swim: f32,
+    dive: f32,
     last_look: Option<Vec2>,
     lag: Vec2,
     flat_material: Handle<StandardMaterial>,
@@ -66,6 +68,9 @@ struct HandCamera;
 struct ViewArm;
 
 #[derive(Component)]
+struct SwimArm;
+
+#[derive(Component)]
 struct HandLight {
     direction: Vec3,
     lux: f32,
@@ -81,7 +86,7 @@ fn light_hand(
     };
     let s = session.sun_dir;
     let sun = camera.rotation.inverse() * Vec3::new(s.x as f32, s.y as f32, s.z as f32);
-    let daylight = session.sun_factor * (1. - view.underground);
+    let daylight = session.sun_factor * (1. - view.underground) * (1. - view.water_absorption);
     for (base, mut transform, mut light) in &mut lights {
         // Keep a soft fill in caves. Turning in sunlight moves highlights
         // across the facets without rotating the view-model camera.
@@ -185,6 +190,19 @@ fn setup(
         unlit: true,
         ..default()
     });
+    let arm = Mesh3d(meshes.add(view_arm(default())));
+    let cloth = MeshMaterial3d(materials.add(StandardMaterial {
+        perceptual_roughness: 0.92,
+        reflectance: 0.09,
+        ..default()
+    }));
+    commands.spawn((
+        SwimArm,
+        arm.clone(),
+        cloth.clone(),
+        Visibility::Hidden,
+        RenderLayers::layer(LAYER),
+    ));
     commands
         .spawn((
             Hand {
@@ -194,16 +212,7 @@ fn setup(
             Transform::IDENTITY,
             Visibility::Hidden,
         ))
-        .with_child((
-            ViewArm,
-            Mesh3d(meshes.add(view_arm(default()))),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                perceptual_roughness: 0.92,
-                reflectance: 0.09,
-                ..default()
-            })),
-            RenderLayers::layer(LAYER),
-        ));
+        .with_child((ViewArm, arm, cloth, RenderLayers::layer(LAYER)));
 }
 
 pub(crate) fn full_block(id: u16) -> bool {
@@ -315,6 +324,8 @@ type HandAssets<'w> = (
     ResMut<'w, Assets<Image>>,
 );
 
+type LeftArm = (With<SwimArm>, Without<ViewArm>, Without<Hand>);
+
 #[allow(clippy::too_many_arguments)]
 fn update_hand(
     mut commands: Commands,
@@ -326,6 +337,7 @@ fn update_hand(
     mut items: ResMut<ItemMeshes>,
     mut query: Query<(Entity, &mut Hand, &mut Transform, &mut Visibility), Without<ViewArm>>,
     mut arms: Query<(&mut Mesh3d, &mut Transform), With<ViewArm>>,
+    mut left: Query<(&mut Mesh3d, &mut Transform, &mut Visibility), LeftArm>,
 ) {
     let Ok((root, mut hand, mut transform, mut visible)) = query.get_single_mut() else {
         return;
@@ -342,6 +354,8 @@ fn update_hand(
         return;
     };
     camera.is_active = active;
+    let (mut left_mesh, mut left_arm, mut left_visible) = left.single_mut();
+    *left_visible = Visibility::Hidden;
     if !active {
         *visible = Visibility::Hidden;
         hand.last_look = None;
@@ -354,6 +368,7 @@ fn update_hand(
     if p.wardrobe.worn != hand.look {
         hand.look = p.wardrobe.worn;
         *arm_mesh = Mesh3d(meshes.add(view_arm(hand.look)));
+        *left_mesh = arm_mesh.clone();
     }
     let id = p.inventory.slots[p.selected_slot].as_ref().map(|s| s.id);
     let def = id.and_then(item_def);
@@ -472,11 +487,13 @@ fn update_hand(
     } else {
         (p.vy / 9.).clamp(-1., 1.)
     };
-    let paddle = if p.eye_in_water {
-        (session.elapsed_secs * 5.5).sin() * 0.032
-    } else {
-        0.
-    };
+    let water = p.swim_mode();
+    let blend = 1. - (-12. * dt).exp();
+    hand.swim += (f32::from(water.is_some()) - hand.swim) * blend;
+    hand.dive +=
+        (f32::from(water == Some(voxorb_core::player::SwimMode::Dive)) - hand.dive) * blend;
+    let effort = (Vec3::new(p.vx, p.vy, p.vz).length() / 3.2).min(1.);
+    hand.phase += dt * hand.swim * (2.6 + 3.3 * effort - 0.9 * hand.dive);
     let swing = (p.swing_timer * std::f32::consts::PI).sin().max(0.);
     let strike = swing * swing;
     // Fold the elbow and pump the fist inward on the forward stride.
@@ -525,7 +542,6 @@ fn update_hand(
             - 0.14 * hand.lag.y
             - 0.04 * airborne
             + 0.03 * recovery.max(0.) * crawl
-            + paddle
             + run * (0.035 + 0.065 * drive + 0.019 * recovery),
         -0.595 - 0.095 * strike + lift * 0.04 - 0.058 * drive * run - 0.085 * drive * crawl,
     );
@@ -558,6 +574,31 @@ fn update_hand(
             - hand.lag.y,
         -0.14 + 0.33 * strike + run * 0.22 * drive,
     );
+    if hand.swim > 0.01 {
+        let stroke = |side: f32| {
+            let sweep = (side * drive).lerp(recovery, hand.dive);
+            let wide = (side * recovery).lerp(drive, hand.dive);
+            Vec3::new(
+                side * (0.12 * wide - 0.065 * sweep),
+                0.064 * sweep - 0.025 * wide,
+                -0.13 * sweep,
+            )
+        };
+        let amount = hand.swim * fit;
+        let grip = if id.is_some() { 0.35 } else { 1. };
+        transform.translation += stroke(1.) * amount * (1. - strike) * grip;
+        transform.rotation *= Quat::from_rotation_z(0.28 * drive * amount * grip);
+        *left_visible = Visibility::Inherited;
+        left_arm.translation =
+            Vec3::new(-grip_x, -0.27 - 0.48 * (1. - hand.swim), -0.595) + stroke(-1.) * amount;
+        left_arm.rotation = Quat::from_euler(
+            EulerRot::YXZ,
+            -0.45,
+            2.1 - 0.23 * recovery,
+            0.18 + drive * 0.17,
+        );
+        left_arm.scale = Vec3::splat(0.78 * fit);
+    }
     arm.rotation = transform.rotation.inverse() * toward_shoulder;
     arm.scale = Vec3::splat(0.78);
 }

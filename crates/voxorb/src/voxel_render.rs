@@ -56,6 +56,7 @@ const DISTANT_LAYER: usize = 3;
 #[derive(Component, Default)]
 pub struct MainCamera {
     pub underground: f32,
+    pub water_absorption: f32,
 }
 
 #[derive(Component)]
@@ -488,8 +489,25 @@ pub(super) fn sync_camera_and_lighting(
     let storm = below * weather.overcast;
     let flash = below * weather.flash;
     let sf = session.sun_factor * settings.brightness;
+    view.water_absorption = 0.;
     let bg = if session.player.eye_in_water {
-        Color::srgb(0.08 * sf, 0.24 * sf, 0.48 * sf)
+        let ocean = session
+            .world
+            .terrain
+            .column_at(eye.x.floor() as i32, eye.z.floor() as i32);
+        let depth = ocean.dive_depth(eye.y);
+        view.water_absorption = smooth_band(depth as f64, 10., 78.) as f32;
+        let light = (0.12 + 0.88 * sf) / (1. + depth * 0.045);
+        let [r, g, b] = match ocean.water_body() {
+            Some(voxorb_core::planets::WaterBody::Fresh) => [0.08, 0.46, 0.44],
+            _ => [0.025, 0.43, 0.61],
+        };
+        let absorb = view.water_absorption;
+        Color::srgb(
+            r * light * (1. - 0.85 * absorb),
+            g * light * (1. - 0.55 * absorb),
+            b * light * (1. - 0.20 * absorb),
+        )
     } else if session.player.eye_in_lava {
         Color::srgb(0.65, 0.18, 0.04)
     } else {
@@ -517,9 +535,20 @@ pub(super) fn sync_camera_and_lighting(
         end,
     };
 
+    if session.player.eye_in_water {
+        fog.falloff = FogFalloff::Linear {
+            start: 1.5,
+            end: near.min(29. - 14. * view.water_absorption),
+        };
+    }
+
     ambient.brightness = (95.0 + 540.0 * sf).clamp(75.0, 900.0) * (1. - 0.29 * storm)
         + 630. * flash * (1. - underground);
 
+    if session.player.eye_in_water {
+        ambient.brightness += 480. * sf * (1. - storm * 0.6);
+        ambient.brightness *= 1. - 0.78 * view.water_absorption;
+    }
     if let Ok((mut sun_tf, mut light)) = sun_q.get_single_mut() {
         let sd = Vec3::new(
             session.sun_dir.x as f32,
@@ -533,7 +562,7 @@ pub(super) fn sync_camera_and_lighting(
         light.shadows_enabled =
             settings.sun_shadows && sd.y > 0.05 && eye_y < HANDOFF_ALTITUDE - 40.0;
         light.illuminance = if sd.y > 0.0 {
-            22_000.0 * sf * (1. - 0.79 * storm)
+            22_000.0 * sf * (1. - 0.79 * storm) * (1. - 0.98 * view.water_absorption)
         } else {
             0.0
         };

@@ -116,6 +116,14 @@ pub mod block {
     pub const DEEPSLATE_ALUMINUM_ORE: u8 = 167;
     pub const COPPER_BLOCK: u8 = 168;
     pub const ALUMINUM_BLOCK: u8 = 169;
+
+    pub const SILT: u8 = 170;
+    pub const CLAY: u8 = 171;
+    pub const WATER_GRASS: u8 = 172;
+    pub const KELP: u8 = 173;
+    pub const CORAL: u8 = 174;
+    pub const FAN_CORAL: u8 = 175;
+    pub const WATER_HYACINTH: u8 = 176;
 }
 
 pub mod item {
@@ -190,13 +198,15 @@ pub mod item {
     pub const ALUMINUM_INGOT: u16 = 257;
     pub const TERRAIN_SCANNER: u16 = 258;
     pub const WEATHER_FORECASTER: u16 = 259;
+    pub const TURTLE_EGG: u16 = 260;
+    pub const FISH: u16 = 261;
 
     pub fn is_tablet(id: u16) -> bool {
         matches!(id, TERRAIN_SCANNER | WEATHER_FORECASTER)
     }
 }
 
-pub const MAX_ITEM_ID: u16 = item::WEATHER_FORECASTER;
+pub const MAX_ITEM_ID: u16 = item::FISH;
 
 pub const LOG_BLOCKS: [u8; 9] = [
     block::LOG,
@@ -292,6 +302,19 @@ pub fn is_plant_block(id: u8) -> bool {
 }
 
 #[inline]
+pub fn waterlogged(id: u8) -> bool {
+    matches!(
+        id,
+        block::WATER_GRASS | block::KELP | block::CORAL | block::FAN_CORAL
+    )
+}
+
+#[inline]
+pub fn is_water(id: u8) -> bool {
+    id == block::WATER || waterlogged(id)
+}
+
+#[inline]
 pub fn is_grass_like_block(id: u8) -> bool {
     matches!(
         id,
@@ -340,7 +363,7 @@ pub fn leaves_to_sapling(id: u8) -> Option<u8> {
 
 #[inline]
 pub fn is_block_id(id: u16) -> bool {
-    id <= 97 || (164..=169).contains(&id)
+    id <= 97 || (164..=block::WATER_HYACINTH as u16).contains(&id)
 }
 
 #[inline]

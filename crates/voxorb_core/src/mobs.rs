@@ -1,4 +1,7 @@
-//! Mobs (pig, sheep, cow, chicken, duck, goose, zombie), spawning rules, AI, eggs, and combat.
+//! Animal and hostile spawning, AI, eggs and combat.
+
+mod aquatic;
+pub use aquatic::FishSpecies;
 
 use crate::block_ids::{block, is_grass_like_block, is_leaves_block, is_log_block, item};
 use crate::blocks::block_def;
@@ -10,7 +13,7 @@ use crate::world::World;
 pub const EGG_CHECK_INTERVAL: f32 = 5.0;
 pub const EGG_LAY_CHANCE: f32 = 0.015;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MobKind {
     Pig,
     Sheep,
@@ -19,6 +22,20 @@ pub enum MobKind {
     Duck,
     Goose,
     Zombie,
+    Fish(FishSpecies),
+    Squid,
+    SeaTurtle,
+    Dolphin,
+    Whale,
+}
+
+impl MobKind {
+    pub fn is_aquatic(self) -> bool {
+        matches!(
+            self,
+            Self::Fish(_) | Self::Squid | Self::SeaTurtle | Self::Dolphin | Self::Whale
+        )
+    }
 }
 
 pub const PASSIVE_KINDS: [MobKind; 6] = [
@@ -48,6 +65,7 @@ pub struct MobSpec {
 pub fn mob_spec(kind: MobKind) -> MobSpec {
     use MobKind::*;
     match kind {
+        Fish(_) | Squid | SeaTurtle | Dolphin | Whale => aquatic::spec(kind),
         Pig => MobSpec {
             kind,
             name: "猪",
@@ -181,7 +199,7 @@ pub fn find_spawn_ground_y(world: &World, wx: i32, wz: i32, require_grass: bool)
         if id == block::AIR || id == block::SNOW_LAYER || is_leaves_block(id) || is_log_block(id) {
             continue;
         }
-        if id == block::WATER || id == block::LAVA {
+        if crate::block_ids::is_water(id) || id == block::LAVA {
             return None;
         }
         let def = block_def(id);
@@ -193,7 +211,8 @@ pub fn find_spawn_ground_y(world: &World, wx: i32, wz: i32, require_grass: bool)
         }
         let a1 = world.get_block(wx, y + 1, wz);
         let a2 = world.get_block(wx, y + 2, wz);
-        let clear = |b: u8| !block_def(b).solid && b != block::WATER && b != block::LAVA;
+        let clear =
+            |b: u8| !block_def(b).solid && !crate::block_ids::is_water(b) && b != block::LAVA;
         if clear(a1) && clear(a2) {
             return Some(y + 1);
         }
@@ -225,6 +244,7 @@ pub struct Mob {
     pub egg_timer: f32,
     pub burn_timer: f32,
     pub lava_timer: f32,
+    swim: aquatic::Swim,
 }
 
 impl Mob {
@@ -252,6 +272,7 @@ impl Mob {
             egg_timer: EGG_CHECK_INTERVAL * 0.9,
             burn_timer: 0.0,
             lava_timer: 0.0,
+            swim: aquatic::Swim::new(yaw, y),
         }
     }
 
@@ -341,9 +362,14 @@ impl MobManager {
             return;
         }
         let target = initial_passive_count(world.terrain.config.fauna_density);
+        let mut land_count = self
+            .mobs
+            .iter()
+            .filter(|m| !m.kind.is_aquatic() && !mob_spec(m.kind).hostile)
+            .count();
         let req_grass = world.terrain.config.planet_type == crate::planets::PlanetType::Life;
         for _ in 0..(target * 6) {
-            if self.mobs.len() >= target {
+            if land_count >= target {
                 break;
             }
             let ang = self.rand_f32() * std::f32::consts::TAU;
@@ -354,8 +380,10 @@ impl MobManager {
                 let kind = PASSIVE_KINDS
                     [(self.rand_f32() * PASSIVE_KINDS.len() as f32) as usize % PASSIVE_KINDS.len()];
                 self.spawn_mob(kind, wx as f32 + 0.5, gy as f32, wz as f32 + 0.5);
+                land_count += 1;
             }
         }
+        self.spawn_aquatic(world, px, world.terrain.config.sea_level as f32, pz, 8);
     }
 
     /// Updates all mobs, returning spawned item drops `(x, y, z, item_id, count)`.
@@ -373,11 +401,14 @@ impl MobManager {
         self.spawn_timer -= dt;
         if self.spawn_timer <= 0.0 {
             self.spawn_timer = 1.5;
+            if self.spawn_passive {
+                self.spawn_aquatic(world, player.x, player.y, player.z, 3);
+            }
             let fd = world.terrain.config.fauna_density;
             let passives = self
                 .mobs
                 .iter()
-                .filter(|m| !mob_spec(m.kind).hostile)
+                .filter(|m| !m.kind.is_aquatic() && !mob_spec(m.kind).hostile)
                 .count();
             let hostiles = self
                 .mobs
@@ -433,7 +464,6 @@ impl MobManager {
             let r_yaw = self.rand_f32();
             let m = &mut self.mobs[i];
             let spec = mob_spec(m.kind);
-            let hw = spec.width * 0.5;
 
             // Despawn far mobs
             if (m.x - player.x).hypot(m.z - player.z) > 80.0 {
@@ -446,153 +476,16 @@ impl MobManager {
             m.flee_timer = (m.flee_timer - dt).max(0.0);
             m.attack_cd = (m.attack_cd - dt).max(0.0);
 
-            if let Some(egg_id) = m.tick_egg(dt, r_egg) {
-                new_drops.push((m.x, m.y + 0.2, m.z, egg_id, 1));
-            }
-
-            // AI direction
-            let mut move_speed = 0.0_f32;
-            if spec.hostile && player.mode == GameMode::Survival && player.hp > 0 {
-                let dx = player.x - m.x;
-                let dz = player.z - m.z;
-                let dist = dx.hypot(dz);
-                if dist < 18.0 {
-                    m.yaw = (-dx).atan2(-dz);
-                    if dist > 1.1 {
-                        move_speed = spec.speed;
-                    }
-                    if dist < 1.6 && (player.y - m.y).abs() < 2.0 && m.attack_cd <= 0.0 {
-                        m.attack_cd = 1.1;
-                        player.damage(3, false);
-                    }
-                }
-                // Daytime zombie sunburn
-                if !is_night {
-                    let surf = world
-                        .terrain
-                        .raw_height_at(m.x.floor() as i32, m.z.floor() as i32)
-                        as f32;
-                    if m.y >= surf - 1.5 {
-                        m.burn_timer += dt;
-                        if m.burn_timer >= 1.0 {
-                            m.burn_timer -= 1.0;
-                            m.hp -= 4;
-                            m.flash = 1.0;
-                        }
-                    }
-                }
-            } else if m.flee_timer > 0.0 {
-                move_speed = spec.speed * 1.8;
-            } else {
-                m.ai_timer -= dt;
-                if m.ai_timer <= 0.0 {
-                    m.ai_walking = !m.ai_walking;
-                    if m.ai_walking {
-                        m.ai_timer = 1.5 + r_ai * 3.0;
-                        m.yaw = r_yaw * std::f32::consts::TAU;
-                    } else {
-                        m.ai_timer = 1.0 + r_ai * 3.0;
-                    }
-                }
-                if m.ai_walking {
-                    move_speed = spec.speed;
-                }
-            }
-
-            let tvx = -m.yaw.sin() * move_speed;
-            let tvz = -m.yaw.cos() * move_speed;
-            let a = 1.0 - (-8.0 * dt).exp();
-            m.vx += (tvx - m.vx) * a;
-            m.vz += (tvz - m.vz) * a;
-
-            let feet_b = world.get_block(
-                m.x.floor() as i32,
-                (m.y + 0.1).floor() as i32,
-                m.z.floor() as i32,
-            );
-            if feet_b == block::WATER {
-                m.vy = (m.vy + 26.0 * dt).min(2.2);
-                m.vx *= 0.9;
-                m.vz *= 0.9;
-            } else if feet_b == block::LAVA {
-                m.vy = (m.vy + 18.0 * dt).clamp(-2.0, 1.6);
-                m.vx *= 0.78;
-                m.vz *= 0.78;
-                m.lava_timer += dt;
-                if m.lava_timer >= 0.5 {
-                    m.lava_timer -= 0.5;
-                    m.hp -= 4;
-                    m.flash = 1.0;
+            if m.kind.is_aquatic() {
+                if m.hp > 0 && aquatic::update(m, world, dt, r_ai, r_yaw) {
+                    new_drops.push((m.x, m.y + 0.1, m.z, item::TURTLE_EGG, 1));
                 }
             } else {
-                let term = if spec.bird { -3.8 } else { -40.0 };
-                m.vy = (m.vy - 30.0 * dt).max(term);
-            }
-
-            let mut hit_wall = false;
-            let nx = m.x + m.vx * dt;
-            if !aabb_blocked(
-                world,
-                nx - hw,
-                m.y,
-                m.z - hw,
-                nx + hw,
-                m.y + spec.height,
-                m.z + hw,
-            ) {
-                m.x = nx;
-            } else {
-                m.vx = 0.0;
-                hit_wall = true;
-            }
-            let nz = m.z + m.vz * dt;
-            if !aabb_blocked(
-                world,
-                m.x - hw,
-                m.y,
-                nz - hw,
-                m.x + hw,
-                m.y + spec.height,
-                nz + hw,
-            ) {
-                m.z = nz;
-            } else {
-                m.vz = 0.0;
-                hit_wall = true;
-            }
-            if hit_wall && (m.on_ground || feet_b == block::WATER || feet_b == block::LAVA) {
-                m.vy = if feet_b == block::WATER {
-                    9.0
-                } else if feet_b == block::LAVA {
-                    7.5
-                } else {
-                    8.2
-                };
-            }
-            let ny = m.y + m.vy * dt;
-            if !aabb_blocked(
-                world,
-                m.x - hw,
-                ny,
-                m.z - hw,
-                m.x + hw,
-                ny + spec.height,
-                m.z + hw,
-            ) {
-                m.y = ny;
-                m.on_ground = false;
-            } else {
-                if m.vy < 0.0 {
-                    m.on_ground = true;
+                update_land(m, world, player, is_night, dt, r_ai, r_yaw);
+                if let Some(egg_id) = m.tick_egg(dt, r_egg) {
+                    new_drops.push((m.x, m.y + 0.2, m.z, egg_id, 1));
                 }
-                m.vy = 0.0;
             }
-
-            let spd = m.vx.hypot(m.vz);
-            if spd > 0.1 {
-                m.walk_phase += spd * dt * 4.0;
-            }
-
             if m.y < -10.0 || m.hp <= 0 {
                 let dead = self.mobs.swap_remove(i);
                 if dead.hp <= 0 {
@@ -614,16 +507,39 @@ impl MobManager {
 
     /// Raycasts against all live mobs and returns index of closest hit within `max_dist`.
     pub fn raycast(&self, origin: [f32; 3], dir: [f32; 3], max_dist: f32) -> Option<usize> {
+        self.raycast_distance(origin, dir, max_dist)
+            .map(|(idx, _)| idx)
+    }
+
+    pub fn raycast_distance(
+        &self,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        max_dist: f32,
+    ) -> Option<(usize, f32)> {
         let mut best_idx = None;
         let mut best_t = max_dist;
         for (idx, m) in self.mobs.iter().enumerate() {
             let spec = mob_spec(m.kind);
             let hw = spec.width * 0.5;
+            // A whale's turning circle is much wider than its body. Test
+            // against the swimmer's local length and beam for aiming.
+            let beam = match m.kind {
+                MobKind::Fish(_) => hw * 0.38,
+                MobKind::Squid | MobKind::Dolphin | MobKind::Whale => hw * 0.42,
+                _ => hw,
+            };
+            let (s, c) = if m.kind.is_aquatic() {
+                m.yaw.sin_cos()
+            } else {
+                (0., 1.)
+            };
+            let local = |[x, y, z]: [f32; 3]| [c * x - s * z, y, s * x + c * z];
             if let Some(t) = ray_aabb(
-                origin,
-                dir,
-                [m.x - hw, m.y, m.z - hw],
-                [m.x + hw, m.y + spec.height, m.z + hw],
+                local([origin[0] - m.x, origin[1] - m.y, origin[2] - m.z]),
+                local(dir),
+                [-beam, 0., -hw],
+                [beam, spec.height, hw],
             ) {
                 if t >= 0.0 && t < best_t {
                     best_t = t;
@@ -631,7 +547,7 @@ impl MobManager {
                 }
             }
         }
-        best_idx
+        best_idx.map(|idx| (idx, best_t))
     }
 }
 
@@ -658,4 +574,159 @@ fn ray_aabb(o: [f32; 3], d: [f32; 3], bmin: [f32; 3], bmax: [f32; 3]) -> Option<
         }
     }
     Some(tmin)
+}
+
+fn update_land(
+    m: &mut Mob,
+    world: &World,
+    player: &mut PlayerState,
+    is_night: bool,
+    dt: f32,
+    r_ai: f32,
+    r_yaw: f32,
+) {
+    let spec = mob_spec(m.kind);
+    let hw = spec.width * 0.5;
+    // AI direction
+    let mut move_speed = 0.0_f32;
+    if spec.hostile && player.mode == GameMode::Survival && player.hp > 0 {
+        let dx = player.x - m.x;
+        let dz = player.z - m.z;
+        let dist = dx.hypot(dz);
+        if dist < 18.0 {
+            m.yaw = (-dx).atan2(-dz);
+            if dist > 1.1 {
+                move_speed = spec.speed;
+            }
+            if dist < 1.6 && (player.y - m.y).abs() < 2.0 && m.attack_cd <= 0.0 {
+                m.attack_cd = 1.1;
+                player.damage(3, false);
+            }
+        }
+        // Daytime zombie sunburn
+        if !is_night {
+            let surf = world
+                .terrain
+                .raw_height_at(m.x.floor() as i32, m.z.floor() as i32)
+                as f32;
+            if m.y >= surf - 1.5 {
+                m.burn_timer += dt;
+                if m.burn_timer >= 1.0 {
+                    m.burn_timer -= 1.0;
+                    m.hp -= 4;
+                    m.flash = 1.0;
+                }
+            }
+        }
+    } else if m.flee_timer > 0.0 {
+        move_speed = spec.speed * 1.8;
+    } else {
+        m.ai_timer -= dt;
+        if m.ai_timer <= 0.0 {
+            m.ai_walking = !m.ai_walking;
+            if m.ai_walking {
+                m.ai_timer = 1.5 + r_ai * 3.0;
+                m.yaw = r_yaw * std::f32::consts::TAU;
+            } else {
+                m.ai_timer = 1.0 + r_ai * 3.0;
+            }
+        }
+        if m.ai_walking {
+            move_speed = spec.speed;
+        }
+    }
+
+    let tvx = -m.yaw.sin() * move_speed;
+    let tvz = -m.yaw.cos() * move_speed;
+    let a = 1.0 - (-8.0 * dt).exp();
+    m.vx += (tvx - m.vx) * a;
+    m.vz += (tvz - m.vz) * a;
+
+    let feet_b = world.get_block(
+        m.x.floor() as i32,
+        (m.y + 0.1).floor() as i32,
+        m.z.floor() as i32,
+    );
+    if crate::block_ids::is_water(feet_b) {
+        m.vy = (m.vy + 26.0 * dt).min(2.2);
+        m.vx *= 0.9;
+        m.vz *= 0.9;
+    } else if feet_b == block::LAVA {
+        m.vy = (m.vy + 18.0 * dt).clamp(-2.0, 1.6);
+        m.vx *= 0.78;
+        m.vz *= 0.78;
+        m.lava_timer += dt;
+        if m.lava_timer >= 0.5 {
+            m.lava_timer -= 0.5;
+            m.hp -= 4;
+            m.flash = 1.0;
+        }
+    } else {
+        let term = if spec.bird { -3.8 } else { -40.0 };
+        m.vy = (m.vy - 30.0 * dt).max(term);
+    }
+
+    let mut hit_wall = false;
+    let nx = m.x + m.vx * dt;
+    if !aabb_blocked(
+        world,
+        nx - hw,
+        m.y,
+        m.z - hw,
+        nx + hw,
+        m.y + spec.height,
+        m.z + hw,
+    ) {
+        m.x = nx;
+    } else {
+        m.vx = 0.0;
+        hit_wall = true;
+    }
+    let nz = m.z + m.vz * dt;
+    if !aabb_blocked(
+        world,
+        m.x - hw,
+        m.y,
+        nz - hw,
+        m.x + hw,
+        m.y + spec.height,
+        nz + hw,
+    ) {
+        m.z = nz;
+    } else {
+        m.vz = 0.0;
+        hit_wall = true;
+    }
+    if hit_wall && (m.on_ground || crate::block_ids::is_water(feet_b) || feet_b == block::LAVA) {
+        m.vy = if crate::block_ids::is_water(feet_b) {
+            9.0
+        } else if feet_b == block::LAVA {
+            7.5
+        } else {
+            8.2
+        };
+    }
+    let ny = m.y + m.vy * dt;
+    if !aabb_blocked(
+        world,
+        m.x - hw,
+        ny,
+        m.z - hw,
+        m.x + hw,
+        ny + spec.height,
+        m.z + hw,
+    ) {
+        m.y = ny;
+        m.on_ground = false;
+    } else {
+        if m.vy < 0.0 {
+            m.on_ground = true;
+        }
+        m.vy = 0.0;
+    }
+
+    let spd = m.vx.hypot(m.vz);
+    if spd > 0.1 {
+        m.walk_phase += spd * dt * 4.0;
+    }
 }

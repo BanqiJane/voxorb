@@ -146,7 +146,7 @@ fn paint(blocks: &[u8], width: usize, height: usize) -> ColorImage {
             let color = match id {
                 block::AIR if sky => Color32::from_rgb(167, 210, 231),
                 block::AIR => CAVE,
-                block::WATER => WATER,
+                id if voxorb_core::block_ids::is_water(id) => WATER,
                 block::LAVA => LAVA,
                 block::MAGMA_BLOCK => Color32::from_rgb(173, 73, 36),
                 block::BEDROCK => Color32::from_rgb(16, 25, 36),

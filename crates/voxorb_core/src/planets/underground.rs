@@ -48,7 +48,7 @@ fn contained_pool(data: &[u8], start: usize, cells: &mut Vec<usize>) -> bool {
                 continue;
             }
             match data[j] {
-                block::LAVA | block::WATER => return false,
+                id if id == block::LAVA || crate::block_ids::is_water(id) => return false,
                 block::AIR if cells.contains(&j) => {}
                 block::AIR => {
                     if j < bottom || cells.len() >= MAX_POOL_VOLUME {
@@ -172,11 +172,19 @@ impl PlanetTerrain {
             0.77
         };
         let lowland = col.height < self.config.sea_level + 6;
+        let island_slope = ty == PlanetType::Ocean
+            && self.config.generation.has_deep_oceans()
+            && col.under_water_depth > 0;
         let (ceiling, lava_level) =
-            if ty == PlanetType::Life && (lowland || col.under_water_depth > 0) {
-                // Use the rock below sediment or under-ice water. Continue the same
-                // tunnel fields through low banks without opening the bed above them.
-                let ceiling = top - WATER_BED_ROOF;
+            if island_slope || (ty == PlanetType::Life && (lowland || col.under_water_depth > 0)) {
+                let mut ceiling = top - WATER_BED_ROOF;
+                if island_slope {
+                    // A single step off an island can exceed the roof thickness.
+                    // Keep the tunnel wall behind the adjacent seabed, even at chunk edges.
+                    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        ceiling = ceiling.min(self.height_at(x + dx, z + dz) - 1);
+                    }
+                }
                 // Keep room for dry tunnels even under the deepest trenches.
                 (ceiling, LAVA_LEVEL.min(ceiling - MIN_DRY_CAVE_DEPTH))
             } else if ty.is_mine_type() {

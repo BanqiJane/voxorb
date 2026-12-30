@@ -461,6 +461,36 @@ fn draw_hud(
         return;
     }
 
+    // Name the swimmer under the crosshair without tagging the whole school.
+    if session.player.mode != GameMode::Spectator && session.player.feet_in_water {
+        let p = &session.player;
+        let look = voxorb_core::perspective::look_vector(p.yaw as f64, p.pitch as f64);
+        let dir = [look.x as f32, look.y as f32, look.z as f32];
+        if let Some((i, distance)) = session.mobs.raycast_distance(p.eye_pos(), dir, 7.) {
+            let kind = session.mobs.mobs[i].kind;
+            if kind.is_aquatic()
+                && voxorb_core::player::raycast_block(&session.world, p.eye_pos(), dir, distance)
+                    .is_none()
+            {
+                let label = painter.layout_no_wrap(
+                    mob_spec(kind).name.into(),
+                    egui::FontId::proportional(14.),
+                    egui::Color32::WHITE,
+                );
+                let rect = egui::Rect::from_center_size(
+                    screen.center() - egui::vec2(0., 32.),
+                    label.size(),
+                );
+                painter.rect_filled(
+                    rect.expand2(egui::vec2(9., 4.)),
+                    6.,
+                    egui::Color32::from_black_alpha(165),
+                );
+                painter.galley(rect.min, label, egui::Color32::WHITE);
+            }
+        }
+    }
+
     // Hurt flash vignette
     if session.player.hurt_flash > 0.02 {
         painter.rect_filled(
@@ -524,7 +554,28 @@ fn draw_hud(
                                 ),
                             );
                         }
+                        let eye_y = session.player.eye_y() as f32;
+                        let (bottom, top) = col.water_bounds();
+                        if col.water_body().is_some()
+                            && (bottom as f32..=top as f32 + 8.).contains(&eye_y)
+                        {
+                            let mut depth = format!("水深 {} 格", col.under_water_depth);
+                            if session.player.eye_in_water {
+                                depth.push_str(&format!("　下潜 {:.1} 格", col.dive_depth(eye_y)));
+                            }
+                            u.colored_label(egui::Color32::from_rgb(127, 220, 255), depth);
+                        }
                         let stance = match session.player.stance {
+                            _ if session.player.swim_mode()
+                                == Some(voxorb_core::player::SwimMode::Surface) =>
+                            {
+                                Some("水面游泳　Shift 下潜")
+                            }
+                            _ if session.player.swim_mode()
+                                == Some(voxorb_core::player::SwimMode::Dive) =>
+                            {
+                                Some("潜水　空格上浮")
+                            }
                             Stance::Standing => None,
                             Stance::Crouching => Some("蹲下"),
                             Stance::Prone if session.player.wants_prone() => {

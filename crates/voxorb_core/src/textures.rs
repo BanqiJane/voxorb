@@ -31,6 +31,7 @@ pub fn tile_uv(tile_idx: u8) -> [f32; 4] {
 pub fn block_tile_index(id: u8, role: FaceRole) -> u8 {
     use FaceRole::*;
     match (id, role) {
+        (block::WATER_HYACINTH, Top) => 177,
         (block::GRASS, Top) => 180,
         (block::GRASS | block::SAVANNA_GRASS | block::PODZOL, Bottom) => block::DIRT,
         (block::LOG, Top | Bottom) => 181,

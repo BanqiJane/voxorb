@@ -1,6 +1,8 @@
 //! 6 procedural planet types, atmosphere tiers, 3D caves, 3-pipe interconnected tunnels,
 //! tunnel-wall ore concentration, waterfalls, and biomes.
 
+mod aquatic;
+pub use aquatic::{WaterBody, DEEP_OCEAN_DEPTH};
 mod continents;
 use continents::Continents;
 mod surface_noise;
@@ -158,13 +160,22 @@ pub enum Generation {
     Legacy,
     Continents,
     SphericalPoles,
+    DeepOceans,
 }
 
 impl Generation {
-    pub const CURRENT: Self = Self::SphericalPoles;
+    pub const CURRENT: Self = Self::DeepOceans;
 
     pub fn has_continents(self) -> bool {
-        matches!(self, Self::Continents | Self::SphericalPoles)
+        self != Self::Legacy
+    }
+
+    fn has_spherical_poles(self) -> bool {
+        matches!(self, Self::SphericalPoles | Self::DeepOceans)
+    }
+
+    pub fn has_deep_oceans(self) -> bool {
+        self == Self::DeepOceans
     }
 }
 
@@ -445,6 +456,11 @@ pub fn regions_for_planet_type(ptype: PlanetType) -> &'static [RegionGroup] {
                     "山涧",
                     "瀑布崖",
                     "瀑布深潭",
+                    "泥质河床",
+                    "沙质河床",
+                    "砾石河床",
+                    "岩石河床",
+                    "冰封河道",
                     "沙岸",
                     "泥岸",
                     "乱石岸",
@@ -493,7 +509,7 @@ pub fn life_region_band(region: &str) -> Option<(f64, f64)> {
         | "温带海洋" => Some((0.28, 0.70)),
         "针叶林" | "寒带草原" | "寒带苔原" | "冻土层" => Some((0.66, 0.96)),
         "雪原" => Some((0.84, 1.0)),
-        "冰封海洋" => Some((0.65, 1.0)),
+        "冰封海洋" | "冰封河道" => Some((0.65, 1.0)),
         "雪岭" => Some((0.30, 1.0)),
         _ => None,
     }
@@ -751,9 +767,12 @@ impl PlanetTerrain {
             .map(|s| (s as f64 / 8.0).min(64.0))
             .unwrap_or(0.0);
         let polar_climate_width = surface_size
-            .map(|s| match config.generation {
-                Generation::SphericalPoles => (s / 9).max(1), // last 20 degrees
-                _ => (s / 6).clamp(4, 224),
+            .map(|s| {
+                if config.generation.has_spherical_poles() {
+                    (s / 9).max(1) // last 20 degrees
+                } else {
+                    (s / 6).clamp(4, 224)
+                }
             })
             .unwrap_or(0);
         let mut t = Self {
@@ -773,7 +792,7 @@ impl PlanetTerrain {
             waterfalls: Vec::new(),
             forest: Default::default(),
         };
-        if config.generation != Generation::SphericalPoles {
+        if !config.generation.has_spherical_poles() {
             t.polar_height = t.compute_polar_heights();
         }
         if config.planet_type == PlanetType::Life {
@@ -941,7 +960,7 @@ impl PlanetTerrain {
     }
 
     fn polar_material_weight_at(&self, x: i32, z: i32) -> f64 {
-        if self.polar_climate_width <= 0 || self.config.generation == Generation::SphericalPoles {
+        if self.polar_climate_width <= 0 || self.config.generation.has_spherical_poles() {
             return 1.0;
         }
         let u = self.polar_progress_at(x, z);
@@ -956,9 +975,7 @@ impl PlanetTerrain {
         let distance = (z + self.half_size).min(self.half_size - 1 - z);
         // The old chart needs a synthetic plateau to join different longitudes.
         // A spherical field already has a single height at each pole.
-        if self.config.generation == Generation::SphericalPoles
-            || distance >= self.polar_climate_width
-        {
+        if self.config.generation.has_spherical_poles() || distance >= self.polar_climate_width {
             return raw_height;
         }
         let pole_cap = self.polar_height[usize::from(z >= 0)];
@@ -1681,9 +1698,14 @@ impl PlanetTerrain {
                                 } else if patch >= 0.48 {
                                     ("砾石河床", block::GRAVEL, block::STONE, 3)
                                 } else if patch < 0.42 {
-                                    ("泥质河床", block::DIRT, block::DIRT, 3)
+                                    let top = if rock > 0.51 {
+                                        block::CLAY
+                                    } else {
+                                        block::SILT
+                                    };
+                                    ("泥质河床", top, block::CLAY, 3)
                                 } else {
-                                    ("沙质河床", block::SAND, block::SAND, 3)
+                                    ("沙质河床", block::SAND, block::CLAY, 3)
                                 };
                             return ColumnSample {
                                 height,
@@ -1958,14 +1980,20 @@ impl PlanetTerrain {
                     self.sample_field(x, z, seabed_gravel_at),
                     self.polar_material_weight_at(x, z),
                 );
-                let (bname, surf, sub, depth) = if height <= sea - 16 {
+                let basin_depth = if self.config.generation.has_deep_oceans() {
+                    DEEP_OCEAN_DEPTH
+                } else {
+                    16
+                };
+                let (bname, surf, sub, depth) = if height <= sea - basin_depth {
                     if gravel >= 0.6 {
                         ("砾石海床", block::GRAVEL, block::STONE, 2)
                     } else {
-                        ("深海海盆", block::STONE, block::STONE, 1)
+                        ("深海海盆", block::SAND, block::SAND, 1)
                     }
                 } else if height < sea {
-                    if gravel >= 0.66 {
+                    // Steep outer island slopes shed fine sand into the basin.
+                    if gravel >= 0.66 || height <= sea - 24 {
                         ("砾石海床", block::GRAVEL, block::STONE, 2)
                     } else {
                         ("浅海", block::SAND, block::SAND, 3)
@@ -1981,7 +2009,7 @@ impl PlanetTerrain {
                     surface_block: surf,
                     sub_block: sub,
                     cover_depth: depth,
-                    climate: ClimateZone::Temperate,
+                    climate: self.climate_zone_at(x, z),
                     moisture: 1.0,
                     has_ice_cap: false,
                     ice_depth: 0,
@@ -2223,6 +2251,10 @@ impl PlanetTerrain {
                         } else {
                             block::WATER
                         };
+                }
+
+                if col.under_water_depth > 0 {
+                    self.aquatic_column(&mut data[column..], wx, wz, &col);
                 }
 
                 // Snow layer or vegetation on dry ground

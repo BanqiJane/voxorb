@@ -1,11 +1,14 @@
 //! Voxel world, chunk lifecycle, 0..15 sky+block BFS lighting, and smooth+AO meshing.
 
-use crate::block_ids::{block, is_leaves_block, is_log_block, is_sapling_block};
+use crate::block_ids::{
+    block, is_leaves_block, is_log_block, is_sapling_block, is_water, waterlogged,
+};
 use crate::blocks::{block_def, has_support, light_emit, light_opacity};
 use crate::container::Container;
 use crate::leaf_textures::{leaf_cube_uv, leaf_frond_uv, leaf_slot_for_block};
 use crate::planets::{
-    life_region_band, regions_for_planet_type, PlanetTerrain, RegionGroup, HOME_X, HOME_Z,
+    life_region_band, regions_for_planet_type, PlanetTerrain, RegionGroup, DEEP_OCEAN_DEPTH,
+    HOME_X, HOME_Z,
 };
 use crate::shapes::mirror_block_facing;
 use crate::shapes::{get_chest_pair, get_shape_boxes, BlockAccess};
@@ -282,6 +285,28 @@ impl World {
                     data[Chunk::idx(lx as usize, y as usize, lz as usize)] = id;
                 }
             }
+            // A pre-aquatic save may have removed the bed, a source, or one
+            // segment of a newly generated kelp stalk. Resolve after all edits
+            // so hash-map order cannot affect any surviving upper segments.
+            for &(lx, y, lz) in chunk_edits.keys() {
+                if lx >= CHUNK as u8 || lz >= CHUNK as u8 {
+                    continue;
+                }
+                for above in y as usize + 1..HEIGHT_USIZE {
+                    let i = Chunk::idx(lx as usize, above, lz as usize);
+                    let id = data[i];
+                    if !(waterlogged(id) || id == block::WATER_HYACINTH)
+                        || has_support(id, data[i - CHUNK_USIZE * CHUNK_USIZE])
+                    {
+                        break;
+                    }
+                    data[i] = if waterlogged(id) {
+                        block::WATER
+                    } else {
+                        block::AIR
+                    };
+                }
+            }
         }
     }
 
@@ -474,8 +499,12 @@ impl World {
                 break;
             }
             self.detached.push(((wx, y, wz), above, meta));
-            self.write_block(wx, y, wz, block::AIR, 0, false);
-            below = block::AIR;
+            below = if waterlogged(above) {
+                block::WATER
+            } else {
+                block::AIR
+            };
+            self.write_block(wx, y, wz, below, 0, false);
         }
     }
 
@@ -503,7 +532,9 @@ impl World {
         let (ckey, lx, lz) = Self::chunk_of(cx_w, cz_w);
         let old_id = self.get_block_raw(cx_w, wy, cz_w);
         // Applies to flowing water and buckets alike. Lava destroys the item.
-        if id == block::WATER && old_id != block::AIR && is_water_replaceable(old_id) {
+        if (id == block::WATER && old_id != block::AIR && is_water_replaceable(old_id))
+            || (id == block::AIR && waterlogged(old_id))
+        {
             let old_meta = self.get_meta(wx, wy, wz);
             self.detached.push(((wx, wy, wz), old_id, old_meta));
         }
@@ -961,6 +992,11 @@ impl World {
             return None;
         }
         let sea = t.config.sea_level;
+        let min_depth = if t.config.generation.has_deep_oceans() {
+            DEEP_OCEAN_DEPTH
+        } else {
+            32
+        };
         let clear = |x: i32, z: i32| {
             // Cheap rejection on the rim before inspecting the full disk. The
             // underlying bed also works for frozen oceans covered with ice.
@@ -1008,7 +1044,7 @@ impl World {
                         }
                         let wx = surface_block(start.x + dx, wz, size).x;
                         if !excluded.contains(wx, wz)
-                            && t.life_polar_unfrozen_height_at(wx, wz) <= sea - 32
+                            && t.life_polar_unfrozen_height_at(wx, wz) <= sea - min_depth
                             && t.column_at(wx, wz).biome_name == region
                             && clear(wx, wz)
                         {
@@ -1216,7 +1252,12 @@ impl World {
             let b = self.get_block_raw(wx, y, wz);
             // A spring or curtain can be higher than sea level. Do not
             // continue down through the water and land in a cave below it.
-            if b == block::WATER && self.get_block_raw(wx, y + 1, wz) == block::AIR {
+            if is_water(b)
+                && matches!(
+                    self.get_block_raw(wx, y + 1, wz),
+                    block::AIR | block::WATER_HYACINTH
+                )
+            {
                 return (wx as f32 + 0.5, (y + 2) as f32, wz as f32 + 0.5);
             }
             let def = block_def(b);
@@ -1431,7 +1472,8 @@ impl World {
                         let col = tint(0.95, 1.0);
                         let h = def.cross_height;
                         let fx = wx as f32;
-                        let fy = wy as f32;
+                        let floating = id == block::WATER_HYACINTH;
+                        let fy = wy as f32 - if floating { 0.10 } else { 0. };
                         let fz = wz as f32;
                         let uvs = [[u0, v1], [u1, v1], [u0, v0], [u1, v0]];
                         let inset = if is_sapling_block(id) { 0.04 } else { 0.12 };
@@ -1448,8 +1490,36 @@ impl World {
                             out.cutout
                                 .push_quad(q1, [0.0, 1.0, 0.0], uvs, [col; 4], false);
                         }
-                        continue;
+                        if floating {
+                            // Rosette lying flat on the water and a pair of flowering stalks.
+                            let [a, b, c, d] = tile_uv(block_tile_index(id, FaceRole::Top));
+                            let points = [
+                                [fx, fy, fz + 1.],
+                                [fx + 1., fy, fz + 1.],
+                                [fx, fy, fz],
+                                [fx + 1., fy, fz],
+                            ];
+                            out.cutout
+                                .light
+                                .extend([voxel_light(sl as f32 / 15., bl as f32 / 15., 0); 4]);
+                            out.cutout.push_quad(
+                                points,
+                                [0., 1., 0.],
+                                [[a, d], [c, d], [a, b], [c, b]],
+                                [col; 4],
+                                false,
+                            );
+                        }
+                        if !waterlogged(id) {
+                            continue;
+                        }
                     }
+                    // The plant's cutout and its water share one cell.
+                    let (id, def) = if waterlogged(id) {
+                        (block::WATER, block_def(block::WATER))
+                    } else {
+                        (id, def)
+                    };
 
                     // Non-full shaped blocks
                     if def.shape.is_some() {
@@ -1569,7 +1639,7 @@ impl World {
                                 leaf_exposed = true;
                             }
                         } else if def.transparent {
-                            if nb == id {
+                            if nb == id || (is_water && waterlogged(nb)) {
                                 continue;
                             }
                             // Beyond the full-mesh boundary, the distant mesh
@@ -1699,7 +1769,7 @@ impl World {
                         if is_water {
                             let mut depth = 1;
                             while depth < WATER_TINT_DEPTH
-                                && sample(wx, wy - depth, wz).0 == block::WATER
+                                && crate::block_ids::is_water(sample(wx, wy - depth, wz).0)
                             {
                                 depth += 1;
                             }

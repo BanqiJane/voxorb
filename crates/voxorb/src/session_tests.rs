@@ -659,16 +659,13 @@ fn debug_runs_start_fresh_and_keep_all_prior_saves() {
     assert_eq!(second.current_body.id, "p2");
     assert_eq!(
         second.world.terrain.config.generation,
-        Generation::SphericalPoles
+        Generation::DeepOceans
     );
     assert_eq!(second.player.x, spawn);
     assert!(second.player.inventory.slots.iter().all(Option::is_none));
     assert_ne!(second.world.get_block(8, 200, 8), block::ALUMINUM_BLOCK);
     let fresh = VoyageStore::load_from_file(&second_file.0).unwrap();
-    assert_eq!(
-        fresh.galaxies["12345"].generation,
-        Generation::SphericalPoles
-    );
+    assert_eq!(fresh.galaxies["12345"].generation, Generation::DeepOceans);
     assert_eq!(fs::read(&normal.0).unwrap(), b"untouched");
 
     let (restored, _) = GameSession::bootstrap(&first_file.options()).unwrap();
@@ -697,12 +694,12 @@ fn existing_desktop_saves_keep_their_terrain_when_adding_a_new_galaxy() {
     let (mut new_session, settings) = GameSession::bootstrap(&opts).unwrap();
     assert_eq!(
         new_session.world.terrain.config.generation,
-        Generation::SphericalPoles
+        Generation::DeepOceans
     );
     new_session.save(&settings, &UiState::default()).unwrap();
     let store = VoyageStore::load_from_file(&file.0).unwrap();
     assert_eq!(store.galaxies["12345"].generation, Generation::Legacy);
-    assert_eq!(store.galaxies["42"].generation, Generation::SphericalPoles);
+    assert_eq!(store.galaxies["42"].generation, Generation::DeepOceans);
 }
 
 #[test]

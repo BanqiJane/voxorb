@@ -12,19 +12,33 @@ pub const WATER_TICK_MS: u64 = 250;
 pub const LAVA_TICK_MS: u64 = 1500;
 
 /// The atlas supplies nearly white wave detail with 209/255 alpha. Both mesh
-/// resolutions apply the same linear tint. Deep water hides the differently lit
-/// near and distant seabeds while shallow streams remain translucent.
-pub const WATER_TINT_DEPTH: i32 = 24;
+/// resolutions apply the same linear tint. Water becomes opaque at 24 blocks
+/// to hide the differently lit seabeds, but keeps darkening out to the trenches.
+const OPAQUE_DEPTH: i32 = 24;
+pub const WATER_TINT_DEPTH: i32 = 100;
 
 pub fn water_tint(depth: i32) -> [f32; 4] {
-    let t = (depth as f32 / WATER_TINT_DEPTH as f32).clamp(0.0, 1.0);
+    let t = (depth as f32 / OPAQUE_DEPTH as f32).clamp(0.0, 1.0);
     let shallow = (1.0 - t).powi(2);
+    let deep =
+        ((depth - OPAQUE_DEPTH) as f32 / (WATER_TINT_DEPTH - OPAQUE_DEPTH) as f32).clamp(0.0, 1.0);
     [
-        0.012 + 0.055 * shallow,
-        0.125 + 0.32 * shallow,
-        0.36 + 0.24 * shallow,
+        0.012 + 0.055 * shallow - 0.008 * deep,
+        0.125 + 0.32 * shallow - 0.098 * deep,
+        0.36 + 0.24 * shallow - 0.235 * deep,
         (1.0 - 0.46 * shallow) * (255.0 / 209.0),
     ]
+}
+
+/// Plants rooted in source water keep both the current and surface continuous.
+#[inline]
+fn fluid_cell<W: BlockAccess + ?Sized>(world: &W, x: i32, y: i32, z: i32) -> u8 {
+    let id = world.get_block(x, y, z);
+    if crate::block_ids::waterlogged(id) {
+        block::WATER
+    } else {
+        id
+    }
 }
 
 #[inline]
@@ -42,6 +56,7 @@ pub fn is_water_replaceable(id: u8) -> bool {
             | block::FERN
             | block::DEAD_BUSH
             | block::REED
+            | block::WATER_HYACINTH
             | block::TORCH
     ) || is_sapling_block(id)
 }
@@ -49,7 +64,7 @@ pub fn is_water_replaceable(id: u8) -> bool {
 #[inline]
 pub fn is_fluid_support_solid(id: u8) -> bool {
     id > 0
-        && id != block::WATER
+        && !crate::block_ids::is_water(id)
         && id != block::LAVA
         && id != block::SIGN
         && !is_water_replaceable(id)
@@ -98,7 +113,7 @@ pub fn fluid_corner_heights<W: BlockAccess + ?Sized>(
     let own = fluid_top_height(
         fluid,
         world.get_meta(x, y, z),
-        world.get_block(x, y + 1, z) == fluid,
+        fluid_cell(world, x, y + 1, z) == fluid,
     );
     let corner = |cx: i32, cz: i32| -> f32 {
         let mut sum = 0.0;
@@ -107,11 +122,11 @@ pub fn fluid_corner_heights<W: BlockAccess + ?Sized>(
             for oz in 0..=1 {
                 let nx = x + cx + ox - 1;
                 let nz = z + cz + oz - 1;
-                if world.get_block(nx, y, nz) == fluid {
+                if fluid_cell(world, nx, y, nz) == fluid {
                     let h = fluid_top_height(
                         fluid,
                         world.get_meta(nx, y, nz),
-                        world.get_block(nx, y + 1, nz) == fluid,
+                        fluid_cell(world, nx, y + 1, nz) == fluid,
                     );
                     if h >= 0.999 {
                         return 1.0;
@@ -138,7 +153,7 @@ pub fn fluid_current<W: BlockAccess + ?Sized>(
     z: i32,
     fluid: u8,
 ) -> Option<(f32, f32)> {
-    if world.get_block(x, y, z) != fluid {
+    if fluid_cell(world, x, y, z) != fluid {
         return None;
     }
     let max_lv = fluid_max_level(fluid) as i32;
@@ -154,7 +169,7 @@ pub fn fluid_current<W: BlockAccess + ?Sized>(
     let mut fz = 0.0_f32;
     let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
     for (dx, dz) in dirs {
-        let nb = world.get_block(x + dx, y, z + dz);
+        let nb = fluid_cell(world, x + dx, y, z + dz);
         if nb == fluid {
             let n = eff(world.get_meta(x + dx, y, z + dz));
             let diff = (n - my).signum();
@@ -246,15 +261,15 @@ impl WaterSim {
         z: i32,
         now_ms: u64,
     ) {
-        let id = world.get_block(x, y, z);
+        let id = fluid_cell(world, x, y, z);
         if id == block::WATER {
             self.check_lava_reactions(world, x, y, z);
-            if world.get_block(x, y, z) == block::WATER {
+            if fluid_cell(world, x, y, z) == block::WATER {
                 self.schedule(x, y, z, block::WATER, now_ms + 50);
             }
         } else if id == block::LAVA {
             self.check_lava_reactions(world, x, y, z);
-            if world.get_block(x, y, z) == block::LAVA {
+            if fluid_cell(world, x, y, z) == block::LAVA {
                 self.schedule(x, y, z, block::LAVA, now_ms + 150);
             }
         }
@@ -271,7 +286,7 @@ impl WaterSim {
             let nx = x + dx;
             let ny = y + dy;
             let nz = z + dz;
-            let nb = world.get_block(nx, ny, nz);
+            let nb = fluid_cell(world, nx, ny, nz);
             if nb == block::WATER || nb == block::LAVA {
                 self.schedule(nx, ny, nz, nb, now_ms + fluid_tick_ms(nb));
             }
@@ -279,7 +294,7 @@ impl WaterSim {
         // Also schedule self if air/replaceable and adjacent to fluid
         if is_water_replaceable(id) {
             for (dx, dy, dz) in neighbors {
-                let nb = world.get_block(x + dx, y + dy, z + dz);
+                let nb = fluid_cell(world, x + dx, y + dy, z + dz);
                 if nb == block::WATER || nb == block::LAVA {
                     self.schedule(x, y, z, nb, now_ms + fluid_tick_ms(nb));
                 }
@@ -288,14 +303,14 @@ impl WaterSim {
     }
 
     fn check_lava_reactions<W: FluidWorld>(&mut self, world: &mut W, x: i32, y: i32, z: i32) {
-        let id = world.get_block(x, y, z);
+        let id = fluid_cell(world, x, y, z);
         if id == block::WATER {
             // Water touching lava
             for (dx, dy, dz) in [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
                 let nx = x + dx;
                 let ny = y + dy;
                 let nz = z + dz;
-                if world.get_block(nx, ny, nz) == block::LAVA {
+                if fluid_cell(world, nx, ny, nz) == block::LAVA {
                     let lmeta = world.get_meta(nx, ny, nz);
                     let result = if lmeta == 0 {
                         block::OBSIDIAN
@@ -307,12 +322,12 @@ impl WaterSim {
             }
         } else if id == block::LAVA {
             // Lava falling onto water -> stone
-            if world.get_block(x, y - 1, z) == block::WATER {
+            if fluid_cell(world, x, y - 1, z) == block::WATER {
                 world.set_block_and_meta(x, y - 1, z, block::STONE, 0);
             }
             // Lava touching water on top or sides -> obsidian (if source) or cobble
             for (dx, dy, dz) in [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
-                if world.get_block(x + dx, y + dy, z + dz) == block::WATER {
+                if fluid_cell(world, x + dx, y + dy, z + dz) == block::WATER {
                     let lmeta = world.get_meta(x, y, z);
                     let result = if lmeta == 0 {
                         block::OBSIDIAN
@@ -364,7 +379,7 @@ impl WaterSim {
         } else {
             block::WATER
         };
-        let cur_id = world.get_block(x, y, z);
+        let cur_id = fluid_cell(world, x, y, z);
         let cur_meta = if cur_id == fluid {
             Some(world.get_meta(x, y, z))
         } else {
@@ -373,7 +388,7 @@ impl WaterSim {
 
         // Reaction when lava flows into water
         if fluid == block::LAVA && cur_id == block::WATER {
-            if world.get_block(x, y + 1, z) == block::LAVA {
+            if fluid_cell(world, x, y + 1, z) == block::LAVA {
                 world.set_block_and_meta(x, y, z, block::STONE, 0);
             } else {
                 world.set_block_and_meta(x, y, z, block::COBBLE, 0);
@@ -413,7 +428,7 @@ impl WaterSim {
             (None, Some(new_m)) => {
                 world.set_block_and_meta(x, y, z, fluid, new_m);
                 self.check_lava_reactions(world, x, y, z);
-                if world.get_block(x, y, z) == fluid {
+                if fluid_cell(world, x, y, z) == fluid {
                     self.spread(world, (x, y, z), fluid, new_m, now_ms);
                 }
             }
@@ -438,7 +453,7 @@ impl WaterSim {
         other: u8,
     ) -> Option<u8> {
         let max_lv = fluid_max_level(fluid);
-        let above_same = world.get_block(x, y + 1, z) == fluid;
+        let above_same = fluid_cell(world, x, y + 1, z) == fluid;
         let above_source = above_same && world.get_meta(x, y + 1, z) == 0;
 
         let mut adj_sources = 0u8;
@@ -447,7 +462,7 @@ impl WaterSim {
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let nx = x + dx;
             let nz = z + dz;
-            if world.get_block(nx, y, nz) != fluid {
+            if fluid_cell(world, nx, y, nz) != fluid {
                 continue;
             }
             let nm = world.get_meta(nx, y, nz);
@@ -456,7 +471,7 @@ impl WaterSim {
             }
             // Non-source neighbor pouring downward does not feed horizontally
             if nm != 0 {
-                let nb_below = world.get_block(nx, y - 1, nz);
+                let nb_below = fluid_cell(world, nx, y - 1, nz);
                 if is_water_replaceable(nb_below)
                     || nb_below == other
                     || (nb_below == fluid && world.get_meta(nx, y - 1, nz) != 0)
@@ -476,7 +491,7 @@ impl WaterSim {
 
         // Infinite water rule (water only, never lava)
         if fluid == block::WATER {
-            let below = world.get_block(x, y - 1, z);
+            let below = fluid_cell(world, x, y - 1, z);
             let supported = is_fluid_support_solid(below)
                 || (below == block::WATER && world.get_meta(x, y - 1, z) == 0);
             if supported && (adj_sources >= 2 || (adj_sources >= 1 && above_source)) {
@@ -505,7 +520,7 @@ impl WaterSim {
         } else {
             block::WATER
         };
-        let below = world.get_block(x, y - 1, z);
+        let below = fluid_cell(world, x, y - 1, z);
         if is_water_replaceable(below) || below == other {
             self.schedule(x, y - 1, z, fluid, now_ms + tick);
             if meta != 0 {
@@ -533,7 +548,7 @@ impl WaterSim {
         for (i, &(dx, dz)) in dirs.iter().enumerate() {
             let nx = x + dx;
             let nz = z + dz;
-            let nb = world.get_block(nx, y, nz);
+            let nb = fluid_cell(world, nx, y, nz);
             if !is_water_replaceable(nb) && nb != fluid && nb != other {
                 continue;
             }
@@ -563,7 +578,7 @@ impl WaterSim {
         visited.push((sx, sz));
 
         while let Some((cx, cz, dist)) = q.pop_front() {
-            let below = world.get_block(cx, y - 1, cz);
+            let below = fluid_cell(world, cx, y - 1, cz);
             if is_water_replaceable(below) || below == fluid || below == other {
                 return dist;
             }
@@ -576,7 +591,7 @@ impl WaterSim {
                 if visited.contains(&(nx, nz)) {
                     continue;
                 }
-                let nb = world.get_block(nx, y, nz);
+                let nb = fluid_cell(world, nx, y, nz);
                 if is_water_replaceable(nb) || nb == fluid || nb == other {
                     visited.push((nx, nz));
                     q.push_back((nx, nz, dist + 1));
@@ -600,7 +615,7 @@ impl WaterSim {
             let nx = x + dx;
             let ny = y + dy;
             let nz = z + dz;
-            if world.get_block(nx, ny, nz) == fluid {
+            if fluid_cell(world, nx, ny, nz) == fluid {
                 self.schedule(nx, ny, nz, fluid, now_ms + tick);
             }
         }

@@ -3,8 +3,9 @@
 
 use crate::block_ids::block;
 use crate::galaxy::CelestialBody;
-use crate::planets::{ColumnSample, PlanetTerrain, PlanetType};
+use crate::planets::{ColumnSample, PlanetTerrain, PlanetType, DEEP_OCEAN_DEPTH};
 use crate::terrain_common::DEPTH;
+use crate::water::WATER_TINT_DEPTH;
 use std::f64::consts::{PI, TAU};
 
 pub const ORBITAL_MAP_WIDTH: usize = 256;
@@ -59,7 +60,16 @@ pub fn column_rgb(terrain: &PlanetTerrain, col: &ColumnSample) -> [f64; 3] {
             return lerp_rgb(LAVA, 0.82);
         }
         let depth = level - elev;
-        let blend = if ptype == PlanetType::Life && terrain.config.generation.has_continents() {
+        let blend = if terrain.config.generation.has_deep_oceans()
+            && col.water_body() == Some(crate::planets::WaterBody::Marine)
+        {
+            let basin = f64::from(DEEP_OCEAN_DEPTH);
+            if depth > basin {
+                let t = (depth - basin) / (f64::from(WATER_TINT_DEPTH) - basin);
+                return lerp_rgb([WATER[0], [6, 20, 57]], t);
+            }
+            1.0 - 0.45 * (depth / 12.0).min(1.0) - 0.55 * depth / basin
+        } else if ptype == PlanetType::Life && terrain.config.generation.has_continents() {
             // Keep continental shelves distinguishable from abyssal plains from orbit.
             1.0 - 0.45 * (depth / 12.0).min(1.0) - 0.55 * depth / 52.0
         } else {

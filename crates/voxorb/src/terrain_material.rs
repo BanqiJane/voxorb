@@ -70,6 +70,7 @@ struct TerrainParams {
     cloud_anchor: Vec4,
     cloud_slope: Vec4,
     wetness: Vec4,
+    water: Vec4,
     mining: Vec4,
 }
 
@@ -169,6 +170,16 @@ fn parameters(session: &GameSession, settings: &GameSettings) -> TerrainParams {
             session.weather.regime.deck().x,
             0.,
         ),
+        water: Vec4::new(
+            (session.simulation_seconds % (std::f64::consts::TAU * 10.)) as f32,
+            if p.eye_in_water {
+                session.sun_factor * settings.brightness
+            } else {
+                0.
+            },
+            0.,
+            0.,
+        ),
         cloud_anchor: shadow.anchor,
         cloud_slope: shadow.slope,
         ..default()
@@ -220,6 +231,8 @@ fn sync_terrain_material(
     }
     let mut params = parameters(&session, &settings);
     params.lighting.w = main.underground;
+    params.water.w = params.water.y * main.water_absorption;
+    params.water.y -= params.water.w;
     if main.underground >= 1. {
         params.cloud_anchor.w = 0.;
     }
@@ -229,6 +242,7 @@ fn sync_terrain_material(
         &handles.leaves,
         &handles.transparent,
     ] {
+        params.water.z = f32::from(h == &handles.cutout);
         if materials
             .get(h)
             .is_some_and(|m| m.extension.params != params)

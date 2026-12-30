@@ -63,6 +63,12 @@ pub enum GameMode {
     Spectator,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwimMode {
+    Surface,
+    Dive,
+}
+
 impl GameMode {
     pub fn next(self) -> Self {
         match self {
@@ -236,6 +242,18 @@ impl PlayerState {
     #[inline]
     pub fn eye_pos(&self) -> [f32; 3] {
         [self.x, self.eye_y() as f32, self.z]
+    }
+
+    pub fn swim_mode(&self) -> Option<SwimMode> {
+        if self.flying || self.mounted_boat.is_some() || self.mode == GameMode::Spectator {
+            None
+        } else if self.eye_in_water && self.stance != Stance::Prone {
+            Some(SwimMode::Dive)
+        } else if self.feet_in_water && !self.on_ground {
+            Some(SwimMode::Surface)
+        } else {
+            None
+        }
     }
 
     pub fn wants_prone(&self) -> bool {
@@ -438,7 +456,13 @@ impl PlayerState {
         let has_planet_space = world.terrain.surface_size.is_some();
 
         for _ in 0..steps {
-            self.update_stance(world, input.descend && !self.flying, h);
+            self.update_stance(
+                world,
+                input.descend
+                    && !self.flying
+                    && !(self.eye_in_water || self.feet_in_water && !self.on_ground),
+                h,
+            );
             let feet_b = world.get_block(
                 self.x.floor() as i32,
                 (self.y + 0.1).floor() as i32,
@@ -449,9 +473,14 @@ impl PlayerState {
                 (self.eye_y() as f32).floor() as i32,
                 self.z.floor() as i32,
             );
-            self.feet_in_water = feet_b == block::WATER;
+            self.feet_in_water = crate::block_ids::is_water(feet_b);
             self.feet_in_lava = feet_b == block::LAVA;
-            self.eye_in_water = eye_b == block::WATER;
+            self.eye_in_water = crate::block_ids::is_water(eye_b) && {
+                let [x, y, z] = self.eye_pos().map(|v| v.floor() as i32);
+                let covered = crate::block_ids::is_water(world.get_block(x, y + 1, z));
+                self.eye_y() as f32 - (y as f32)
+                    < crate::water::fluid_top_height(block::WATER, world.get_meta(x, y, z), covered)
+            };
             self.eye_in_lava = eye_b == block::LAVA;
             if self.feet_in_water || self.feet_in_lava {
                 self.sprinting = false;
@@ -579,11 +608,39 @@ impl PlayerState {
                         self.vx += cx * 9.0 * h;
                         self.vz += cz * 9.0 * h;
                     }
-                    self.vy -= 14.0 * h;
-                    if input.jump {
-                        self.vy += 44.0 * h;
-                    }
-                    self.vy = self.vy.clamp(-3.0, 4.0);
+                    // Float at breathing height. Diving is deliberate, and releasing
+                    // the controls at depth lets the player hover beside a reef.
+                    let x = self.x.floor() as i32;
+                    let z = self.z.floor() as i32;
+                    let feet = (self.y + 0.1).floor() as i32;
+                    let top = if crate::block_ids::is_water(world.get_block(x, feet + 1, z)) {
+                        feet + 1
+                    } else {
+                        feet
+                    };
+                    let surface = top as f32
+                        + crate::water::fluid_top_height(
+                            block::WATER,
+                            world.get_meta(x, top, z),
+                            false,
+                        );
+                    let target = if input.descend {
+                        -3.2
+                    } else if self.eye_in_water {
+                        if input.jump {
+                            3.8
+                        } else {
+                            0.
+                        }
+                    } else if self.on_ground && !input.jump {
+                        -1.0
+                    } else if input.jump && top == feet {
+                        4.0
+                    } else {
+                        ((surface + 0.19 - self.eye_y() as f32) * 6.).clamp(-3., 3.)
+                    };
+                    self.vy += (target - self.vy) * (1. - (-12. * h).exp());
+                    self.vy = self.vy.clamp(-3.2, 4.0);
                 } else if self.feet_in_lava {
                     if let Some((cx, cz)) = fluid_current(
                         world,
@@ -917,7 +974,7 @@ impl PlayerState {
                                 block::COBBLE
                             }
                         }
-                        (block::LAVA, block::WATER) => {
+                        (block::LAVA, b) if crate::block_ids::is_water(b) => {
                             if source {
                                 block::STONE
                             } else {
@@ -931,7 +988,7 @@ impl PlayerState {
                     idef.bucket_empty
                 } else {
                     let filled = match cur {
-                        block::WATER if source => idef.bucket_water_id,
+                        b if source && crate::block_ids::is_water(b) => idef.bucket_water_id,
                         block::LAVA if source && idef.can_hold_lava => idef.bucket_lava_id,
                         _ => None,
                     };
@@ -1004,6 +1061,16 @@ impl PlayerState {
 
         let existing = world.get_block(px, py, pz);
         if existing != block::AIR && existing != block::WATER && existing != block::LAVA {
+            return false;
+        }
+        if crate::block_ids::waterlogged(bid)
+            && (existing != block::WATER || world.get_meta(px, py, pz) != 0)
+        {
+            return false;
+        }
+        if bid == block::WATER_HYACINTH
+            && (existing != block::AIR || world.get_meta(px, py - 1, pz) != 0)
+        {
             return false;
         }
         if bdef.solid && self.block_intersects_player(px, py, pz) {
@@ -1178,6 +1245,11 @@ fn raycast(
                 )
             }) {
             block::AIR
+        } else {
+            id
+        };
+        let id = if source && crate::block_ids::waterlogged(id) {
+            block::WATER
         } else {
             id
         };

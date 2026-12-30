@@ -10,6 +10,7 @@ use bevy::render::{
 use std::path::PathBuf;
 use voxorb_core::{player::GameMode, voyage::GraphicsQuality};
 
+mod aquatic;
 mod clouds;
 mod sprint;
 mod trees;

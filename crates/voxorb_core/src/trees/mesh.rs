@@ -103,7 +103,7 @@ impl Bark<'_> {
                 let (tx, tz) = (point.x.floor() as i32, point.z.floor() as i32);
                 for depth in 1..=3 {
                     let below = world.get_block_raw(tx, base.1 - depth, tz);
-                    if crate::blocks::block_def(below).solid || below == block::WATER {
+                    if crate::blocks::block_def(below).solid || crate::block_ids::is_water(below) {
                         return point - UP.scale((depth - 1) as f64);
                     }
                 }

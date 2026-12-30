@@ -497,7 +497,7 @@ impl World {
                 let soil = self.get_block_raw(xx, c.y, zz);
                 if soil != block::ROOTED_DIRT
                     && is_tree_soil_block(soil)
-                    && self.get_block_raw(xx, c.y + 1, zz) != block::WATER
+                    && !crate::block_ids::is_water(self.get_block_raw(xx, c.y + 1, zz))
                 {
                     self.change_block((xx, c.y, zz), c.id, 0, tree.wild);
                 }

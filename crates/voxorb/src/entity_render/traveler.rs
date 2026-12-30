@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use voxorb_core::{
     appearance::*,
     boats::PASSENGER_Z,
-    player::{Stance, SPRINT_SPEED, WALK_SPEED},
+    player::{Stance, SwimMode, SPRINT_SPEED, WALK_SPEED},
 };
 
 pub(super) struct ArmRig {
@@ -23,6 +23,8 @@ pub(super) struct PlayerRig {
     stride: f32,
     airborne: f32,
     impact: f32,
+    swim: f32,
+    dive: f32,
 }
 
 pub(super) fn companion() -> Look {
@@ -111,6 +113,8 @@ pub(super) fn spawn_player_rig(
         stride: 0.,
         airborne: 0.,
         impact: 0.,
+        swim: 0.,
+        dive: 0.,
         held: None,
     }
 }
@@ -124,7 +128,7 @@ pub(super) struct Motion {
     pub prone: f32,
     pub flying: bool,
     pub jumping: bool,
-    pub swimming: bool,
+    pub swimming: Option<SwimMode>,
     pub swing: f32,
     pub armed: bool,
 }
@@ -145,6 +149,8 @@ impl PlayerRig {
         self.stride = 0.;
         self.airborne = 0.;
         self.impact = 0.;
+        self.swim = 0.;
+        self.dive = 0.;
     }
 
     pub fn animate(&mut self, tf: &mut Query<&mut Transform>, motion: Motion, dt: f32) {
@@ -161,7 +167,7 @@ impl PlayerRig {
             armed,
         } = motion;
         let speed = v.x.hypot(v.z);
-        let walk = if jumping || flying || swimming {
+        let walk = if jumping || flying || swimming.is_some() {
             0.
         } else {
             let pace = 5_f32
@@ -173,7 +179,7 @@ impl PlayerRig {
         self.stride += (walk - self.stride) * blend;
         let air = if jumping { 1. } else { 0. };
         self.impact = (self.impact - dt * 4.6).max(0.);
-        if self.airborne > 0.65 && !jumping && !swimming && !flying {
+        if self.airborne > 0.65 && !jumping && swimming.is_none() && !flying {
             self.impact = 1.;
         }
         self.airborne += (air - self.airborne) * blend;
@@ -182,44 +188,51 @@ impl PlayerRig {
         let run = walk * ((speed - WALK_SPEED) / (SPRINT_SPEED - WALK_SPEED)).clamp(0., 1.);
         let air = self.airborne;
         let drift = if flying { 1. } else { 0. };
-        let swim = if swimming { 1. } else { 0. };
-        self.phase =
-            (self.phase + dt * (3. + 1.65 * speed).min(13. + 2. * run)) % std::f32::consts::TAU;
+        self.swim += (f32::from(swimming.is_some()) - self.swim) * blend;
+        self.dive += (f32::from(swimming == Some(SwimMode::Dive)) - self.dive) * blend;
+        let (swim, dive) = (self.swim, self.dive);
+        let effort = (v.length() / 3.2).min(1.);
+        let rate = (3. + 1.65 * speed)
+            .min(13. + 2. * run)
+            .lerp(2.6 + 3.3 * effort - 0.9 * dive, swim);
+        self.phase = (self.phase + dt * rate) % std::f32::consts::TAU;
         let (step, lift) = self.phase.sin_cos();
         let forward = (-v.z / speed.max(0.01)).clamp(-1., 1.);
         let lateral = (v.x / speed.max(0.01)).clamp(-1., 1.);
         let breath = (time * 2.6).sin();
-        let paddle = (time * 5.5).sin() * swim;
+        // Surface crawl alternates arms. Below the surface both hands sweep
+        // out together, followed by a frog kick and an extended glide.
+        let pull = 0.5 - 0.5 * lift;
+        let kick = ((self.phase - 1.2).sin() * 0.5 + 0.5).powi(2);
+        let water_lean = (-0.64 - effort * 0.43).lerp(-1.48 + 0.33 * pitch + 0.09 * v.y, dive);
         let strike = (swing * std::f32::consts::PI).sin().max(0.);
         let windup = -(swing * std::f32::consts::TAU).sin() * strike;
-        let lean = -(0.14 + 0.13 * run) * forward * stride
-            - 0.32 * drift
-            - 0.58 * swim
-            - 0.14 * bend
-            - 0.13 * strike;
-        let lean = (lean - 0.54 * crouch).lerp(-1.42 + 0.028 * breath, prone);
+        let lean =
+            -(0.14 + 0.13 * run) * forward * stride - 0.32 * drift - 0.14 * bend - 0.13 * strike;
+        let lean = (lean - 0.54 * crouch)
+            .lerp(-1.42 + 0.028 * breath, prone)
+            .lerp(water_lean, swim);
         let turn = -0.14 * step * stride + (0.38 - 0.2 * prone) * strike;
-        let hips_back = 0.23 * crouch;
+        let hips_back = (0.23 * crouch).lerp(-0.60 * lean.sin(), swim);
+        let rise = swim * (0.86 - 0.68 * lean.cos() + 0.025 * step);
         if let Ok(mut chest) = tf.get_mut(self.chest) {
             let pivot = Vec3::Y * 0.695;
             chest.rotation = Quat::from_euler(
                 EulerRot::YXZ,
                 turn,
                 lean,
-                -0.10 * lateral * stride + 0.025 * step * stride,
+                -0.10 * lateral * stride + 0.025 * step * stride + swim * (1. - dive) * 0.22 * lift,
             );
             chest.translation = pivot - chest.rotation * pivot
-                + Vec3::new(
-                    0.024 * step * stride,
-                    0.009 * breath + 0.02 * paddle,
-                    hips_back,
-                );
+                + Vec3::new(0.024 * step * stride, 0.009 * breath + rise, hips_back);
         }
         if let Ok(mut head) = tf.get_mut(self.head) {
             let look = (pitch - lean * 0.8).clamp(-0.94, 1.);
             head.rotation = Quat::from_rotation_y(-turn)
                 * Quat::from_rotation_x(
-                    look.lerp(1.4 + pitch.clamp(-0.45, 0.35), prone) + 0.018 * breath,
+                    look.lerp(1.4 + pitch.clamp(-0.45, 0.35), prone)
+                        .lerp((-lean + pitch * 0.52).clamp(-0.65, 1.42), swim)
+                        + 0.018 * breath,
                 );
         }
         let mut floor = f32::INFINITY;
@@ -229,16 +242,13 @@ impl PlayerRig {
             let tuck = (0.78 + 0.40 * run) * recovery
                 + air * (0.67 + s * 0.28)
                 + 0.78 * bend
-                + 0.23 * drift
-                + 0.32 * swim;
+                + 0.23 * drift;
             if let Ok([mut thigh, mut shin]) = tf.get_many_mut([hip, knee]) {
                 let side_step = 0.23 * (gait * lateral + stride * lateral.abs());
-                thigh.rotation = Quat::from_rotation_z(s * (side_step + 0.045 * air + 0.12 * swim))
+                thigh.rotation = Quat::from_rotation_z(s * (side_step + 0.045 * air))
                     * Quat::from_rotation_x(
                         (0.65 + 0.17 * run) * gait * forward + 0.51 * tuck + air * s * 0.30
-                            - 0.28 * drift
-                            - 0.36 * swim
-                            + s * 0.31 * paddle,
+                            - 0.28 * drift,
                     );
                 shin.rotation = Quat::from_rotation_x(-tuck);
                 if crouch > 0. {
@@ -264,6 +274,15 @@ impl PlayerRig {
                         prone,
                     );
                 }
+                if swim > 0.001 {
+                    let flutter = s * (2. * self.phase).sin() * (0.14 + 0.21 * effort);
+                    let flex = (0.24 - 0.4 * flutter).lerp(0.08 + 1.14 * kick, dive);
+                    let sweep = (0.10 + 0.48 * kick * dive) * s;
+                    let leg = Quat::from_rotation_y(sweep)
+                        * Quat::from_rotation_x(lean + flutter * (1. - dive) + 0.56 * flex);
+                    thigh.rotation = thigh.rotation.slerp(leg, swim);
+                    shin.rotation = shin.rotation.slerp(Quat::from_rotation_x(-flex), swim);
+                }
                 // Project the sole onto world Y, including the toe and heel when tilted.
                 let up = (thigh.rotation * shin.rotation).inverse() * Vec3::Y;
                 let sole =
@@ -280,19 +299,13 @@ impl PlayerRig {
                     * forward
                     * (1. - punch)
                     * if grip { 0.35 } else { 1. };
-                let elbow =
-                    stride * (0.38 + 0.17 * s * step + 0.66 * run) + swim * 0.35 + 0.14 * air;
-                let spread = 0.08
-                    + 0.022 * breath
-                    + 0.42 * air
-                    + 0.74 * drift
-                    + swim * (0.75 + 0.4 * s * paddle);
+                let elbow = stride * (0.38 + 0.17 * s * step + 0.66 * run) + 0.14 * air;
+                let spread = 0.08 + 0.022 * breath + 0.42 * air + 0.74 * drift;
                 upper.rotation = Quat::from_rotation_z(s * (spread - 0.18 * punch))
                     * Quat::from_rotation_x(
                         reach + arc - 0.36 * elbow
                             + 0.21 * air
                             + 0.34 * drift
-                            + 0.9 * swim
                             + punch * (1.20 - reach + pitch * 0.55)
                             + if right { windup * 0.45 } else { -0.24 * strike },
                     );
@@ -315,6 +328,18 @@ impl PlayerRig {
                     upper.rotation = upper.rotation.slerp(shoulder, prone);
                     lower.rotation = lower.rotation.slerp(shoulder.inverse() * forearm, prone);
                 }
+                if swim > 0.001 {
+                    let reach = (1.56 + 1.35 * step * s).lerp(2.95 - 1.98 * pull, dive);
+                    let spread = (0.48 + 0.33 * s * lift).lerp(0.13 + 1.04 * step.max(0.), dive);
+                    let fold = (0.29 + 0.77 * (s * lift).max(0.))
+                        .lerp(0.09 + 1.27 * (-step).max(0.), dive);
+                    let stroke = Quat::from_rotation_y(-s * spread)
+                        * Quat::from_rotation_x(reach + punch * 0.5);
+                    upper.rotation = upper.rotation.slerp(stroke, swim);
+                    lower.rotation = lower
+                        .rotation
+                        .slerp(Quat::from_rotation_x(fold * (1. - punch)), swim);
+                }
             }
         }
         if let Ok([mut chest, mut left, mut right]) =
@@ -323,10 +348,11 @@ impl PlayerRig {
             let standing = floor.clamp(-0.08, 0.12) * (1. - air) * (1. - swim) * (1. - drift);
             let adjust = standing
                 .lerp(floor.clamp(0., 0.36), crouch)
-                .lerp(0.50, prone);
+                .lerp(0.50, prone)
+                * (1. - swim);
             chest.translation.y -= adjust;
-            left.translation.y = 0.695 - adjust;
-            right.translation.y = 0.695 - adjust;
+            left.translation.y = 0.695 + rise - adjust;
+            right.translation.y = 0.695 + rise - adjust;
             left.translation.z = hips_back;
             right.translation.z = hips_back;
         }

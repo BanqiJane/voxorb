@@ -3,7 +3,8 @@ use voxorb_core::{
     blocks::block_def,
     galaxy::{Galaxy, MAX_PLANET_SIZE, SIZE_STEP},
     planets::{
-        create_planet, Generation, PlanetTerrain, PlanetType, Richness, HOME_X, HOME_Z, TUNNEL_WALL,
+        create_planet, Generation, PlanetTerrain, PlanetType, Richness, WaterBody, HOME_X, HOME_Z,
+        TUNNEL_WALL,
     },
     shapes::BlockAccess,
     world::World,
@@ -13,7 +14,7 @@ fn home(seed: i32) -> PlanetTerrain {
     let galaxy = Galaxy::new(seed);
     let body = galaxy.home_system().find_body("p2").unwrap();
     assert_eq!(body.size_blocks, 153_600);
-    assert_eq!(body.config.generation, Generation::SphericalPoles);
+    assert_eq!(body.config.generation, Generation::DeepOceans);
     PlanetTerrain::new(body.seed, body.config, Some(body.size_blocks))
 }
 
@@ -37,7 +38,7 @@ fn extra_size_range_is_reachable_only_on_new_life_planets() {
                 }
             }
             for moon in &system.moons {
-                assert_eq!(moon.config.generation, Generation::SphericalPoles);
+                assert_eq!(moon.config.generation, Generation::DeepOceans);
             }
         }
     }
@@ -63,20 +64,126 @@ fn planet_wide_survey_includes_ice_and_weights_by_surface_area() {
                 if depth > 0 {
                     wet += area;
                 }
-                if depth >= 32 {
+                if depth >= 64 {
                     deep += 1;
                 }
-                if depth >= 65 {
+                if depth >= 82 {
                     trench += 1;
                 }
+                assert!(depth <= sea - 14);
             }
         }
         let ratio = wet / total;
         assert!((0.40..=0.75).contains(&ratio), "seed {seed}, water {ratio}");
-        assert!(deep > 1200 && trench > 20);
+        assert!(
+            deep > 1200 && trench > 20,
+            "seed {seed}: {deep} deep, {trench} trench"
+        );
         ratios.push(ratio);
     }
     assert!(ratios[2] - ratios[1] > 0.15);
+}
+
+#[test]
+fn new_depths_keep_the_old_coasts_reefs_and_fresh_water() {
+    let t = home(12345);
+    let mut config = t.config;
+    config.generation = Generation::SphericalPoles;
+    let old = PlanetTerrain::new(t.seed, config, t.surface_size);
+    assert_eq!(old.column_at(6536, -2680).under_water_depth, 49);
+    assert_eq!(t.column_at(6536, -2680).under_water_depth, 72);
+    assert_eq!(t.column_at(15_200, 12_800).under_water_depth, 87);
+    for (x, z) in [
+        (8, 8),
+        (192, 0),
+        (-300, -724),
+        (8027, 73_400),
+        (26_080, 56_000),
+    ]
+    .into_iter()
+    .chain((-2048..2048).step_by(4).map(|x| (x, -724)))
+    {
+        let a = old.column_at(x, z);
+        let b = t.column_at(x, z);
+        assert_eq!(a.biome_name, b.biome_name);
+        assert_eq!(a.water_body(), b.water_body());
+        if a.under_water_depth <= 13 || a.water_body() != Some(WaterBody::Marine) {
+            assert_eq!(
+                (a.height, a.under_water_depth),
+                (b.height, b.under_water_depth)
+            );
+        } else {
+            assert!(b.under_water_depth >= a.under_water_depth);
+        }
+    }
+}
+
+#[test]
+fn island_planets_have_deep_basins_and_sealed_trenches() {
+    let mut config = create_planet(PlanetType::Ocean, Richness::Normal, None);
+    let t = PlanetTerrain::new(12345, config, Some(153_600));
+    config.generation = Generation::SphericalPoles;
+    let old = PlanetTerrain::new(12345, config, Some(153_600));
+    let mut deep = 0;
+    for z in (-2048..2048).step_by(64) {
+        for x in (-2048..2048).step_by(64) {
+            let before = old.column_at(x, z);
+            let col = t.column_at(x, z);
+            if before.under_water_depth <= 10 {
+                assert_eq!(col.height, before.height);
+            }
+            assert!(col.height >= 14);
+            if col.under_water_depth >= 64 {
+                deep += 1;
+            }
+        }
+    }
+    assert!(deep > 1500, "only {deep} deep samples");
+    let mut world = World::new(t);
+    let (x, z, _) = world.find_nearest_region(8., 8., "深海海盆").unwrap();
+    assert!(world.terrain.column_at(x, z).under_water_depth >= 64);
+    let trench = (-1104, 768);
+    assert!(
+        world
+            .terrain
+            .column_at(trench.0, trench.1)
+            .under_water_depth
+            >= 100
+    );
+    // Adjacent beds on the island slope differ by twelve blocks.
+    let (sx, sz) = (-461, -970);
+    let left = world.terrain.height_at(sx - 1, sz);
+    let right = world.terrain.height_at(sx, sz);
+    assert!((left - right).abs() >= 10);
+    for (x, z) in [trench, (sx - 1, sz), (sx, sz)] {
+        let ((cx, cz), _, _) = World::chunk_of(x, z);
+        world.ensure_chunk(cx, cz);
+        let col = world.terrain.column_at(x, z);
+        let (bottom, top) = col.water_bounds();
+        for y in bottom..=top {
+            assert!(voxorb_core::block_ids::is_water(world.get_block(x, y, z)));
+        }
+        let rock = col.height - col.cover_depth;
+        for y in rock - 5..=rock {
+            assert!(block_def(world.get_block(x, y, z)).solid);
+        }
+    }
+    let high_x = if left > right { sx - 1 } else { sx };
+    for y in left.min(right) + 1..=left.max(right) {
+        assert!(block_def(world.get_block(high_x, y, sz)).solid);
+    }
+}
+
+#[test]
+fn shallow_water_turns_opaque_before_the_basins_and_trenches_darken() {
+    use voxorb_core::{space_terrain::sample_visible_terrain_rgb, water::water_tint};
+    let t = home(12345);
+    let sites = [(-300, -724), (6536, -2680), (15_200, 12_800)];
+    let [reef, plain, trench] = sites.map(|(x, z)| water_tint(t.column_at(x, z).under_water_depth));
+    assert!(reef[3] < plain[3] && plain[3] == trench[3]);
+    assert!(reef[1] > plain[1] && plain[1] > trench[1]);
+    let [reef, plain, trench] = sites.map(|(x, z)| sample_visible_terrain_rgb(&t, x, z));
+    assert!(reef[1] > plain[1] && plain[1] > trench[1]);
 }
 
 #[test]
@@ -176,11 +283,11 @@ fn open_ocean_landings_have_a_continuous_water_column_and_a_clear_horizon() {
         let col = world.terrain.column_at(x, z);
         assert_eq!(col.biome_name, region);
         let bed = world.terrain.life_polar_unfrozen_height_at(x, z);
-        assert!(sea - bed >= 32);
+        assert!(sea - bed >= 64);
         let (_, y, _) = world.find_teleport_landing(x, z);
         assert!(y > sea as f32);
         for h in bed + 1..=sea - col.ice_depth {
-            assert_eq!(world.get_block(x, h, z), block::WATER);
+            assert!(voxorb_core::block_ids::is_water(world.get_block(x, h, z)));
         }
         if region == "冰封海洋" {
             assert_eq!(world.get_block(x, sea, z), block::ICE);
@@ -198,61 +305,77 @@ fn open_ocean_landings_have_a_continuous_water_column_and_a_clear_horizon() {
 
 #[test]
 fn underwater_caves_expose_ore_below_six_solid_rock_layers() {
-    let mut world = World::new(home(12345));
+    let current = home(12345);
+    let mut cfg = current.config;
+    cfg.generation = Generation::SphericalPoles;
+    let mut prior = World::new(PlanetTerrain::new(current.seed, cfg, current.surface_size));
+    assert_ore_under_bed(&mut prior, 6536, -2680, "热带海洋");
+    assert_ore_under_bed(&mut prior, -48_960, 56_000, "冰封海洋");
+
+    let mut world = World::new(current);
     for (x0, z0, biome) in [
-        (6536, -2680, "热带海洋"),
+        (6520, -2680, "热带海洋"),
+        (15_200, 12_800, "热带海洋"), // 87-block trench
         (136, -70, "砾石河床"),
         (26_080, 56_000, "冰封湖泊"),
-        (-48_960, 56_000, "冰封海洋"),
+        (-48_944, 56_000, "冰封海洋"),
         (8027, 73_400, "冰封河道"),
     ] {
-        assert_eq!(world.terrain.column_at(x0, z0).biome_name, biome);
-        let ((cx, cz), _, _) = World::chunk_of(x0, z0);
-        // Unloaded neighbors would look like air at chunk edges.
-        for (dx, dz) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
-            world.ensure_chunk(cx + dx, cz + dz);
-        }
-        let mut exposed = false;
-        for z in cz * 16..cz * 16 + 16 {
-            for x in cx * 16..cx * 16 + 16 {
-                let col = world.terrain.column_at(x, z);
-                assert!(col.under_water_depth > 0);
-                let bed = world.terrain.life_polar_unfrozen_height_at(x, z);
-                let rock = if col.has_ice_cap {
-                    bed
-                } else {
-                    bed - col.cover_depth
-                };
-                assert_eq!(world.get_block(x, bed + 1, z), block::WATER);
-                for y in rock - 5..=rock {
-                    assert!(
-                        block_def(world.get_block(x, y, z)).solid,
-                        "{biome} {x},{y},{z}"
-                    );
-                }
-                for y in 3..=rock - 6 {
-                    let id = world.get_block(x, y, z);
-                    assert_ne!(id, block::WATER);
-                    if !exposed
-                        && block_def(id).ore_bonus
-                        && world.terrain.tunnel_metric_at(x, y, z) < TUNNEL_WALL
-                    {
-                        exposed = [
-                            (1, 0, 0),
-                            (-1, 0, 0),
-                            (0, 1, 0),
-                            (0, -1, 0),
-                            (0, 0, 1),
-                            (0, 0, -1),
-                        ]
-                        .into_iter()
-                        .any(|(dx, dy, dz)| world.get_block(x + dx, y + dy, z + dz) == block::AIR);
-                    }
+        assert_ore_under_bed(&mut world, x0, z0, biome);
+    }
+}
+
+fn assert_ore_under_bed(world: &mut World, x0: i32, z0: i32, biome: &str) {
+    assert_eq!(world.terrain.column_at(x0, z0).biome_name, biome);
+    let ((cx, cz), _, _) = World::chunk_of(x0, z0);
+    // Unloaded neighbors would look like air at chunk edges.
+    for (dx, dz) in [(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)] {
+        world.ensure_chunk(cx + dx, cz + dz);
+    }
+    let mut exposed = false;
+    for z in cz * 16..cz * 16 + 16 {
+        for x in cx * 16..cx * 16 + 16 {
+            let col = world.terrain.column_at(x, z);
+            assert!(col.under_water_depth > 0);
+            let bed = world.terrain.life_polar_unfrozen_height_at(x, z);
+            let rock = if col.has_ice_cap {
+                bed
+            } else {
+                bed - col.cover_depth
+            };
+            assert!(voxorb_core::block_ids::is_water(world.get_block(
+                x,
+                bed + 1,
+                z
+            )));
+            for y in rock - 5..=rock {
+                assert!(
+                    block_def(world.get_block(x, y, z)).solid,
+                    "{biome} {x},{y},{z}"
+                );
+            }
+            for y in 3..=rock - 6 {
+                let id = world.get_block(x, y, z);
+                assert_ne!(id, block::WATER);
+                if !exposed
+                    && block_def(id).ore_bonus
+                    && world.terrain.tunnel_metric_at(x, y, z) < TUNNEL_WALL
+                {
+                    exposed = [
+                        (1, 0, 0),
+                        (-1, 0, 0),
+                        (0, 1, 0),
+                        (0, -1, 0),
+                        (0, 0, 1),
+                        (0, 0, -1),
+                    ]
+                    .into_iter()
+                    .any(|(dx, dy, dz)| world.get_block(x + dx, y + dy, z + dz) == block::AIR);
                 }
             }
         }
-        assert!(exposed, "no exposed ore under {biome}");
     }
+    assert!(exposed, "no exposed ore under {biome}");
 }
 
 #[test]
@@ -310,6 +433,7 @@ fn spherical_caps_share_a_pole_and_keep_lower_latitudes_unchanged() {
         PlanetType::Ice,
     ] {
         let mut cfg = create_planet(ty, Richness::Normal, None);
+        cfg.generation = Generation::SphericalPoles;
         let terrain = PlanetTerrain::new(12345, cfg, Some(153_600));
         cfg.generation = Generation::Continents;
         let old = PlanetTerrain::new(12345, cfg, Some(153_600));

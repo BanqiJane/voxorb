@@ -1,6 +1,6 @@
 //! Surface noise in block units. The two horizontal components span the
 //! equatorial plane on a cap. The third component is the signed spin axis.
-use super::{smooth01, Generation, PlanetTerrain, TerrainProfile};
+use super::{smooth01, PlanetTerrain, TerrainProfile};
 use crate::noise::{fbm_2d, fbm_3d, lerp};
 use std::f64::consts::{PI, TAU};
 
@@ -93,7 +93,7 @@ impl PlanetTerrain {
         let latitude = (z as f64 + 0.5).abs() / self.half_size as f64;
         // Keep low latitudes (including the waterfall search) unchanged.
         // Both caps use only spherical fields from 70 degrees onward.
-        let weight = if self.config.generation == Generation::SphericalPoles {
+        let weight = if self.config.generation.has_spherical_poles() {
             smooth01((latitude - 0.64) / (70.0 / 90.0 - 0.64))
         } else {
             0.0
@@ -118,7 +118,7 @@ impl PlanetTerrain {
     }
 
     pub(super) fn profile_at(&self, x: i32, z: i32) -> TerrainProfile {
-        self.sample_surface(
+        let mut profile = self.sample_surface(
             x,
             z,
             |p, _| self.terrain_profile(p),
@@ -128,7 +128,13 @@ impl PlanetTerrain {
                 lake_cut: lerp(a.lake_cut, b.lake_cut, t),
                 river_cut: lerp(a.river_cut, b.river_cut, t),
             },
-        )
+        );
+        // Deepen only after chart blending. Otherwise a deep sea in one chart
+        // can pull dry land below sea level in the other at a seam or polar cap.
+        if self.config.generation.has_deep_oceans() {
+            self.deepen_ocean(x, z, &mut profile);
+        }
+        profile
     }
 }
 
