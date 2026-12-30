@@ -107,6 +107,8 @@ pub mod block {
     pub const SPRUCE_SAPLING: u8 = 95;
     pub const PINE_SAPLING: u8 = 96;
 
+    pub const ROOTED_DIRT: u8 = 97;
+
     // Extended ores & metal blocks
     pub const COPPER_ORE: u8 = 164;
     pub const ALUMINUM_ORE: u8 = 165;
@@ -299,7 +301,7 @@ pub fn is_grass_like_block(id: u8) -> bool {
 
 #[inline]
 pub fn is_tree_soil_block(id: u8) -> bool {
-    is_grass_like_block(id) || id == block::DIRT || id == block::MUD
+    is_grass_like_block(id) || matches!(id, block::DIRT | block::MUD | block::ROOTED_DIRT)
 }
 
 #[inline]
@@ -338,7 +340,7 @@ pub fn leaves_to_sapling(id: u8) -> Option<u8> {
 
 #[inline]
 pub fn is_block_id(id: u16) -> bool {
-    id <= 96 || (164..=169).contains(&id)
+    id <= 97 || (164..=169).contains(&id)
 }
 
 #[inline]

@@ -4,6 +4,7 @@ mod atlas;
 mod clouds;
 mod distant;
 mod entity_render;
+mod felling;
 mod hand;
 mod input_sim;
 mod launch;

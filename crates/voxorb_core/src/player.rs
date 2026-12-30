@@ -1,6 +1,6 @@
 //! Player physics, game modes, mining, block placement, raycasting, health, armor, oxygen, and fire.
 
-use crate::block_ids::{block, is_grass_like_block, is_leaves_block, is_sapling_block};
+use crate::block_ids::{block, is_grass_like_block, is_leaves_block};
 use crate::blocks::{
     block_def, has_support, item_def, MaterialKind, ShapeKind, ToolKind, TOOL_SPEED,
 };
@@ -797,9 +797,7 @@ impl PlayerState {
             }
             // Bone meal
             if held_id == crate::block_ids::item::BONE_MEAL {
-                if is_sapling_block(target_id)
-                    && world.grow_sapling((hit.bx, hit.by, hit.bz), world.terrain.seed ^ hit.by)
-                {
+                if world.fertilize_tree((hit.bx, hit.by, hit.bz)) {
                     if self.mode == GameMode::Survival {
                         self.consume_one_held();
                     }
@@ -1006,6 +1004,22 @@ fn raycast(
             return None;
         }
         let id = world.get_block(bx, by, bz);
+        let id = if crate::block_ids::is_log_block(id)
+            && world.wood_bounds(bx, by, bz).is_some_and(|b| {
+                !b.intersects_ray(
+                    [
+                        origin[0] - bx as f32,
+                        origin[1] - by as f32,
+                        origin[2] - bz as f32,
+                    ],
+                    dir,
+                    max_dist,
+                )
+            }) {
+            block::AIR
+        } else {
+            id
+        };
         let liquid = matches!(id, block::WATER | block::LAVA);
         if source && !liquid && !is_water_replaceable(id) {
             return None;

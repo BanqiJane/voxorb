@@ -8,7 +8,7 @@ use bevy::{
     prelude::*,
     tasks::{block_on, poll_once, AsyncComputeTaskPool, Task},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use voxorb_core::{
     block_ids::block,
     leaf_textures::{leaf_cube_uv, leaf_slot_for_block},
@@ -17,7 +17,7 @@ use voxorb_core::{
     textures::{block_tile_index, tile_uv, FaceRole},
     voyage::GraphicsQuality,
     water::{fluid_top_height, water_tint},
-    world::{voxel_light, ChunkMeshData, MeshBuffer},
+    world::{voxel_light, BlockPos, ChunkMeshData, MeshBuffer},
 };
 
 // Each bit represents one of the 4x4 chunks in a tile. Coordinates here are
@@ -271,7 +271,24 @@ impl DistantTerrain {
         while let Some(tile) = self.queue.pop_if(|tile| pending + tile.cost() <= 32) {
             pending += tile.cost();
             let terrain = session.world.terrain.clone();
-            let task = AsyncComputeTaskPool::get().spawn(async move { tile.build(&terrain) });
+            // A removed base also suppresses the tree in the distant forest.
+            let mut edited = HashSet::new();
+            if tile.trees && !session.world.edits.is_empty() {
+                for i in 0..SIDE * SIDE {
+                    if tile.mask & (1 << i) == 0 {
+                        continue;
+                    }
+                    let c = tile.origin + IVec2::new(i % SIDE, i / SIDE);
+                    let key = session.world.chunk_key(c.x, c.y);
+                    if let Some(cells) = session.world.edits.get(&key) {
+                        edited.extend(cells.keys().map(|&(x, y, z)| {
+                            (key.0 * CHUNK + x as i32, y as i32, key.1 * CHUNK + z as i32)
+                        }));
+                    }
+                }
+            }
+            let task =
+                AsyncComputeTaskPool::get().spawn(async move { tile.build(&terrain, &edited) });
             self.building.insert(tile.origin, (tile, task));
         }
         // A quick turn or a second radius change can bring an evicted chunk
@@ -396,7 +413,7 @@ impl Tile {
         true
     }
 
-    fn build(self, terrain: &PlanetTerrain) -> ChunkMeshData {
+    fn build(self, terrain: &PlanetTerrain, edited: &HashSet<BlockPos>) -> ChunkMeshData {
         let mut data = ChunkMeshData::default();
         let start = self.origin * CHUNK;
         let n = SIZE / self.step;
@@ -469,13 +486,23 @@ impl Tile {
                 }
                 let c = self.origin + IVec2::new(i % SIDE, i / SIDE);
                 for tree in terrain.distant_trees(c.x, c.y) {
+                    if tree.stage == voxorb_core::growth::TreeStage::Sapling
+                        || edited.contains(&tree.base)
+                    {
+                        continue;
+                    }
                     let cell = (IVec2::new(tree.x, tree.z) - start) / self.step;
                     let Some((ground, ..)) = samples[(cell.y * n + cell.x) as usize] else {
                         continue;
                     };
                     let top =
                         Vec3::new(tree.x as f32, (ground + tree.height) as f32, tree.z as f32);
-                    let r = tree.radius.max(1.5);
+                    let young = tree.stage == voxorb_core::growth::TreeStage::Young;
+                    let r = if young {
+                        tree.radius
+                    } else {
+                        tree.radius.max(1.4)
+                    };
                     column(
                         &mut data.opaque,
                         top,
@@ -485,6 +512,7 @@ impl Tile {
                         false,
                     );
                     let (above, below) = match tree.log {
+                        _ if young => (1.0, 0.2),
                         block::ACACIA_LOG => (1.5, 0.7),
                         block::SPRUCE_LOG | block::PINE_LOG | block::POPLAR_LOG => {
                             (2.0, 0.55 * tree.height as f32)
@@ -499,7 +527,7 @@ impl Tile {
                         [top.y - below; 4],
                         true,
                     );
-                    if self.step <= 2 {
+                    if self.step <= 2 && !young {
                         // A second, inset tier breaks up the box silhouette and
                         // gives the masked atlas some depth when viewed from above.
                         let inner = r * 0.7;
@@ -587,7 +615,7 @@ mod tests {
                 let gap = neighbor as f32 + 0.96 - bottom;
                 assert!((0.0..=4.01).contains(&gap), "wrong seam at {x}, {z}: {gap}");
             }
-            let mesh = tile.build(&terrain).opaque;
+            let mesh = tile.build(&terrain, &HashSet::new()).opaque;
             assert!(
                 mesh.positions.iter().all(|p| p[1] > 1.0),
                 "wall reaches y=0"
@@ -609,7 +637,7 @@ mod tests {
             trees: false,
             edges: [[2; SIDE as usize]; 4],
         };
-        let water = tile.build(&terrain).transparent;
+        let water = tile.build(&terrain, &HashSet::new()).transparent;
         assert!(!water.positions.is_empty());
         for &[x, y, z] in water.positions.iter().step_by(4) {
             let col = terrain.column_at(x as i32 + 1, z as i32 - 1);
@@ -633,7 +661,7 @@ mod tests {
             trees: true,
             edges: [[2; SIDE as usize]; 4],
         };
-        let data = tile.build(&terrain);
+        let data = tile.build(&terrain, &HashSet::new());
         let mesh = data.opaque;
         let col = terrain.column_at(-63, 513);
         assert_eq!(mesh.positions[0], [-64.0, col.height as f32 + 0.96, 514.0]);

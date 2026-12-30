@@ -602,6 +602,11 @@ pub fn block_def(id: u8) -> BlockDef {
             mat: Some(Wood),
             ..BlockDef::full(id, "红树根", 1.0, [94, 72, 48])
         },
+        block::ROOTED_DIRT => BlockDef {
+            mat: Some(Dirt),
+            drop: Some(block::DIRT as u16),
+            ..BlockDef::full(id, "缠根泥土", 0.9, [123, 86, 54])
+        },
         block::MUD => BlockDef {
             mat: Some(Dirt),
             ..BlockDef::full(id, "泥巴", 0.75, [68, 62, 66])
@@ -743,7 +748,7 @@ pub fn block_def(id: u8) -> BlockDef {
             solid: false,
             transparent: true,
             cross: true,
-            cross_height: 0.55,
+            cross_height: 1.0,
             opacity: 0,
             ..BlockDef::full(
                 id,

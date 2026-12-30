@@ -1,6 +1,6 @@
 //! Voxel world, chunk lifecycle, 0..15 sky+block BFS lighting, and smooth+AO meshing.
 
-use crate::block_ids::{block, is_leaves_block, is_sapling_block};
+use crate::block_ids::{block, is_leaves_block, is_log_block, is_sapling_block};
 use crate::blocks::{block_def, has_support, light_emit, light_opacity};
 use crate::container::Container;
 use crate::leaf_textures::{leaf_cube_uv, leaf_frond_uv, leaf_slot_for_block};
@@ -12,6 +12,7 @@ use crate::shapes::{get_chest_pair, get_shape_boxes, BlockAccess};
 use crate::surface_topology::{nearest_surface_point, surface_block};
 use crate::terrain_common::{CHUNK, CHUNK_USIZE, CHUNK_VOLUME, HEIGHT, HEIGHT_USIZE};
 use crate::textures::{block_tile_index, tile_uv, FaceRole};
+use crate::trees::{GeneratedChunk, TreePart};
 use crate::voyage::SurfaceMarker;
 use crate::water::{
     fluid_corner_heights, is_water_replaceable, water_tint, FluidWorld, WATER_TINT_DEPTH,
@@ -29,6 +30,8 @@ pub struct Chunk {
     pub cx: i32,
     pub cz: i32,
     pub data: Vec<u8>,
+    pub(crate) trees: HashMap<u16, TreePart>,
+    pub(crate) wild_roots: HashMap<u16, crate::growth::GrowingTree>,
     pub sky_light: Vec<u8>,
     pub block_light: Vec<u8>,
     pub light_ready: bool,
@@ -60,6 +63,8 @@ impl Chunk {
             cx,
             cz,
             data,
+            trees: HashMap::new(),
+            wild_roots: HashMap::new(),
             sky_light: vec![0; CHUNK_VOLUME],
             block_light: vec![0; CHUNK_VOLUME],
             light_ready: false,
@@ -73,6 +78,12 @@ impl Chunk {
     #[inline]
     pub fn idx(lx: usize, y: usize, lz: usize) -> usize {
         y * 256 + lz * 16 + lx
+    }
+
+    pub(crate) fn register_wild_tree(&mut self, index: usize, tree: crate::growth::GrowingTree) {
+        if self.wild_roots.insert(index as u16, tree).is_none() {
+            self.tick_counts[index / 4096] += 1;
+        }
     }
 
     pub fn snapshot_map_column(&self) -> Vec<u16> {
@@ -169,6 +180,10 @@ pub struct World {
     pub containers: HashMap<BlockPos, Container>,
     pub signs: HashMap<BlockPos, [String; 4]>,
     pub persistent_leaves: HashSet<BlockPos>,
+    pub(crate) planted: HashMap<BlockPos, TreePart>,
+    pub(crate) bone_meal_uses: u32,
+    pub(crate) growing: HashMap<BlockPos, crate::growth::GrowingTree>,
+    pub(crate) due_trees: VecDeque<BlockPos>,
     pub map_marker: Option<SurfaceMarker>,
     pub smooth_lighting: bool,
     pub light_dirty: HashSet<ChunkKey>,
@@ -188,6 +203,10 @@ impl World {
             containers: HashMap::new(),
             signs: HashMap::new(),
             persistent_leaves: HashSet::new(),
+            planted: HashMap::new(),
+            bone_meal_uses: 0,
+            growing: HashMap::new(),
+            due_trees: VecDeque::new(),
             map_marker: None,
             smooth_lighting: true,
             light_dirty: HashSet::new(),
@@ -267,13 +286,75 @@ impl World {
     }
 
     /// Accept terrain from a worker only once. Include edits made during generation.
-    pub fn insert_generated_chunk(&mut self, key: ChunkKey, mut data: Vec<u8>) -> bool {
+    pub fn insert_generated_chunk(
+        &mut self,
+        key: ChunkKey,
+        generated: impl Into<GeneratedChunk>,
+    ) -> bool {
+        let GeneratedChunk {
+            mut data,
+            mut trees,
+            wild,
+        } = generated.into();
         let (cx, cz) = key;
         if self.chunks.contains_key(&key) || data.len() != CHUNK_VOLUME {
             return false;
         }
+        // Old saves may contain a single cut at the base, before trees had
+        // owners. Never regenerate an unreachable crown above that cut.
+        if !self.edits.is_empty() {
+            let mut missing = HashMap::new();
+            trees.retain(|&index, part| {
+                let removed = *missing.entry(part.base).or_insert_with(|| {
+                    let (x, y, z) = part.base;
+                    let (k, lx, lz) = Self::chunk_of(x, z);
+                    self.edits
+                        .get(&k)
+                        .is_some_and(|cells| cells.contains_key(&(lx as u8, y as u16, lz as u8)))
+                });
+                if removed {
+                    data[index as usize] = block::AIR;
+                }
+                !removed
+            });
+        }
         self.apply_chunk_edits(key, &mut data);
-        let chunk = Chunk::new(cx, cz, data);
+        // An edit always supersedes the procedural owner, even when it
+        // replaces a log with a log of exactly the same species.
+        if let Some(edits) = self.edits.get(&key) {
+            for &(x, y, z) in edits.keys() {
+                let i = Chunk::idx(x as usize, y as usize, z as usize);
+                if x >= CHUNK as u8 || z >= CHUNK as u8 || i >= CHUNK_VOLUME {
+                    continue;
+                }
+                let pos = (cx * CHUNK + x as i32, y as i32, cz * CHUNK + z as i32);
+                trees.remove(&(i as u16));
+                if let Some(part) = self.planted.get(&pos) {
+                    trees.insert(i as u16, *part);
+                }
+            }
+        }
+        let mut chunk = Chunk::new(cx, cz, data);
+        chunk.trees = trees;
+        for (base @ (x, y, z), tree) in wild {
+            let (_, lx, lz) = Self::chunk_of(x, z);
+            if self
+                .edits
+                .get(&key)
+                .is_some_and(|cells| cells.contains_key(&(lx as u8, y as u16, lz as u8)))
+            {
+                continue;
+            }
+            let i = Chunk::idx(lx, y as usize, lz);
+            if is_sapling_block(chunk.data[i])
+                || chunk
+                    .trees
+                    .get(&(i as u16))
+                    .is_some_and(|node| node.base == base)
+            {
+                chunk.register_wild_tree(i, tree);
+            }
+        }
         self.map_columns.insert(key, chunk.snapshot_map_column());
         self.chunks.insert(key, chunk);
         self.init_chunk_light(key);
@@ -354,10 +435,20 @@ impl World {
     }
 
     pub fn set_block(&mut self, wx: i32, wy: i32, wz: i32, id: u8, meta_val: u8) {
+        self.change_block((wx, wy, wz), id, meta_val, false);
+    }
+
+    pub(crate) fn change_block(
+        &mut self,
+        (wx, wy, wz): BlockPos,
+        id: u8,
+        meta_val: u8,
+        wild_growth: bool,
+    ) {
         if !(0..HEIGHT).contains(&wy) {
             return;
         }
-        let old = self.write_block(wx, wy, wz, id, meta_val);
+        let old = self.write_block(wx, wy, wz, id, meta_val, wild_growth);
         if old == id || old == block::AIR {
             return;
         }
@@ -383,7 +474,7 @@ impl World {
                 break;
             }
             self.detached.push(((wx, y, wz), above, meta));
-            self.write_block(wx, y, wz, block::AIR, 0);
+            self.write_block(wx, y, wz, block::AIR, 0, false);
             below = block::AIR;
         }
     }
@@ -393,7 +484,15 @@ impl World {
         std::mem::take(&mut self.detached)
     }
 
-    fn write_block(&mut self, wx: i32, wy: i32, wz: i32, id: u8, meta_val: u8) -> u8 {
+    fn write_block(
+        &mut self,
+        wx: i32,
+        wy: i32,
+        wz: i32,
+        id: u8,
+        meta_val: u8,
+        wild_growth: bool,
+    ) -> u8 {
         let pos = surface_block(wx, wz, self.terrain.surface_size.unwrap_or_default());
         let (cx_w, cz_w) = (pos.x, pos.z);
         let meta_val = if pos.flip_z {
@@ -409,10 +508,15 @@ impl World {
             self.detached.push(((wx, wy, wz), old_id, old_meta));
         }
 
-        self.edits
-            .entry(ckey)
-            .or_default()
-            .insert((lx as u8, wy as u16, lz as u8), id);
+        let local = (lx as u8, wy as u16, lz as u8);
+        if wild_growth {
+            // The forest restores the whole tree from a single stage record.
+            if let Some(edits) = self.edits.get_mut(&ckey) {
+                edits.remove(&local);
+            }
+        } else {
+            self.edits.entry(ckey).or_default().insert(local, id);
+        }
 
         if meta_val == 0 {
             self.meta.remove(&(cx_w, wy, cz_w));
@@ -420,6 +524,14 @@ impl World {
             self.meta.insert((cx_w, wy, cz_w), meta_val);
         }
 
+        let cell = (cx_w, wy, cz_w);
+        self.planted.remove(&cell);
+        if is_sapling_block(id) {
+            self.growing
+                .insert(cell, crate::growth::GrowingTree::new(id));
+        } else {
+            self.growing.remove(&cell);
+        }
         if !is_leaves_block(id) {
             self.persistent_leaves.remove(&(cx_w, wy, cz_w));
         }
@@ -434,7 +546,12 @@ impl World {
             let count = &mut c.tick_counts[wy as usize / 16];
             *count = *count - u16::from(Self::receives_random_ticks(old_id))
                 + u16::from(Self::receives_random_ticks(id));
-            c.data[Chunk::idx(lx, wy as usize, lz)] = id;
+            let index = Chunk::idx(lx, wy as usize, lz);
+            if c.wild_roots.remove(&(index as u16)).is_some() {
+                *count -= 1;
+            }
+            c.trees.remove(&(index as u16));
+            c.data[index] = id;
             if id != block::AIR && wy > c.max_y {
                 c.max_y = wy;
             }
@@ -583,16 +700,16 @@ impl World {
         let mut sky_q: VecDeque<(i32, i32, i32)> = VecDeque::new();
         let mut blk_q: VecDeque<(i32, i32, i32)> = VecDeque::new();
         let (cx, cz) = key;
-        let Some(c_max) = self.chunks.get(&key).map(|c| c.max_y) else {
+        let Some(current) = self.chunks.get(&key) else {
             return;
         };
 
         for (dcx, dcz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
             let nkey = self.chunk_key(cx + dcx, cz + dcz);
-            let Some(n_max) = self.chunks.get(&nkey).map(|c| c.max_y) else {
+            let Some(neighbor) = self.chunks.get(&nkey) else {
                 continue;
             };
-            let top = (c_max.max(n_max) + 14).min(HEIGHT - 1);
+            let top = (current.max_y.max(neighbor.max_y) + 14).min(HEIGHT - 1);
             for k in 0..16 {
                 let (ax, az, bx, bz) = match (dcx, dcz) {
                     (-1, 0) => (cx * 16, cz * 16 + k, cx * 16 - 1, cz * 16 + k),
@@ -600,9 +717,20 @@ impl World {
                     (0, -1) => (cx * 16 + k, cz * 16, cx * 16 + k, cz * 16 - 1),
                     _ => (cx * 16 + k, cz * 16 + 15, cx * 16 + k, cz * 16 + 16),
                 };
+                // Resolve the reflected neighbor once per column, not twice
+                // for every voxel on both faces of every relit chunk.
+                let (_, alx, alz) = Self::chunk_of(ax, az);
+                let (nx, nz) = self.canonical_xz(bx, bz);
+                let (_, blx, blz) = Self::chunk_of(nx, nz);
+                let a = Chunk::idx(alx, 0, alz);
+                let b = Chunk::idx(blx, 0, blz);
                 for y in 0..=top {
-                    let (sa, ba) = self.get_light(ax, y, az);
-                    let (sb, bb) = self.get_light(bx, y, bz);
+                    let layer = y as usize * 256;
+                    let (sa, ba) = (current.sky_light[a + layer], current.block_light[a + layer]);
+                    let (sb, bb) = (
+                        neighbor.sky_light[b + layer],
+                        neighbor.block_light[b + layer],
+                    );
                     if sa > sb + 1 {
                         sky_q.push_back((ax, y, az));
                     } else if sb > sa + 1 {
@@ -679,14 +807,22 @@ impl World {
                 }
             }
         }
+        // Propagation temporarily darkens the whole halo. Only invalidate
+        // otherwise clean meshes when their final lighting actually changed.
+        let mut clean = Vec::new();
         for &k in &region {
+            let c = &self.chunks[&k];
+            if !c.mesh_dirty {
+                clean.push((k, c.sky_light.clone(), c.block_light.clone()));
+            }
             self.init_chunk_light(k);
         }
         for &k in &region {
             self.seed_cross_chunk_light(k);
-            if let Some(c) = self.chunks.get_mut(&k) {
-                c.mesh_dirty = true;
-            }
+        }
+        for (k, sky, block) in clean {
+            let c = self.chunks.get_mut(&k).unwrap();
+            c.mesh_dirty = c.sky_light != sky || c.block_light != block;
         }
     }
 
@@ -1106,13 +1242,24 @@ impl World {
     /// `AmbientLight`, so vertex colors bake only the static voxel lightfield (sky exposure, block light,
     /// face shade, and AO) — preventing chunk-border brightness seams when time of day changes.
     pub fn build_chunk_mesh(&self, cx: i32, cz: i32, _sun_factor: f32) -> Option<ChunkMeshData> {
+        let mut out = ChunkMeshData::default();
+        self.mesh_into(cx, cz, None, &mut out)?;
+        Some(out)
+    }
+
+    pub(crate) fn mesh_into(
+        &self,
+        cx: i32,
+        cz: i32,
+        only: Option<BlockPos>,
+        out: &mut ChunkMeshData,
+    ) -> Option<()> {
         let address = surface_block(
             cx,
             cz,
             self.terrain.surface_size.unwrap_or_default() / CHUNK,
         );
         let c = self.chunks.get(&(address.x, address.z))?;
-        let mut out = ChunkMeshData::default();
         let x0 = cx * CHUNK;
         let z0 = cz * CHUNK;
         let max_y = (c.max_y as usize).min(HEIGHT_USIZE - 1);
@@ -1138,7 +1285,19 @@ impl World {
                 return (block::AIR, 15, 0);
             };
             let i = col + y as usize * CHUNK_USIZE * CHUNK_USIZE;
-            (chunk.data[i], chunk.sky_light[i], chunk.block_light[i])
+            let id = chunk.data[i];
+            // Expose the entire shell when a tree separates from its neighbors.
+            let id = if only.is_some_and(|base| {
+                chunk
+                    .trees
+                    .get(&(i as u16))
+                    .is_none_or(|part| part.base != base)
+            }) {
+                block::AIR
+            } else {
+                id
+            };
+            (id, chunk.sky_light[i], chunk.block_light[i])
         };
         let definitions = &*crate::blocks::BLOCKS;
         let block_def = |id: u8| &definitions[id as usize];
@@ -1232,7 +1391,8 @@ impl World {
             [v, v, v, 1.0]
         };
 
-        for y in 0..=max_y {
+        let min_y = only.map_or(0, |base| base.1 as usize);
+        for y in min_y..=max_y {
             for lz in 0..CHUNK_USIZE {
                 for lx in 0..CHUNK_USIZE {
                     let data_z = if address.flip_z {
@@ -1240,7 +1400,8 @@ impl World {
                     } else {
                         lz
                     };
-                    let id = c.data[Chunk::idx(lx, y, data_z)];
+                    let index = Chunk::idx(lx, y, data_z);
+                    let id = c.data[index];
                     if id == block::AIR {
                         continue;
                     }
@@ -1248,6 +1409,17 @@ impl World {
                     let wx = x0 + lx as i32;
                     let wy = y as i32;
                     let wz = z0 + lz as i32;
+
+                    if only.is_some() || is_log_block(id) {
+                        let part = c.trees.get(&(index as u16));
+                        if only.is_some_and(|base| part.is_none_or(|p| p.base != base)) {
+                            continue;
+                        }
+                        if let Some(&part) = part.filter(|_| is_log_block(id)) {
+                            self.mesh_wood(&mut out.opaque, (wx, wy, wz), id, part, only.is_some());
+                            continue;
+                        }
+                    }
 
                     // Cross-quad vegetation / torch
                     if def.cross {
@@ -1259,10 +1431,12 @@ impl World {
                         let fy = wy as f32;
                         let fz = wz as f32;
                         let uvs = [[u0, v1], [u1, v1], [u0, v0], [u1, v0]];
+                        let inset = if is_sapling_block(id) { 0.04 } else { 0.12 };
+                        let far = 1.0 - inset;
                         // Two crossed diagonals (rendered via main-atlas alpha-cutout material with cull_mode: None)
                         for &(p0, p1) in &[
-                            ([fx + 0.12, fy, fz + 0.12], [fx + 0.88, fy, fz + 0.88]),
-                            ([fx + 0.88, fy, fz + 0.12], [fx + 0.12, fy, fz + 0.88]),
+                            ([fx + inset, fy, fz + inset], [fx + far, fy, fz + far]),
+                            ([fx + far, fy, fz + inset], [fx + inset, fy, fz + far]),
                         ] {
                             let q1 = [p0, p1, [p0[0], fy + h, p0[2]], [p1[0], fy + h, p1[2]]];
                             out.cutout.light.extend(
@@ -1366,8 +1540,10 @@ impl World {
                         let ndef = block_def(nb);
 
                         // Face culling
-                        let nb_full_opaque =
-                            !ndef.transparent && !ndef.foliage && ndef.shape.is_none();
+                        let nb_full_opaque = !ndef.transparent
+                            && !ndef.foliage
+                            && ndef.shape.is_none()
+                            && !(is_log_block(nb) && self.tree_part((nx, ny, nz)).is_some());
                         let mut leaf_shell = true;
                         if is_foliage {
                             if nb_full_opaque {
@@ -1619,11 +1795,7 @@ impl World {
             }
         }
 
-        Some(out)
-    }
-
-    pub fn is_crop_or_sapling_or_leaf(id: u8) -> bool {
-        id == block::CROP1 || id == block::CROP2 || is_sapling_block(id) || is_leaves_block(id)
+        Some(())
     }
 }
 
@@ -1640,6 +1812,12 @@ impl BlockAccess for World {
         } else {
             meta
         }
+    }
+
+    fn wood_bounds(&self, x: i32, y: i32, z: i32) -> Option<crate::shapes::ShapeBox> {
+        let kind = self.tree_part((x, y, z))?.kind;
+        let mirrored = surface_block(x, z, self.terrain.surface_size.unwrap_or_default()).flip_z;
+        if mirrored { kind.mirrored() } else { kind }.bounds()
     }
 
     fn surface_size(&self) -> Option<i32> {

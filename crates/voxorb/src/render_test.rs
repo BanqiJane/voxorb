@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use voxorb_core::{player::GameMode, voyage::GraphicsQuality};
 
 mod clouds;
+mod trees;
 
 // A desktop focus change can pause an off-screen run. Keep the test camera
 // moving and the light at the same hour, regardless of how long loading takes.
@@ -35,6 +36,13 @@ fn output_directory() -> PathBuf {
 }
 
 fn desktop_app(dir: &std::path::Path) -> App {
+    let mut app = desktop_scene(dir);
+    app.sub_app_mut(RenderApp)
+        .add_systems(Render, include_egui_in_capture.in_set(RenderSet::Prepare));
+    app
+}
+
+fn desktop_scene(dir: &std::path::Path) -> App {
     let mut opts = launch::Launch::default();
     opts.save = dir.join("voyages.json");
     opts.mode = Some(GameMode::Creative);
@@ -49,8 +57,6 @@ fn desktop_app(dir: &std::path::Path) -> App {
         ..default()
     };
     let mut app = game_app(session, settings, window);
-    app.sub_app_mut(RenderApp)
-        .add_systems(Render, include_egui_in_capture.in_set(RenderSet::Prepare));
     app.insert_resource(bevy::winit::WinitSettings::game())
         .insert_resource(Output(dir.to_owned()));
     app

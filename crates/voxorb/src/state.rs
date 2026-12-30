@@ -176,7 +176,7 @@ impl SpaceFlightState {
 #[derive(Default)]
 struct ApproachJobs {
     body: Option<(String, String)>,
-    tasks: HashMap<ChunkKey, Task<Vec<u8>>>,
+    tasks: HashMap<ChunkKey, Task<voxorb_core::trees::GeneratedChunk>>,
 }
 
 #[derive(Resource)]
@@ -193,6 +193,7 @@ pub struct GameSession {
     pub player: PlayerState,
     pub mobs: MobManager,
     pub drops: DropManager,
+    pub falling_trees: Vec<crate::felling::FallingTree>,
     pub boats: Vec<Boat>,
     pub rowing: crate::rowing::Rowing,
     pub perspective: Perspective,
@@ -336,6 +337,7 @@ impl GameSession {
             player,
             mobs,
             drops,
+            falling_trees: Vec::new(),
             boats,
             rowing: default(),
             perspective: Perspective::First,
@@ -768,6 +770,7 @@ impl GameSession {
         self.current_body = body;
         self.water_sim = WaterSim::new();
         self.drops = DropManager::new();
+        self.falling_trees.clear();
         self.needs_full_chunk_clear = true;
         self.ray_hit = None;
         let sp = self.world.find_spawn();
@@ -924,10 +927,17 @@ impl GameSession {
 
     pub fn save(&mut self, settings: &GameSettings, ui: &UiState) -> std::io::Result<()> {
         self.record_surface();
-        let traveler = TravelerSave::capture(
+        let mut traveler = TravelerSave::capture(
             &self.player,
             settings,
             ui.craft_grid.iter().flatten().chain(ui.held_cursor.iter()),
+        );
+        // The cut is already in the terrain snapshot. If this save is
+        // resumed mid-fall, release its pending stacks beside the traveler.
+        traveler.overflow.extend(
+            self.falling_trees
+                .iter()
+                .flat_map(|tree| tree.pending_loot()),
         );
         let flight =
             (self.scene == SceneMode::Space).then(|| FlightCheckpoint {

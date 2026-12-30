@@ -290,6 +290,14 @@ pub struct SurfaceSave {
     pub boats: Vec<Boat>,
     #[serde(default)]
     pub persistent_leaves: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub planted: Vec<(crate::world::BlockPos, crate::trees::TreePart)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub growing: Vec<(crate::world::BlockPos, crate::growth::GrowingTree)>,
+    #[serde(default)]
+    pub bone_meal_uses: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forest: Vec<(crate::world::BlockPos, crate::growth::TreeStage)>,
     #[serde(default)]
     pub player: Option<SurfacePlayerPose>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -65,7 +65,7 @@ fn vertex(v: Vertex) -> VertexOutput {
     out.position.z = min(out.position.z, 1.0);
 #endif
 #ifndef PREPASS_PIPELINE
-    out.world_normal = v.normal;
+    out.world_normal = normalize((model * vec4<f32>(v.normal, 0.0)).xyz);
     if terrain.mining.w > 0.0 {
         // Test unprojected vertices, before the surface curves at altitude.
         // The spare homogeneous component interpolates the face mask. Only

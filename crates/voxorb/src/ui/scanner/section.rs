@@ -52,7 +52,7 @@ impl Scan {
             let terrain = world.terrain.clone();
             self.pending = Some(AsyncComputeTaskPool::get().spawn(async move {
                 keys.into_iter()
-                    .map(|(x, z)| ((x, z), terrain.generate_chunk(x, z)))
+                    .map(|(x, z)| ((x, z), terrain.generate_chunk(x, z).data))
                     .collect()
             }));
             return None;
@@ -195,7 +195,7 @@ mod tests {
                 if !world.chunks.contains_key(&key) {
                     preview
                         .entry(key)
-                        .or_insert_with(|| world.terrain.generate_chunk(key.0, key.1));
+                        .or_insert_with(|| world.terrain.generate_chunk(key.0, key.1).data);
                 }
             }
             let (blocks, height) = sample(&world, view, &mut preview);

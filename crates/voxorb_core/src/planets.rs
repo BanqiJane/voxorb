@@ -739,6 +739,7 @@ pub struct PlanetTerrain {
     wind_z: f64,
     pub desert_has_life: bool,
     pub waterfalls: Vec<WaterfallSite>,
+    pub(crate) forest: trees::ForestProgress,
 }
 
 impl PlanetTerrain {
@@ -770,6 +771,7 @@ impl PlanetTerrain {
             wind_z: wind_angle.sin() * 0.032,
             desert_has_life,
             waterfalls: Vec::new(),
+            forest: Default::default(),
         };
         if config.generation != Generation::SphericalPoles {
             t.polar_height = t.compute_polar_heights();
@@ -2178,7 +2180,7 @@ impl PlanetTerrain {
         (id, 1)
     }
 
-    pub fn generate_chunk(&self, cx: i32, cz: i32) -> Vec<u8> {
+    pub fn generate_chunk(&self, cx: i32, cz: i32) -> crate::trees::GeneratedChunk {
         let mut data = vec![block::AIR; CHUNK_VOLUME];
         let x0 = cx * CHUNK;
         let z0 = cz * CHUNK;
@@ -2248,14 +2250,15 @@ impl PlanetTerrain {
         }
 
         self.place_lava_pool(&mut data, x0, z0, lowest_rock_top);
-        if self.config.planet_type == PlanetType::Life {
-            self.generate_trees(&mut data, cx, cz);
-        }
         // Continuous tunnel-wall ore veins for desert / ice / ocean
         if is_mine {
             self.place_ore_veins(&mut data, cx, cz);
         }
 
-        data
+        let mut result = crate::trees::GeneratedChunk::from(data);
+        if self.config.planet_type == PlanetType::Life {
+            self.generate_trees(&mut result, cx, cz);
+        }
+        result
     }
 }

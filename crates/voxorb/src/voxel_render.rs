@@ -33,7 +33,7 @@ use voxorb_core::perspective::{
 };
 use voxorb_core::planet_frame::{smooth_band, HANDOFF_ALTITUDE, SURFACE_EYE};
 use voxorb_core::player::GameMode;
-use voxorb_core::shapes::aabb_blocked;
+use voxorb_core::shapes::{aabb_blocked, BlockAccess, ShapeBox};
 use voxorb_core::terrain_common::CHUNK;
 use voxorb_core::textures::{ATLAS_HEIGHT, ATLAS_WIDTH};
 use voxorb_core::voyage::GraphicsQuality;
@@ -90,6 +90,7 @@ impl Plugin for VoxelRenderPlugin {
                 (
                     sync_camera_and_lighting,
                     stream_and_mesh_chunks,
+                    crate::felling::sync.after(stream_and_mesh_chunks),
                     draw_dynamic_world_gizmos,
                 )
                     .in_set(crate::SceneSync),
@@ -579,7 +580,7 @@ pub(super) fn stream_and_mesh_chunks(
     settings: Res<GameSettings>,
     mats: Res<VoxelMaterials>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut tasks: Local<HashMap<ChunkKey, Task<Vec<u8>>>>,
+    mut tasks: Local<HashMap<ChunkKey, Task<voxorb_core::trees::GeneratedChunk>>>,
     mut distant: ResMut<DistantTerrain>,
 ) {
     if session.scene == SceneMode::Space
@@ -674,10 +675,18 @@ pub(super) fn stream_and_mesh_chunks(
             (c.mesh_dirty || c.mesh_image != Some(image)).then_some((distance, k, image))
         })
         .collect();
-    dirty.sort_by_key(|&(d, k, _)| (d, k));
+    // All chunks touched by a new cut must lose their standing tree together.
+    let urgent = |key| {
+        session
+            .falling_trees
+            .iter()
+            .any(|tree| tree.needs_remesh(key))
+    };
+    dirty.sort_by_key(|&(d, k, _)| (!urgent(k), d, k));
+    let freshly_cut = dirty.iter().take_while(|(_, k, _)| urgent(*k)).count();
     let sun_factor = session.sun_factor;
-    for (i, (_, key, image)) in dirty.into_iter().take(4).enumerate() {
-        if i > 0 && start.elapsed() >= Duration::from_millis(5) {
+    for (i, (_, key, image)) in dirty.into_iter().take(4.max(freshly_cut)).enumerate() {
+        if i >= freshly_cut.max(1) && start.elapsed() >= Duration::from_millis(5) {
             break;
         }
         if let Some(old_ents) = session.chunk_entities.remove(&key) {
@@ -706,13 +715,15 @@ fn draw_dynamic_world_gizmos(session: Res<GameSession>, mut gizmos: Gizmos) {
 
     // Target block highlight wireframe
     if let Some(hit) = session.ray_hit {
-        let center = Vec3::new(
-            hit.bx as f32 + 0.5,
-            hit.by as f32 + 0.5,
-            hit.bz as f32 + 0.5,
-        );
+        let b = session
+            .world
+            .wood_bounds(hit.bx, hit.by, hit.bz)
+            .unwrap_or(ShapeBox::new(0., 0., 0., 1., 1., 1.));
+        let min = Vec3::new(b.x0, b.y0, b.z0);
+        let max = Vec3::new(b.x1, b.y1, b.z1);
+        let center = IVec3::new(hit.bx, hit.by, hit.bz).as_vec3() + (min + max) * 0.5;
         gizmos.cuboid(
-            Transform::from_translation(center).with_scale(Vec3::splat(1.008)),
+            Transform::from_translation(center).with_scale(max - min + 0.008),
             Color::srgba(0.05, 0.05, 0.05, 0.9),
         );
     }

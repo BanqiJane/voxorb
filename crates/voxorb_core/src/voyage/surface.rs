@@ -122,6 +122,10 @@ impl SurfaceSave {
                 .map(|(p, s)| (key(p), s.clone()))
                 .collect(),
             persistent_leaves: world.persistent_leaves.iter().map(key).collect(),
+            planted: world.planted.iter().map(|(&p, &part)| (p, part)).collect(),
+            bone_meal_uses: world.bone_meal_uses,
+            forest: world.terrain.forest.snapshot(),
+            growing: world.growing.iter().map(|(&p, &tree)| (p, tree)).collect(),
             boats: boats.to_vec(),
             map_marker: world.map_marker,
             player: Some(SurfacePlayerPose {
@@ -150,6 +154,12 @@ impl SurfaceSave {
                     continue;
                 };
                 let (x, z) = world.canonical_xz(x, z);
+                // Saplings saved before growth clocks existed start at stage one.
+                if crate::block_ids::is_sapling_block(id) {
+                    world
+                        .growing
+                        .insert((x, y, z), crate::growth::GrowingTree::new(id));
+                }
                 let (chunk, lx, lz) = World::chunk_of(x, z);
                 world
                     .edits
@@ -188,6 +198,24 @@ impl SurfaceSave {
                 Some((pos(k)?, Container { slots }))
             })
             .collect();
+        world.planted = self
+            .planted
+            .iter()
+            .copied()
+            .filter(|&((_, y, _), part)| (1..HEIGHT).contains(&y) && (1..=y).contains(&part.base.1))
+            .collect();
+        world.bone_meal_uses = self.bone_meal_uses;
+        world.terrain.forest.restore(&self.forest);
+        for &(base, tree) in &self.growing {
+            if world.growing.contains_key(&base)
+                || world
+                    .planted
+                    .get(&base)
+                    .is_some_and(|part| part.base == base)
+            {
+                world.growing.insert(base, tree.restore_clock());
+            }
+        }
         world.persistent_leaves = self
             .persistent_leaves
             .iter()

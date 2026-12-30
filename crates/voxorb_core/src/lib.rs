@@ -27,6 +27,7 @@ pub mod space_terrain;
 pub mod surface_topology;
 pub mod terrain_common;
 pub mod textures;
+pub mod trees;
 pub mod voyage;
 pub mod water;
 pub mod world;

@@ -5,7 +5,7 @@ use bevy::input::mouse::{MouseMotion, MouseWheel};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, PrimaryWindow, WindowCloseRequested, WindowFocused};
 use std::ops::{Add, Sub};
-use voxorb_core::block_ids::{block, item};
+use voxorb_core::block_ids::{block, is_sapling_block, item};
 use voxorb_core::blocks::{block_def, item_def, ItemStack, ShapeKind};
 use voxorb_core::boats::Boat;
 use voxorb_core::eclipse::Vec3d;
@@ -496,6 +496,7 @@ pub(crate) fn step_simulation_and_interactions(
     {
         let s = &mut *session;
         s.drops.update(&mut s.world, &mut s.player, dt);
+        crate::felling::advance(s, dt);
     }
 
     // A spectator inside solid terrain would see the selection outline
@@ -549,22 +550,35 @@ pub(crate) fn step_simulation_and_interactions(
         mouse_btn.pressed(MouseButton::Left) && block_def(hit.block_id).hard.is_finite()
     });
     if let Some(hit) = mining {
-        if session.player.mode == GameMode::Creative {
-            if mouse_btn.just_pressed(MouseButton::Left) {
-                break_block(&mut session, hit.bx, hit.by, hit.bz, false);
-            }
-        } else {
-            let pos = session.world.canonical_pos(hit.bx, hit.by, hit.bz);
-            if session.player.mining_target != Some(pos) {
-                session.player.mining_target = Some(pos);
-                session.player.mining_progress = 0.0;
-            }
-            let (rate, harvest) = session.player.mining_rate(hit.block_id);
-            session.player.mining_progress += (dt * rate) / block_def(hit.block_id).hard.max(0.05);
-            if session.player.mining_progress >= 1.0 {
+        match session
+            .world
+            .tree_mining_time_factor((hit.bx, hit.by, hit.bz))
+        {
+            None => {
                 session.player.cancel_mining();
-                session.player.consume_held_durability();
-                break_block(&mut session, hit.bx, hit.by, hit.bz, harvest);
+                if mouse_btn.just_pressed(MouseButton::Left) {
+                    ui.status_toast = Some(("请从贴近地面的树干底部砍伐".into(), 1.6));
+                }
+            }
+            Some(_) if session.player.mode == GameMode::Creative => {
+                if mouse_btn.just_pressed(MouseButton::Left) {
+                    break_block(&mut session, hit.bx, hit.by, hit.bz, false);
+                }
+            }
+            Some(factor) => {
+                let pos = session.world.canonical_pos(hit.bx, hit.by, hit.bz);
+                if session.player.mining_target != Some(pos) {
+                    session.player.mining_target = Some(pos);
+                    session.player.mining_progress = 0.0;
+                }
+                let (rate, harvest) = session.player.mining_rate(hit.block_id);
+                let duration = block_def(hit.block_id).hard.max(0.05) * factor;
+                session.player.mining_progress += dt * rate / duration;
+                if session.player.mining_progress >= 1.0 {
+                    session.player.cancel_mining();
+                    session.player.consume_held_durability();
+                    break_block(&mut session, hit.bx, hit.by, hit.bz, harvest);
+                }
             }
         }
     } else {
@@ -692,10 +706,36 @@ pub(crate) fn step_simulation_and_interactions(
                 }
             }
 
+            let pos = (hit.bx, hit.by, hit.bz);
+            let fertilized = if held == Some(item::BONE_MEAL) {
+                session.world.tree_growth(pos).map(|tree| tree.stage)
+            } else {
+                None
+            };
             let changed = {
                 let s = &mut *session;
                 s.player.interact_or_place(&mut s.world, hit, sneak)
             };
+            if let Some(before) = fertilized {
+                if !changed {
+                    ui.status_toast = Some(("生长受阻，请检查土壤和空间".into(), 1.6));
+                    return;
+                }
+                if session
+                    .world
+                    .tree_growth(pos)
+                    .is_some_and(|tree| tree.stage == before)
+                {
+                    ui.status_toast = Some(("这次骨粉未能催长".into(), 1.2));
+                    return;
+                }
+                let message = if !before.grows_naturally() {
+                    "催长成功，已长成巨树"
+                } else {
+                    "催长成功"
+                };
+                ui.status_toast = Some((message.into(), 1.5));
+            }
             if changed {
                 let sim_ms = session.sim_ms;
                 let s = &mut *session;
@@ -732,6 +772,13 @@ pub(crate) fn break_block(session: &mut GameSession, bx: i32, by: i32, bz: i32, 
     if id == block::AIR {
         return;
     }
+    if voxorb_core::block_ids::is_log_block(id) && session.world.tree_part((bx, by, bz)).is_some() {
+        if let Some(tree) = session.world.fell_tree((bx, by, bz), session.sim_ms as i32) {
+            crate::felling::start(session, tree, harvest);
+            resolve_detached(session);
+        }
+        return;
+    }
     // Breaking either door half removes the base. The top detaches without extra loot.
     let by = if block_def(id).shape == Some(ShapeKind::Door)
         && session.world.get_meta(bx, by, bz) & 8 != 0
@@ -756,9 +803,21 @@ pub(crate) fn break_block(session: &mut GameSession, bx: i32, by: i32, bz: i32, 
         .on_block_change(&mut session.world, bx, by, bz, session.sim_ms);
     resolve_detached(session);
     if harvest {
-        session
-            .drops
-            .block_loot((bx, by, bz), id, meta, session.sim_ms);
+        // Cutting a planted sapling yields a stick. Losing its soil or being
+        // washed away still returns the intact plant via resolve_detached.
+        if is_sapling_block(id) {
+            session.drops.spawn_drop(
+                bx as f32 + 0.5,
+                by as f32 + 0.3,
+                bz as f32 + 0.5,
+                item::STICK,
+                1,
+            );
+        } else {
+            session
+                .drops
+                .block_loot((bx, by, bz), id, meta, session.sim_ms);
+        }
     }
 }
 

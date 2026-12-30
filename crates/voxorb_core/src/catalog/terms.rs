@@ -5,6 +5,7 @@ pub(super) fn aliases(id: u16) -> &'static str {
     match id {
         n if n == block::GRASS as u16 => "草地 草",
         n if n == block::DIRT as u16 => "土 泥",
+        n if n == block::ROOTED_DIRT as u16 => "树根 根系 泥土",
         n if n == block::STONE as u16 => "石头 岩石",
         n if n == block::COBBLE as u16 => "石头 圆石",
         n if n == block::LOG as u16 => "木头 树干 原木",

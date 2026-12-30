@@ -74,6 +74,10 @@ impl From<WebSurface> for SurfaceSave {
                 .collect(),
             boats: raw.boats,
             persistent_leaves: raw.persistent_leaves,
+            planted: Vec::new(),
+            growing: Vec::new(),
+            bone_meal_uses: 0,
+            forest: Vec::new(),
             player: raw.player,
             map_marker: None,
         }

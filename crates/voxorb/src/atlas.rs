@@ -216,6 +216,33 @@ mod tests {
     }
 
     #[test]
+    fn planted_saplings_stand_above_tall_grass() {
+        use voxorb_core::{
+            block_ids::{block, SAPLING_BLOCKS},
+            blocks::block_def,
+        };
+        let pixels = block_pixels();
+        let height = |id: u8| {
+            let x = id as usize % ATLAS_TILES_X * TILE_PX;
+            let y = id as usize / ATLAS_TILES_X * TILE_PX;
+            let first = (0..TILE_PX)
+                .find(|&dy| {
+                    let row = (y + dy) * ATLAS_WIDTH + x;
+                    (row..row + TILE_PX).any(|i| pixels[i * 4 + 3] >= 128)
+                })
+                .unwrap();
+            block_def(id).cross_height * (TILE_PX - first) as f32 / TILE_PX as f32
+        };
+        let grass = height(block::TALL_GRASS);
+        for id in SAPLING_BLOCKS {
+            assert!(
+                height(id) > grass && (0.8..=1.0).contains(&height(id)),
+                "sapling {id}"
+            );
+        }
+    }
+
+    #[test]
     fn hand_silhouettes_and_block_textures_are_nonempty() {
         let icons = hand_pixels();
         let blocks = block_pixels();

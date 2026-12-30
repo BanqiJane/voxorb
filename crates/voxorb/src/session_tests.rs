@@ -1163,3 +1163,82 @@ fn boosted_forward_approach_cannot_skip_the_transition() {
     assert!(game.player.vy < -120.);
     assert!(approach_frames >= 5);
 }
+
+#[test]
+fn only_the_trunk_base_starts_a_fall_and_landing_pays_once() {
+    use crate::{felling::advance, input_sim::break_block};
+    let file = Scratch::new("falling-tree");
+    let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
+    game.world.ensure_chunk(0, 0);
+    let mut yields = std::collections::HashSet::new();
+    for tick in 0..9 {
+        game.sim_ms = tick * 173;
+        game.world.set_block(8, 199, 8, block::DIRT, 0);
+        game.world.set_block(8, 200, 8, block::BIRCH_SAPLING, 0);
+        for _ in 0..3 {
+            assert!(game.world.grow_sapling((8, 200, 8), 35));
+        }
+        break_block(&mut game, 8, 202, 8, true);
+        assert_eq!(game.world.get_block(8, 202, 8), block::BIRCH_LOG);
+        assert!(game.falling_trees.is_empty());
+        let harvest = tick != 0;
+        break_block(&mut game, 8, 200, 8, harvest);
+        assert_eq!(game.world.get_block(8, 202, 8), block::AIR);
+        assert_eq!(game.falling_trees.len(), 1);
+        advance(&mut game, 0.6);
+        if tick == 1 {
+            game.save(&settings, &UiState::default()).unwrap();
+            let (mut resumed, _) = GameSession::bootstrap(&file.options()).unwrap();
+            resumed.world.ensure_chunk(0, 0);
+            assert_eq!(resumed.world.get_block(8, 200, 8), block::AIR);
+            assert!(resumed.falling_trees.is_empty());
+            for id in [block::BIRCH_LOG as u16, item::STICK] {
+                assert_eq!(resumed.drops.drops.iter().filter(|d| d.id == id).count(), 1);
+            }
+        }
+        assert!(game.drops.drops.is_empty());
+        advance(&mut game, 2.5);
+        advance(&mut game, 2.5);
+        assert!(game.falling_trees.is_empty());
+        if harvest {
+            let amount = |id| {
+                let mut drops = game.drops.drops.iter().filter(|d| d.id == id);
+                let n = drops.next().unwrap().count;
+                assert!(n > 0 && drops.next().is_none());
+                n
+            };
+            yields.insert((amount(block::BIRCH_LOG as u16), amount(item::STICK)));
+        } else {
+            assert!(game.drops.drops.is_empty());
+        }
+        game.drops.drops.clear();
+    }
+    assert!(yields.len() > 1);
+    game.world.set_block(8, 202, 8, block::BIRCH_LOG, 0);
+    break_block(&mut game, 8, 202, 8, true);
+    assert!(game.falling_trees.is_empty());
+    assert_eq!(game.drops.drops[0].count, 1);
+}
+
+#[test]
+fn harvesting_a_sapling_or_a_young_tree_only_gives_sticks() {
+    use crate::{felling::advance, input_sim::break_block};
+    let file = Scratch::new("cut-sapling");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    game.world.ensure_chunk(0, 0);
+    game.world.set_block(8, 199, 8, block::DIRT, 0);
+    for id in voxorb_core::block_ids::SAPLING_BLOCKS {
+        game.world.set_block(8, 200, 8, id, 0);
+        break_block(&mut game, 8, 200, 8, true);
+        assert_eq!(game.drops.drops.len(), 1);
+        let drop = game.drops.drops.pop().unwrap();
+        assert_eq!((drop.id, drop.count), (item::STICK, 1));
+    }
+    game.world.set_block(8, 200, 8, block::ACACIA_SAPLING, 0);
+    assert!(game.world.grow_sapling((8, 200, 8), 35));
+    break_block(&mut game, 8, 200, 8, true);
+    assert!(game.drops.drops.is_empty());
+    advance(&mut game, 3.);
+    assert_eq!(game.drops.drops.len(), 1);
+    assert_eq!(game.drops.drops[0].id, item::STICK);
+}

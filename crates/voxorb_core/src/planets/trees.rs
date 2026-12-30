@@ -2,12 +2,54 @@
 //! Each four-block cell proposes one root. A larger (priority, x, z) wins when
 //! crowns overlap, so the result never depends on the order of chunk generation.
 use super::{smooth01, PlanetTerrain, PlanetType};
-use crate::block_ids::TreeSpeciesId;
+use crate::block_ids::{
+    block, is_plant_block, is_tree_soil_block, leaves_to_sapling, TreeSpeciesId,
+};
+use crate::growth::{GrowingTree, TreeStage};
 use crate::noise::hash2;
 use crate::surface_topology::surface_block;
-use crate::terrain_common::{
-    build_tree_cells, pick_poplar_leaves, tree_species_spec, write_tree_to_chunk, CHUNK, HEIGHT,
+use crate::terrain_common::{pick_poplar_leaves, tree_species_spec, CHUNK, HEIGHT};
+use crate::world::BlockPos;
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
 };
+
+use crate::trees::{tree_at_stage, GeneratedChunk, REACH};
+
+/// Cloned terrain workers and the distant renderer see stage changes without
+/// copying a planet's worth of edited leaf cells into every generation job.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ForestProgress(Arc<RwLock<HashMap<BlockPos, TreeStage>>>);
+
+impl ForestProgress {
+    pub(crate) fn record(&self, base: BlockPos, stage: TreeStage) {
+        self.0.write().unwrap().insert(base, stage);
+    }
+
+    pub(crate) fn snapshot(&self) -> Vec<(BlockPos, TreeStage)> {
+        self.0
+            .read()
+            .unwrap()
+            .iter()
+            .map(|(&base, &stage)| (base, stage))
+            .collect()
+    }
+
+    pub(crate) fn restore(&mut self, entries: &[(BlockPos, TreeStage)]) {
+        let records = entries
+            .iter()
+            .copied()
+            .filter(|(_, s)| {
+                matches!(
+                    s,
+                    TreeStage::Young | TreeStage::Branching | TreeStage::Mature
+                )
+            })
+            .collect();
+        self.0 = Arc::new(RwLock::new(records));
+    }
+}
 
 const CELL: i32 = 4;
 const MAX_RADIUS: f64 = 4.8;
@@ -30,9 +72,39 @@ struct Tree {
     species: TreeSpeciesId,
     radius: f64,
     giant: bool,
+    soil: bool,
 }
 
 impl Tree {
+    fn stage(self, terrain: &PlanetTerrain) -> TreeStage {
+        if self.giant {
+            return TreeStage::Giant;
+        }
+        if !self.soil {
+            return TreeStage::Mature;
+        }
+        let (x, z) = (self.root.x, self.root.z);
+        // Keep the spacing reserved for the full crown, even for seedlings.
+        let roll = hash2(x, z, terrain.seed ^ 0x2e45);
+        let stage = if roll < 0.08 {
+            TreeStage::Sapling
+        } else if roll < 0.20 {
+            TreeStage::Young
+        } else if roll < 0.40 {
+            TreeStage::Branching
+        } else {
+            return TreeStage::Mature;
+        };
+        terrain
+            .forest
+            .0
+            .read()
+            .unwrap()
+            .get(&(x, self.ground + 1, z))
+            .copied()
+            .unwrap_or(stage)
+    }
+
     fn trunk_and_leaves(self, seed: i32) -> (i32, u8) {
         let spec = tree_species_spec(self.species);
         let (lo, hi) = if self.giant {
@@ -64,6 +136,8 @@ pub struct DistantTree {
     pub x: i32,
     pub z: i32,
     pub height: i32,
+    pub stage: TreeStage,
+    pub base: crate::world::BlockPos,
     pub radius: f32,
     pub log: u8,
     pub leaves: u8,
@@ -165,6 +239,7 @@ impl PlanetTerrain {
         Some(Tree {
             root,
             ground: col.height,
+            soil: is_tree_soil_block(col.surface_block),
             species,
             radius,
             giant,
@@ -215,11 +290,20 @@ impl PlanetTerrain {
                     continue;
                 };
                 let (height, leaves) = t.trunk_and_leaves(self.seed);
+                let stage = t.stage(self);
+                let (height, radius) = match stage {
+                    TreeStage::Sapling => (0, 0.),
+                    TreeStage::Young => (2, 0.72),
+                    TreeStage::Branching => ((height * 3 / 5).max(2) + 1, 1.4),
+                    _ => (height, t.radius as f32),
+                };
                 trees.push(DistantTree {
+                    stage,
                     x: t.root.local_x,
                     z: t.root.local_z,
                     height,
-                    radius: t.radius as f32,
+                    base: (t.root.x, t.ground + 1, t.root.z),
+                    radius,
                     log: tree_species_spec(t.species).log,
                     leaves,
                 });
@@ -228,9 +312,10 @@ impl PlanetTerrain {
         trees
     }
 
-    pub(super) fn generate_trees(&self, data: &mut [u8], cx: i32, cz: i32) {
+    pub(super) fn generate_trees(&self, data: &mut GeneratedChunk, cx: i32, cz: i32) {
         let (x0, z0) = (cx * CHUNK, cz * CHUNK);
-        let cells = |x: i32| (x - 6).div_euclid(CELL)..=(x + CHUNK + 5).div_euclid(CELL);
+        let cells =
+            |x: i32| (x - REACH).div_euclid(CELL)..=(x + CHUNK + REACH - 1).div_euclid(CELL);
         for gz in cells(z0) {
             for gx in cells(x0) {
                 let Some(t) = self.tree_in_cell(gx, gz) else {
@@ -238,20 +323,37 @@ impl PlanetTerrain {
                 };
                 let r = t.root;
                 let (height, leaves) = t.trunk_and_leaves(self.seed);
-                let mut blocks = build_tree_cells(
-                    t.species,
-                    (r.x, t.ground, r.z),
-                    height,
-                    self.seed,
-                    t.giant,
-                    Some(leaves),
-                );
-                if r.flipped {
-                    for b in &mut blocks {
-                        b.dz = -b.dz;
+                let stage = t.stage(self);
+                let base = (r.x, t.ground + 1, r.z);
+                let (lx, lz) = (r.local_x - x0, r.local_z - z0);
+                let local = (0..CHUNK).contains(&lx) && (0..CHUNK).contains(&lz);
+                let index = (base.1 * 256 + lz * 16 + lx) as usize;
+                if stage == TreeStage::Sapling {
+                    if !local {
+                        continue;
                     }
+                    let cur = data.data[index];
+                    if !matches!(cur, block::AIR | block::SNOW_LAYER) && !is_plant_block(cur) {
+                        continue;
+                    }
+                    data.data[index] = leaves_to_sapling(leaves).unwrap();
+                } else {
+                    let blocks = tree_at_stage(
+                        t.species,
+                        (r.x, t.ground, r.z),
+                        height,
+                        self.seed,
+                        t.giant,
+                        Some(leaves),
+                        stage,
+                    );
+                    data.write_tree((x0, z0), (r.local_x, r.local_z), base, r.flipped, &blocks);
                 }
-                write_tree_to_chunk(data, x0, z0, r.local_x, r.local_z, &blocks);
+                if local && stage.grows_naturally() {
+                    let sapling = leaves_to_sapling(leaves).unwrap();
+                    data.wild
+                        .push((base, GrowingTree::wild(sapling, self.seed, stage)));
+                }
             }
         }
     }

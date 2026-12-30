@@ -1,6 +1,6 @@
 //! Non-full block shapes, meta bit layout, double chest pairing, and AABB collision.
 
-use crate::block_ids::block;
+use crate::block_ids::{block, is_log_block};
 use crate::blocks::{block_def, ShapeKind};
 
 /// 0=North(0,-1), 1=East(+1,0), 2=South(0,+1), 3=West(-1,0)
@@ -31,6 +31,27 @@ impl ShapeBox {
         }
     }
 
+    pub(crate) fn intersects_ray(&self, origin: [f32; 3], dir: [f32; 3], max_dist: f32) -> bool {
+        let mut near = 0.0_f32;
+        let mut far = max_dist;
+        for (i, (min, max)) in [(self.x0, self.x1), (self.y0, self.y1), (self.z0, self.z1)]
+            .into_iter()
+            .enumerate()
+        {
+            if dir[i].abs() < 1e-8 {
+                if !(min..=max).contains(&origin[i]) {
+                    return false;
+                }
+            } else {
+                let a = (min - origin[i]) / dir[i];
+                let b = (max - origin[i]) / dir[i];
+                near = near.max(a.min(b));
+                far = far.min(a.max(b));
+            }
+        }
+        near <= far
+    }
+
     pub const fn with_skip(mut self, face_idx: u8) -> Self {
         self.skip_mask |= 1 << face_idx;
         self
@@ -51,6 +72,9 @@ pub struct ChestPair {
 pub trait BlockAccess {
     fn get_block(&self, x: i32, y: i32, z: i32) -> u8;
     fn get_meta(&self, x: i32, y: i32, z: i32) -> u8;
+    fn wood_bounds(&self, _x: i32, _y: i32, _z: i32) -> Option<ShapeBox> {
+        None
+    }
     fn surface_size(&self) -> Option<i32> {
         None
     }
@@ -471,28 +495,30 @@ pub fn aabb_blocked<W: BlockAccess + ?Sized>(
                 if !def.solid {
                     continue;
                 }
+                let intersects = |b: ShapeBox| {
+                    max_x > x as f32 + b.x0 + eps
+                        && min_x < x as f32 + b.x1 - eps
+                        && max_y > y as f32 + b.y0 + eps
+                        && min_y < y as f32 + b.y1 - eps
+                        && max_z > z as f32 + b.z0 + eps
+                        && min_z < z as f32 + b.z1 - eps
+                };
                 if def.shape.is_none() {
-                    if max_x > x as f32 + eps
-                        && min_x < (x + 1) as f32 - eps
-                        && max_y > y as f32 + eps
-                        && min_y < (y + 1) as f32 - eps
-                        && max_z > z as f32 + eps
-                        && min_z < (z + 1) as f32 - eps
-                    {
+                    let wood = if is_log_block(id) {
+                        world.wood_bounds(x, y, z)
+                    } else {
+                        None
+                    };
+                    if intersects(wood.unwrap_or(ShapeBox::new(0., 0., 0., 1., 1., 1.))) {
                         return true;
                     }
                 } else {
                     let meta = world.get_meta(x, y, z);
-                    for b in get_collision_boxes(id, meta, Some(world), x, y, z) {
-                        if max_x > x as f32 + b.x0 + eps
-                            && min_x < x as f32 + b.x1 - eps
-                            && max_y > y as f32 + b.y0 + eps
-                            && min_y < y as f32 + b.y1 - eps
-                            && max_z > z as f32 + b.z0 + eps
-                            && min_z < z as f32 + b.z1 - eps
-                        {
-                            return true;
-                        }
+                    if get_collision_boxes(id, meta, Some(world), x, y, z)
+                        .into_iter()
+                        .any(intersects)
+                    {
+                        return true;
                     }
                 }
             }
