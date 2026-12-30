@@ -121,7 +121,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let dry = pbr.material.base_color;
         let film = mix(dry.rgb * 0.72, vec3<f32>(0.79, 0.86, 0.94), terrain.wetness.y);
         pbr.material.base_color = vec4<f32>(mix(dry.rgb, film, wet * dry.a), dry.a);
-        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.28, wet * (1.0 - terrain.wetness.y));
+        // Wind-rippled water scatters the sun's reflection during a downpour.
+        let roughness = 0.28 + 0.38 * terrain.wetness.w * (1.0 - dry.a);
+        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, roughness, wet * (1.0 - terrain.wetness.y));
     }
     let base = pbr.material.base_color.rgb;
     let solar = apply_pbr_lighting(pbr);

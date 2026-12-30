@@ -2,7 +2,7 @@
 //! A body-fixed, wind-advected density field shared by the surface, the
 //! atmosphere shell and both shadow receivers. All distances are in blocks.
 use crate::state::{GameSession, GameSettings};
-use crate::weather::Regime;
+use crate::weather::{cyclones, Regime};
 use bevy::{
     asset::load_internal_asset,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
@@ -130,6 +130,12 @@ pub struct CloudField {
     pub genera: Vec4,
     pub shell: Vec4,
     pub samples: Vec4,
+    pub climate: Vec4,
+    pub centers: [Vec4; cyclones::COUNT],
+    pub spin: [Vec4; cyclones::COUNT],
+    pub core: [Vec4; 2],
+    pub pattern: [Vec4; 2],
+    pub wind_radii: Vec4,
 }
 
 fn vec3(v: Vec3d) -> Vec3 {
@@ -147,6 +153,10 @@ impl CloudField {
         );
         let eye = s.player.eye_y();
         let mut field = Self::new(body, settings, s.simulation_seconds, eye, s.weather.regime);
+        field.set_cyclones(
+            &s.cyclone_basins
+                .at(body, s.simulation_seconds, s.weather_mode),
+        );
         field.genera.w = s.weather.flash;
         // Match the longitude scale of terrain.wgsl. When the terrain bends
         // into the globe the view rays themselves are already in that frame.
@@ -155,6 +165,22 @@ impl CloudField {
         let scale = 1. + (2. * cos_lat - 1.) * flat * smooth_band(cos_lat, 0.5, 0.6);
         field.basis *= Mat3::from_cols(vec3(f.east) * scale as f32, vec3(f.normal), vec3(f.south));
         field
+    }
+
+    // Pack centres in the same wind-advected frame as cloud noise, before
+    // the caller composes the surface or weather chart basis.
+    pub fn set_cyclones(&mut self, storms: &cyclones::Cyclones) {
+        for (i, storm) in storms.iter().enumerate() {
+            self.centers[i] = (self.basis * storm.center).extend(storm.radius);
+            let p = storm.structure;
+            self.spin[i] = Vec4::new(storm.strength, storm.phase, storm.center.z.signum(), p.seed);
+            if i < self.core.len() {
+                self.core[i] = Vec4::new(p.eye_radius, p.opening, p.shield, p.replacement);
+                self.pattern[i] = Vec4::new(p.winding, p.bands, p.shear, p.heading);
+                self.wind_radii[2 * i] = p.wind_radius;
+                self.wind_radii[2 * i + 1] = p.outer_radius;
+            }
+        }
     }
 
     pub fn new(
@@ -208,6 +234,12 @@ impl CloudField {
                 },
                 settings.brightness,
             ),
+            climate: Vec4::new(regime.maritime as u8 as f32, 0., 0., 0.),
+            centers: default(),
+            spin: default(),
+            core: default(),
+            pattern: default(),
+            wind_radii: default(),
         }
     }
 }

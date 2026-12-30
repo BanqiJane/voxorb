@@ -16,7 +16,7 @@ use bevy_egui::egui::{
 use voxorb_core::block_ids::item;
 
 const PANEL: Color32 = Color32::from_rgb(22, 42, 60);
-const SKY: [Sky; 8] = [
+const SKY: [Sky; 11] = [
     Sky::Clear,
     Sky::Fair,
     Sky::Cloudy,
@@ -25,6 +25,9 @@ const SKY: [Sky; 8] = [
     Sky::Rain,
     Sky::Storm,
     Sky::Snow,
+    Sky::Downpour,
+    Sky::TropicalCyclone,
+    Sky::TemperateCyclone,
 ];
 
 fn color(sky: Sky) -> Color32 {
@@ -37,11 +40,18 @@ fn color(sky: Sky) -> Color32 {
         Sky::Rain => Color32::from_rgb(61, 150, 255),
         Sky::Storm => Color32::from_rgb(193, 142, 255),
         Sky::Snow => Color32::from_rgb(229, 250, 255),
+        Sky::Downpour => Color32::from_rgb(48, 103, 232),
+        Sky::TropicalCyclone => Color32::from_rgb(255, 98, 86),
+        Sky::TemperateCyclone => Color32::from_rgb(255, 164, 74),
     }
 }
 
 fn description(c: Conditions) -> String {
-    if c.sky() == Sky::Clear {
+    if c.regime.cyclone.eye {
+        "热带气旋 · 风眼".to_owned()
+    } else if let Some(stage) = c.regime.cyclone.stage {
+        format!("热带气旋 · {}", stage.name())
+    } else if c.sky() == Sky::Clear {
         "晴空".to_owned()
     } else {
         format!("{} · {}", c.label(), c.regime.dominant().name())
@@ -158,7 +168,7 @@ impl Tablet {
                     ui.painter(),
                     pos2(right, legend.y),
                     Align2::RIGHT_CENTER,
-                    "每格 24 小时  ·  色带从左到右显示天气变化",
+                    "每格 24 小时",
                     13. * s,
                     MUTED,
                 );
@@ -179,7 +189,9 @@ fn current(p: &Painter, f: &Forecast, mode: WeatherMode, area: Rect, s: f32) {
         Rect::from_center_size(at(55., 0.), vec2(80., 80.) * s),
     );
     label(p, at(110., -13.), c.label(), 27. * s, TEXT);
-    let cloud = if c.sky() == Sky::Clear {
+    let cloud = if let Some(stage) = c.regime.cyclone.stage {
+        stage.name()
+    } else if c.sky() == Sky::Clear {
         "无云"
     } else {
         c.regime.dominant().name()
@@ -261,7 +273,7 @@ fn month(ui: &mut Ui, grid: Rect, f: &Forecast, day: &mut usize, s: f32) {
     label(
         ui.painter(),
         top + vec2(119. * s, 0.),
-        "点击日期查看分时预报   ·   有降水时优先显示雨雪和雷暴",
+        "点击日期查看分时预报   ·   优先显示气旋和强降水",
         13. * s,
         MUTED,
     );
@@ -325,7 +337,7 @@ fn month(ui: &mut Ui, grid: Rect, f: &Forecast, day: &mut usize, s: f32) {
         } else {
             sky.label()
         };
-        let center = rect.center() + vec2(0., 5. * s);
+        let center = rect.center() + vec2(if name.chars().count() > 3 { -7. } else { 0. }, 5.) * s;
         draw_weather(
             p,
             sky,

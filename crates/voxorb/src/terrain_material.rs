@@ -168,7 +168,7 @@ fn parameters(session: &GameSession, settings: &GameSettings) -> TerrainParams {
             session.weather.precipitation,
             session.weather.snow as u8 as f32,
             session.weather.regime.deck().x,
-            0.,
+            session.weather.downpour(),
         ),
         water: Vec4::new(
             (session.simulation_seconds % (std::f64::consts::TAU * 10.)) as f32,

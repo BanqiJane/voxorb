@@ -188,6 +188,7 @@ pub struct PlanetConfig {
     pub sea_level: i32,
     pub atmosphere: AtmosphereConfig,
     pub fauna_density: f64,
+    /// Set from the body's habitable-zone membership by the galaxy generator.
     pub allow_life: bool,
 }
 
@@ -754,6 +755,7 @@ pub struct PlanetTerrain {
     wind_x: f64,
     wind_z: f64,
     pub desert_has_life: bool,
+    pub has_aquatic_life: bool,
     pub waterfalls: Vec<WaterfallSite>,
     pub(crate) forest: trees::ForestProgress,
 }
@@ -762,6 +764,15 @@ impl PlanetTerrain {
     pub fn new(seed: i32, config: PlanetConfig, surface_size: Option<i32>) -> Self {
         let wind_angle = hash2(21, 9, seed) * TAU;
         let desert_has_life = config.allow_life && hash2(17, -11, seed ^ 0x56ac) < 0.02;
+        // One stable roll per body, shared by seafloor growth and wild spawns.
+        let has_aquatic_life = match config.planet_type {
+            PlanetType::Life => true,
+            PlanetType::Ocean => {
+                let chance = if config.allow_life { 0.30 } else { 0.000_004 };
+                hash2(31, -17, seed ^ 0x6f63_6561) < chance
+            }
+            _ => false,
+        };
         let half_size = surface_size.map(|s| s / 2).unwrap_or(i32::MAX / 2);
         let seam_width = surface_size
             .map(|s| (s as f64 / 8.0).min(64.0))
@@ -789,6 +800,7 @@ impl PlanetTerrain {
             wind_x: wind_angle.cos() * 0.032,
             wind_z: wind_angle.sin() * 0.032,
             desert_has_life,
+            has_aquatic_life,
             waterfalls: Vec::new(),
             forest: Default::default(),
         };

@@ -189,6 +189,8 @@ pub(super) fn render(
         GraphicsQuality::Medium => (2350, 14.),
         GraphicsQuality::High => (3900, 17.),
     };
+    let downpour = weather.downpour();
+    let count = count + (count as f32 * 0.88 * downpour) as i32;
     let tint = if snow {
         Vec3::new(0.94, 0.97, 1.)
     } else {
@@ -210,7 +212,15 @@ pub(super) fn render(
             continue;
         }
         let gust = (time * 1.7 + rand(3) as f64 * 6.).sin() as f32;
-        let pos = Vec2::new(rand(4), rand(5)) * 2. * radius + drift + wind * gust * 0.36;
+        let mut motion = drift + wind * gust * 0.36;
+        if !snow {
+            // Advect along the streak as it falls. Reset the displacement
+            // above the camera where the drop has already faded out.
+            let flight = (eye.y + 12. - y) / speed as f32;
+            let driven = wind * (flight + gust * 0.045);
+            motion = motion.lerp(driven, weather.regime.cyclone.weight);
+        }
+        let pos = Vec2::new(rand(4), rand(5)) * 2. * radius + motion;
         let dx = (pos.x - eye.x + radius).rem_euclid(2. * radius) - radius;
         let dz = (pos.y - eye.z + radius).rem_euclid(2. * radius) - radius;
         let distance = dx.hypot(dz);
@@ -243,7 +253,9 @@ pub(super) fn render(
             let trail = Vec3::new(-wind.x, speed as f32, -wind.y)
                 * (0.013 + 0.008 * rand(6))
                 * (distance * 0.36).min(1.);
-            batch.quad(p, p + trail, right * 0.014, tint.extend(alpha * 0.62));
+            let opacity = 0.62 + 0.22 * downpour;
+            let width = 0.014 + 0.006 * downpour * rand(7);
+            batch.quad(p, p + trail, right * width, tint.extend(alpha * opacity));
             if y - floor < 0.85 {
                 let hit = Vec3::new(p.x, floor + 0.025, p.z);
                 batch.quad(

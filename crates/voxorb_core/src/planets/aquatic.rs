@@ -91,10 +91,7 @@ impl PlanetTerrain {
     }
 
     pub(super) fn aquatic_column(&self, data: &mut [u8], x: i32, z: i32, col: &ColumnSample) {
-        if !matches!(
-            self.config.planet_type,
-            PlanetType::Life | PlanetType::Ocean
-        ) {
+        if !self.has_aquatic_life {
             return;
         }
         let Some(body) = col.water_body() else { return };

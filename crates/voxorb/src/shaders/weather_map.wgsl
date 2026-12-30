@@ -56,7 +56,8 @@ fn fragment(in: Vertex) -> @location(0) vec4<f32> {
     // Mesoscale texture from the same advected banks as the visible clouds.
     // Modulate radar returns inside a wet cell only. Neither the cloud mask
     // nor a snow-covered surface can generate precipitation on its own.
-    let banks = weather(n,3000.0,u.field,noise_volume,noise_sampler);
+    let range = select(u.view.y*0.10, 3000.0, u.view.z>0.5);
+    let banks = weather(n,range,u.field,noise_volume,noise_sampler);
     let billows = textureSampleLevel(noise_volume,noise_sampler,
         n*(u.field.shell.x/1720.0) + banks.warp + u.field.seed_cover.xyz,0.0).rg;
     let structure = smoothstep(0.29,0.70,banks.banks + dot(billows-0.5,vec2<f32>(0.37,0.22)));
@@ -64,9 +65,15 @@ fn fragment(in: Vertex) -> @location(0) vec4<f32> {
         // Keep dry terrain visible behind sparse echoes.
         rgb = mix(vec3<f32>(0.034,0.104,0.18), vec3<f32>(0.12,0.21,0.28),land_mask)
             + 0.17*land.rgb + coast*vec3<f32>(0.07,0.15,0.17);
-        let strength = obs.r + obs.g;
+        // Recover the small calm eye within the coarser forecast grid.
+        let strength = mix(obs.r + obs.g,banks.cyclone.y,smoothstep(0.85,1.0,banks.cyclone.x));
         if strength > 0.04 {
-            let backscatter = mix(0.21+0.86*structure,1.0,u.field.weather.w);
+            // Thick upper cloud is nearly opaque even between rain cells.
+            // Retain small-scale returns there without filling in a dry eye.
+            let cells = clamp(0.72 + 0.27*banks.cyclone.z + 0.65*(banks.cyclone.w-0.81)
+                              + dot(billows-0.5,vec2<f32>(1.1,0.63)),0.32,1.28);
+            let natural = mix(0.21+0.86*structure,cells,banks.tropical_weight);
+            let backscatter = mix(natural,1.0,u.field.weather.w);
             let signal = strength*backscatter;
             let rain = echo(signal,obs.g>obs.r);
             rgb = mix(rgb,rain,smoothstep(0.02,0.38,signal)*0.89);
@@ -74,8 +81,7 @@ fn fragment(in: Vertex) -> @location(0) vec4<f32> {
     } else if u.field.seed_cover.w>0.0 {
         // Use the same advected field and resolution-dependent regional banks
         // as the orbital view, sampled vertically with fixed daylight.
-        let range = u.view.y * 0.10;
-        let region = weather(n,range,u.field,noise_volume,noise_sampler);
+        let region = banks;
         let p = n * u.field.shell.x;
         let up = n * u.field.shell.y;
         let low = density(p + up*0.29,0.29,region,u.field,noise_volume,noise_sampler,false);
@@ -86,7 +92,13 @@ fn fragment(in: Vertex) -> @location(0) vec4<f32> {
         let cover = max(sheet,1.0-exp(-1.48*(low+mid+high)-veil));
         let light = 0.64 + 0.14*mid + 0.12*high + 0.08*obs.a + 0.14*structure;
         let white = min(vec3<f32>(1.0),vec3<f32>(light,light+0.035,light+0.09));
-        rgb = mix(rgb,white,cover);
+        let ground = rgb;
+        rgb = mix(ground,white,cover);
+        if region.tropical_weight > 0.0 {
+            let swirl = region.cyclone;
+            let top = min(vec3<f32>(1.0),vec3<f32>(swirl.w) * vec3<f32>(0.99,1.0,1.025));
+            rgb = mix(rgb,mix(ground,top,swirl.z),smoothstep(0.0,0.90,region.tropical_weight));
+        }
     }
     return vec4<f32>(pow(clamp(rgb,vec3<f32>(0.),vec3<f32>(1.)),vec3<f32>(2.2)),1.0);
 }

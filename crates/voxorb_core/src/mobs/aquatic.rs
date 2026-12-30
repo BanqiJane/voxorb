@@ -161,11 +161,14 @@ impl MobManager {
         pz: f32,
         groups: usize,
     ) {
+        if !world.terrain.has_aquatic_life {
+            return;
+        }
         let cfg = &world.terrain.config;
-        let density = match cfg.planet_type {
-            PlanetType::Life => cfg.fauna_density,
-            PlanetType::Ocean => cfg.richness.fauna_density(),
-            _ => return,
+        let density = if cfg.planet_type == PlanetType::Ocean {
+            cfg.richness.fauna_density()
+        } else {
+            cfg.fauna_density
         };
         let cap = (density * 27.).round() as usize;
         let mut count = self

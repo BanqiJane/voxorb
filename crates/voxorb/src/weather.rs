@@ -9,6 +9,7 @@ use voxorb_core::{
     planets::{ClimateZone, ColumnSample, PlanetType},
 };
 
+pub mod cyclones;
 pub mod forecast;
 pub mod maps;
 mod particles;
@@ -148,6 +149,8 @@ pub struct Regime {
     pub from: CloudKind,
     pub to: CloudKind,
     pub blend: f32,
+    pub maritime: bool,
+    pub cyclone: cyclones::Influence,
 }
 
 impl Regime {
@@ -185,7 +188,12 @@ impl Regime {
         // Keep in sync with the regional moisture function in clouds.wgsl.
         let bend = (n.dot(Vec3::new(2.3, 1., -3.)) + phases.y).sin();
         let humidity = (n.dot(Vec3::new(4.4, -1.24, -4.8)) + 0.58 * bend + phases.x).cos();
-        let moisture = smooth_band(humidity as f64, -0.72, 0.12) as f32;
+        let maritime = body.config.planet_type == PlanetType::Ocean;
+        let moisture = if maritime {
+            smooth_band(humidity as f64, -0.998, -0.78)
+        } else {
+            smooth_band(humidity as f64, -0.72, 0.12)
+        } as f32;
 
         // Stratiform frontal passage and convective growth have distinct
         // progressions. The dry fronts above travel at a different rate.
@@ -203,6 +211,22 @@ impl Regime {
             Cumulonimbus,
             Stratocumulus,
         ];
+        // Long rain shields interrupted by convective bursts and short breaks.
+        const OCEAN: [CloudKind; 12] = [
+            Nimbostratus,
+            Cumulonimbus,
+            Nimbostratus,
+            Stratus,
+            Nimbostratus,
+            Cumulonimbus,
+            Cumulonimbus,
+            Stratocumulus,
+            Nimbostratus,
+            Cumulonimbus,
+            Nimbostratus,
+            Altostratus,
+        ];
+        let path = if maritime { &OCEAN } else { &PATH };
         // Vary the speed independently of the 390 s dry front. In particular,
         // a full cycle near 780 s could hide the same genus for many days.
         let period = 44. + 9. * hash3(7, 21, 4, body.seed);
@@ -218,9 +242,28 @@ impl Regime {
             forced: false,
             phases,
             moisture,
-            from: PATH[i],
-            to: PATH[(i + 1) % PATH.len()],
+            from: path[i],
+            to: path[(i + 1) % path.len()],
             blend: smooth_band(cycle.fract(), 0.70, 1.) as f32,
+            maritime,
+            cyclone: default(),
+        }
+    }
+
+    pub fn with_cyclones(mut self, storms: &cyclones::Cyclones, normal: Vec3) -> Self {
+        if self.enabled && !self.forced {
+            self.cyclone = cyclones::influence(storms, normal);
+            let c = self.cyclone;
+            self.moisture = self.moisture.lerp((1.7 * c.rain).min(1.), c.weight);
+        }
+        self
+    }
+
+    fn storm_cloud(self) -> CloudKind {
+        if self.cyclone.kind == cyclones::Kind::Tropical {
+            Cumulonimbus
+        } else {
+            Nimbostratus
         }
     }
 
@@ -230,11 +273,19 @@ impl Regime {
     }
 
     pub fn deck(self) -> Vec3 {
-        self.from.deck().lerp(self.to.deck(), self.blend)
+        let storm = Nimbostratus
+            .deck()
+            .lerp(Cumulonimbus.deck(), self.cyclone.tropical_share);
+        self.from
+            .deck()
+            .lerp(self.to.deck(), self.blend)
+            .lerp(storm, self.cyclone.weight)
     }
 
     pub fn dominant(self) -> CloudKind {
-        if self.blend < 0.5 {
+        if self.cyclone.active() {
+            self.storm_cloud()
+        } else if self.blend < 0.5 {
             self.from
         } else {
             self.to
@@ -275,6 +326,9 @@ pub enum Sky {
     Rain,
     Storm,
     Snow,
+    Downpour,
+    TropicalCyclone,
+    TemperateCyclone,
 }
 
 impl Sky {
@@ -288,17 +342,45 @@ impl Sky {
             Self::Rain => "持续降雨",
             Self::Storm => "雷阵雨",
             Self::Snow => "降雪",
+            Self::Downpour => "暴雨",
+            Self::TropicalCyclone => "热带气旋",
+            Self::TemperateCyclone => "温带气旋",
         }
     }
 
     pub fn wet(self) -> bool {
-        matches!(self, Self::Rain | Self::Storm | Self::Snow)
+        matches!(
+            self,
+            Self::Rain
+                | Self::Storm
+                | Self::Snow
+                | Self::Downpour
+                | Self::TropicalCyclone
+                | Self::TemperateCyclone
+        )
     }
 }
 
 impl Conditions {
+    /// Extra rain curtains and haze in ocean squalls and cyclone rain bands.
+    pub fn downpour(self) -> f32 {
+        if self.snow {
+            return 0.;
+        }
+        let exposure = if self.regime.maritime {
+            1.
+        } else {
+            self.regime.cyclone.weight
+        };
+        exposure * smooth_band(self.precipitation as f64, 0.55, 0.95) as f32
+    }
+
     pub fn label(self) -> &'static str {
-        self.sky().label()
+        if self.regime.cyclone.eye {
+            "气旋风眼"
+        } else {
+            self.sky().label()
+        }
     }
 
     pub fn sky(self) -> Sky {
@@ -306,8 +388,17 @@ impl Conditions {
             return Sky::Clear;
         }
         if self.precipitation > 0.04 {
+            if self.regime.cyclone.active() {
+                return match self.regime.cyclone.kind {
+                    cyclones::Kind::Tropical => Sky::TropicalCyclone,
+                    cyclones::Kind::Temperate => Sky::TemperateCyclone,
+                };
+            }
             if self.snow {
                 return Sky::Snow;
+            }
+            if self.regime.maritime && self.precipitation >= 0.80 {
+                return Sky::Downpour;
             }
             if self.storm > 0.2 {
                 return Sky::Storm;
@@ -328,16 +419,33 @@ impl Conditions {
 
     pub fn at(regime: Regime, time: f64, seed: i32, snow: bool, arid: bool) -> Self {
         let wet = smooth_band(regime.moisture as f64, 0.33, 0.92) as f32;
-        let storm = regime.weight(Cumulonimbus) * wet;
-        let steady = regime.weight(Nimbostratus) * wet;
-        let fog = regime.weight(Stratus) * wet;
-        let overcast =
-            (storm + steady + 0.75 * fog + 0.54 * regime.weight(Altostratus) * wet).min(1.);
-        let precipitation =
-            (storm + 0.72 * steady) * if arid && !regime.forced { 0.12 } else { 1. };
+        let c = regime.cyclone;
+        let background = wet * (1. - c.weight);
+        let thunder = regime.weight(Cumulonimbus) * background;
+        let steady = regime.weight(Nimbostratus) * background;
+        let fog = regime.weight(Stratus) * background;
+        let overcast = (thunder
+            + steady
+            + 0.75 * fog
+            + 0.54 * regime.weight(Altostratus) * background
+            + c.weight * (1.7 * c.rain).min(1.))
+        .min(1.);
+        let steady_rate = if regime.maritime { 0.91 } else { 0.72 };
+        let rain = thunder + steady_rate * steady;
+        let humidity = if arid && !regime.forced { 0.12 } else { 1. };
+        let precipitation = (rain * humidity + c.weight * c.rain).min(1.);
+        let convection = 0.35 + 0.65 * c.tropical_share;
+        let storm = thunder + c.weight * c.rain * convection;
         let wave = |speed: f64| (time * speed + hash3(8, 4, 1, seed) * 6.).sin() as f32;
         let wind = Vec2::new(-1., 0.46 * wave(0.31))
-            * (1.7 + 0.6 * wave(0.63) + storm * (5. + 2.5 * wave(1.8)));
+            * ((1.7 + 0.6 * wave(0.63)) * (1. - c.weight)
+                + thunder * (5. + 2.5 * wave(1.8))
+                + if regime.maritime {
+                    4. * (thunder + steady)
+                } else {
+                    0.
+                })
+            + c.wind * c.weight * (1. + 0.12 * wave(1.8));
         // A single, short flash per strike with irregular spacing.
         let strike = (time / 11.).floor() as i32;
         let age = time.rem_euclid(11.) - 1. - hash3(strike, 33, 8, seed) * 8.;
@@ -408,16 +516,24 @@ impl<'a> LocalWeather<'a> {
         if s.scene != SceneMode::Surface {
             return Conditions::default();
         }
-        conditions_at(&s.current_body, time, self.normal, s.weather_mode, || {
-            *self.frozen.get_or_init(|| {
-                let p = &s.player;
-                frozen(
-                    &s.world
-                        .terrain
-                        .column_at(p.x.floor() as i32, p.z.floor() as i32),
-                )
-            })
-        })
+        let storms = s.cyclone_basins.at(&s.current_body, time, s.weather_mode);
+        conditions_at(
+            &s.current_body,
+            time,
+            self.normal,
+            s.weather_mode,
+            &storms,
+            || {
+                *self.frozen.get_or_init(|| {
+                    let p = &s.player;
+                    frozen(
+                        &s.world
+                            .terrain
+                            .column_at(p.x.floor() as i32, p.z.floor() as i32),
+                    )
+                })
+            },
+        )
     }
 }
 
@@ -426,14 +542,16 @@ fn conditions_at(
     time: f64,
     normal: Vec3,
     mode: WeatherMode,
+    storms: &cyclones::Cyclones,
     ice: impl FnOnce() -> bool,
 ) -> Conditions {
-    let regime = Regime::at(body, time, normal, mode);
+    let regime = Regime::at(body, time, normal, mode).with_cyclones(storms, normal);
     let kind = body.config.planet_type;
     let snow = mode == WeatherMode::Snow
         || kind == PlanetType::Ice
         || (kind == PlanetType::Life
-            && (regime.weight(Nimbostratus) + regime.weight(Cumulonimbus)) > 0.
+            && (regime.weight(Nimbostratus) + regime.weight(Cumulonimbus) + regime.cyclone.weight)
+                > 0.
             && ice());
     Conditions::at(
         regime,

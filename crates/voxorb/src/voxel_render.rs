@@ -487,6 +487,7 @@ pub(super) fn sync_camera_and_lighting(
     let weather = session.weather;
     let below = weather.below(cam_tf.translation.y);
     let storm = below * weather.overcast;
+    let downpour = below * weather.downpour();
     let flash = below * weather.flash;
     let sf = session.sun_factor * settings.brightness;
     view.water_absorption = 0.;
@@ -520,7 +521,7 @@ pub(super) fn sync_camera_and_lighting(
     // Even at a chunk boundary, fog must cover the edge of the voxel data.
     // Blend density instead of distance so large surface radii fade smoothly.
     let cave_end = near - offset_v.xz().abs().max_element();
-    let haze = below * (weather.fog * 0.95 + weather.precipitation * 0.74);
+    let haze = below * (weather.fog * 0.95 + weather.precipitation * 0.74) + 0.21 * downpour;
     let weather_end = far.lerp(26., haze.clamp(0., 1.));
     let end = weather_end
         .recip()
@@ -562,7 +563,11 @@ pub(super) fn sync_camera_and_lighting(
         light.shadows_enabled =
             settings.sun_shadows && sd.y > 0.05 && eye_y < HANDOFF_ALTITUDE - 40.0;
         light.illuminance = if sd.y > 0.0 {
-            22_000.0 * sf * (1. - 0.79 * storm) * (1. - 0.98 * view.water_absorption)
+            22_000.0
+                * sf
+                * (1. - 0.79 * storm)
+                * (1. - 0.92 * downpour)
+                * (1. - 0.98 * view.water_absorption)
         } else {
             0.0
         };

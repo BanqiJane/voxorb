@@ -81,18 +81,26 @@ impl Forecast {
     }
 }
 
-// Feature rain and snow even when brief. Otherwise show the most common sky.
+// Give passing cyclones priority even if it already rained earlier in the day.
 fn outlook(samples: &[Conditions]) -> Sky {
     let mut counts = [0; 8];
     let mut best = Sky::Clear;
+    let severity = |sky| match sky {
+        Sky::TropicalCyclone | Sky::TemperateCyclone => 4,
+        Sky::Downpour => 3,
+        Sky::Storm | Sky::Snow => 2,
+        Sky::Rain => 1,
+        _ => 0,
+    };
     for sample in samples {
         let sky = sample.sky();
-        if matches!(sky, Sky::Storm | Sky::Snow) {
-            return sky;
-        }
-        counts[sky as usize] += 1;
-        if sky == Sky::Rain || (best != Sky::Rain && counts[sky as usize] > counts[best as usize]) {
+        if severity(sky) > severity(best) {
             best = sky;
+        } else if !best.wet() {
+            counts[sky as usize] += 1;
+            if counts[sky as usize] > counts[best as usize] {
+                best = sky;
+            }
         }
     }
     best

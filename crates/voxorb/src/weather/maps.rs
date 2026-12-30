@@ -1,6 +1,6 @@
 //! Off-screen weather charts. Project a north-up, equidistant map around the
 //! observer. The terrain is static, while radar and cloud time advance together.
-use super::{conditions_at, frozen, Conditions, GameSession, Regime, WeatherMode};
+use super::{conditions_at, cyclones, frozen, Conditions, GameSession, Regime, WeatherMode};
 use crate::{
     clouds::{CloudField, CloudImages},
     state::{ActiveModal, GameSettings, UiState},
@@ -79,10 +79,34 @@ impl MapView {
         let chart = self.chart(game);
         let n = chart.normal(chart.basis(), uv);
         let pos = chart.position(n, uv);
-        let c = conditions_at(&game.current_body, self.time, n, game.weather_mode, || {
-            frozen(&game.world.terrain.column_at(pos.x, pos.y))
-        });
+        let storms = game
+            .cyclone_basins
+            .at(&game.current_body, self.time, game.weather_mode);
+        let c = conditions_at(
+            &game.current_body,
+            self.time,
+            n,
+            game.weather_mode,
+            &storms,
+            || frozen(&game.world.terrain.column_at(pos.x, pos.y)),
+        );
         (pos, c)
+    }
+
+    pub fn storm_centers(
+        &self,
+        game: &GameSession,
+    ) -> impl Iterator<Item = (Vec2, cyclones::Cyclone)> {
+        let chart = self.chart(game);
+        game.cyclone_basins
+            .at(&game.current_body, self.time, game.weather_mode)
+            .into_iter()
+            .filter(|c| c.strength > 0.26)
+            .filter_map(move |c| {
+                let pos = chart.position(c.center, Vec2::ZERO);
+                let uv = chart.project(pos.x as f32, pos.y as f32)?;
+                Some((uv, c))
+            })
     }
 }
 
@@ -266,10 +290,11 @@ fn observations(
     body: &CelestialBody,
     time: f64,
     mode: WeatherMode,
+    storms: &cyclones::Cyclones,
 ) -> Image {
     let mut data = Vec::with_capacity(sites.len() * 4);
     for &(n, ice) in sites {
-        let c = conditions_at(body, time, n, mode, || ice);
+        let c = conditions_at(body, time, n, mode, storms, || ice);
         let strength = if c.sky().wet() {
             (255. * c.precipitation).round() as u8
         } else {
@@ -448,8 +473,10 @@ fn update(
     }
     let body = &game.current_body;
     let basis = chart.basis();
-    let regime = Regime::at(body, time, basis.y_axis, mode);
+    let storms = game.cyclone_basins.at(body, time, mode);
+    let regime = Regime::at(body, time, basis.y_axis, mode).with_cyclones(&storms, basis.y_axis);
     let mut field = CloudField::new(body, &settings, time, 300., regime);
+    field.set_cyclones(&storms);
     field.basis *= basis;
     let mat = materials.get_mut(&map.material).unwrap();
     mat.field = field;
@@ -459,7 +486,7 @@ fn update(
         (view.layer == Layer::Radar) as u8 as f32,
         ASPECT,
     );
-    mat.weather = images.add(observations(&cache.sites, body, time, mode));
+    mat.weather = images.add(observations(&cache.sites, body, time, mode, &storms));
     view.texture = Some(map.texture);
     cache.last = Some((view.layer, mode, time));
 }

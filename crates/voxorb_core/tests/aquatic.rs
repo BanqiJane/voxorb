@@ -2,7 +2,7 @@ use voxorb_core::{
     block_ids::{block, is_water, item, waterlogged},
     galaxy::Galaxy,
     mobs::{mob_spec, FishSpecies, MobKind, MobManager, TADPOLE_GROWTH_SECONDS},
-    planets::{ClimateZone, PlanetTerrain, WaterBody},
+    planets::{create_planet, ClimateZone, PlanetTerrain, PlanetType, Richness, WaterBody},
     player::{MoveInput, PlayerState, SwimMode},
     shapes::BlockAccess,
     terrain_common::CHUNK_VOLUME,
@@ -310,13 +310,76 @@ fn marine_animals_spawn_in_suitable_water_and_respect_the_setting() {
 }
 
 #[test]
+fn ocean_life_roll_uses_the_habitable_zone_and_body_seed() {
+    // Body seeds on either side of the 30% and 0.0004% thresholds.
+    let mut config = create_planet(PlanetType::Ocean, Richness::Normal, None);
+    for (in_zone, seed, expected) in [
+        (true, 1_498_651, true),
+        (true, 776_996, false),
+        (false, 944_701, true),
+        (false, 1_201_641, false),
+    ] {
+        config.allow_life = in_zone;
+        assert_eq!(
+            PlanetTerrain::new(seed, config, None).has_aquatic_life,
+            expected
+        );
+    }
+
+    for (seed, expected) in [(12345, false), (42, true)] {
+        let g = Galaxy::new(seed);
+        let b = g.home_system().find_body("p3").unwrap();
+        assert!(b.in_habitable_zone);
+        let t = PlanetTerrain::new(b.seed, b.config, Some(b.size_blocks));
+        assert_eq!(t.has_aquatic_life, expected);
+    }
+}
+
+#[test]
+fn ocean_life_controls_reefs_and_wild_spawns_together() {
+    // Compare identical shallow water with and without a native ecosystem.
+    let mut config = create_planet(PlanetType::Ocean, Richness::Normal, None);
+    for living in [false, true] {
+        config.allow_life = living;
+        let mut world = World::new(PlanetTerrain::new(12345, config, Some(153_600)));
+        for cx in 2..=4 {
+            world.ensure_chunk(cx, 0);
+            let data = &world.chunks[&(cx, 0)].data;
+            if !living {
+                assert!(!data.iter().any(|&id| waterlogged(id)));
+            } else if cx == 3 {
+                for id in [
+                    block::KELP,
+                    block::WATER_GRASS,
+                    block::CORAL,
+                    block::FAN_CORAL,
+                ] {
+                    assert!(data.contains(&id));
+                }
+            }
+        }
+        let sea = config.sea_level;
+        assert_eq!(world.get_block(56, sea, 8), block::WATER);
+        let mut mobs = MobManager::new(33);
+        mobs.initial_spawn(&world, 56., 8.);
+        assert_eq!(mobs.mobs.iter().any(|m| m.kind.is_aquatic()), living);
+        mobs.mobs.clear();
+        let mut p = PlayerState::new([56., sea as f32, 8.]);
+        for _ in 0..16 {
+            mobs.update(&world, &mut p, false, 0.1);
+        }
+        assert_eq!(mobs.mobs.iter().any(|m| m.kind.is_aquatic()), living);
+        if !living {
+            assert!(mobs.release_fish(&world, FishSpecies::Tang, (56, sea, 8)));
+        }
+    }
+}
+
+#[test]
 fn ocean_planets_have_sandy_basins_and_no_land_animals() {
-    use voxorb_core::planets::{create_planet, PlanetTerrain, PlanetType, Richness};
-    let mut world = World::new(PlanetTerrain::new(
-        12345,
-        create_planet(PlanetType::Ocean, Richness::Normal, None),
-        Some(153600),
-    ));
+    let mut config = create_planet(PlanetType::Ocean, Richness::Normal, None);
+    config.allow_life = true;
+    let mut world = World::new(PlanetTerrain::new(12345, config, Some(153600)));
     let mut beds = 0;
     for i in -1..=1 {
         for j in -1..=1 {

@@ -535,7 +535,21 @@ fn draw_hud(
                         if session.current_body.config.atmosphere.has_clouds {
                             let weather = session.weather;
                             let mut text = weather.label().to_owned();
-                            if weather.regime.enabled && weather.regime.moisture >= 0.025 {
+                            if weather.regime.cyclone.active() {
+                                if let Some(stage) = weather.regime.cyclone.stage {
+                                    text.push_str(" · ");
+                                    text.push_str(stage.name());
+                                }
+                                if weather.snow && weather.precipitation > 0.04 {
+                                    text.push_str(" · 降雪");
+                                } else if weather.precipitation >= 0.8 {
+                                    text.push_str(" · 暴雨");
+                                }
+                                text.push_str(&format!(
+                                    " · 风速 {:.1} 格/秒",
+                                    weather.wind.length()
+                                ));
+                            } else if weather.regime.enabled && weather.regime.moisture >= 0.025 {
                                 text.push_str(" · ");
                                 text.push_str(weather.regime.dominant().name());
                             }

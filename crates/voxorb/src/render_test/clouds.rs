@@ -162,6 +162,235 @@ fn weather_app(dir: &std::path::Path) -> App {
 
 #[test]
 #[ignore = "requires a graphics adapter and a desktop session"]
+fn desktop_tropical_clouds() {
+    use bevy::render::camera::RenderTarget;
+    use voxorb_core::{eclipse::Vec3d, planet_frame::surface_coordinates};
+    let dir = output_directory();
+    println!("tropical images {}", dir.display());
+    let mut app = weather_app(&dir);
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    let home = game.galaxy.home_system().clone();
+    let ocean = home.find_body("p3").unwrap().clone();
+    game.land_on_body(home, ocean);
+    game.player.set_mode(GameMode::Spectator);
+    game.player.y = 136.;
+    // Six different storms, then successive snapshots of one southern system.
+    let shots = [
+        (0, 425),
+        (0, 894),
+        (0, 1460),
+        (1, 190),
+        (1, 1682),
+        (1, 6580),
+        (1, 2978),
+        (1, 3012),
+        (1, 3038),
+        (1, 3064),
+        (1, 3090),
+        (1, 3115),
+        (1, 3153),
+        (1, 3177),
+        (1, 3191),
+        (1, 3215),
+        (1, 3270),
+        (1, 3330),
+    ];
+    let mut captures = shots.to_vec();
+    if std::env::var_os("VOXORB_CYCLONE_TIMELAPSE").is_some() {
+        let storm_at = |t| {
+            game.cyclone_basins
+                .at(&game.current_body, t, WeatherMode::Auto)[1]
+        };
+        let seed = storm_at(3153.).structure.seed;
+        for time in (2900..3450).step_by(2) {
+            if !shots.contains(&(1, time)) && storm_at(time as f64).structure.seed == seed {
+                captures.push((1, time));
+            }
+        }
+    }
+    let mut index = 0;
+    let mut frames = 0;
+    app.add_systems(
+        Last,
+        move |mut commands: Commands,
+              out: Res<Output>,
+              mut exit: EventWriter<AppExit>,
+              mut game: ResMut<GameSession>,
+              mut ui: ResMut<UiState>,
+              mut map: ResMut<MapView>,
+              cameras: Query<&Camera>| {
+            frames += 1;
+            if index == captures.len() {
+                if frames == 15 {
+                    exit.send(AppExit::Success);
+                }
+                return;
+            }
+            let (slot, time) = captures[index];
+            let body = &game.current_body;
+            let storm = game.cyclone_basins.at(body, time as f64, WeatherMode::Auto)[slot];
+            let p = storm.center;
+            let (x, z) = surface_coordinates(
+                Vec3d::new(p.x as f64, p.y as f64, p.z as f64),
+                body.size_blocks as f64,
+                None,
+            );
+            game.simulation_seconds = time as f64;
+            game.player.x = x as f32;
+            game.player.z = z as f32;
+            ui.modal = ActiveModal::WeatherForecast;
+            map.zoom = 1;
+            map.layer = Layer::Satellite;
+            assert!(frames < 500);
+            if frames < 18 || map.texture.is_none() || (index == 0 && frames < 85) {
+                return;
+            }
+            let camera = cameras
+                .iter()
+                .find(|c| c.order == -4 && c.is_active)
+                .unwrap();
+            let RenderTarget::Image(target) = &camera.target else {
+                panic!("missing map")
+            };
+            println!("shot {time} {storm:?}");
+            commands
+                .spawn(Screenshot::image(target.clone()))
+                .observe(save_to_disk(out.0.join(format!("storm-{time}.png"))));
+            frames = 0;
+            index += 1;
+        },
+    );
+    assert!(!app.run().is_error());
+    let brightness = |time: i32, half_width: u32| {
+        let img = image::open(dir.join(format!("storm-{time}.png")))
+            .unwrap()
+            .into_rgb8();
+        let x = img.width() / 2 - half_width;
+        let y = img.height() / 2 - half_width;
+        let tile = image::imageops::crop_imm(&img, x, y, 2 * half_width, 2 * half_width);
+        tile.to_image()
+            .pixels()
+            .map(|p| u32::from(p[0]))
+            .sum::<u32>()
+            / (4 * half_width.pow(2))
+    };
+    // In the red channel, clear ocean in the eye is much darker than cloud.
+    // Verify the small eye, the broader annular one, and the same system
+    // opening, clouding over during replacement and reopening wider.
+    for (_, time) in shots {
+        assert!(brightness(time, 65) > 45, "missing cloud field at {time}");
+    }
+    assert!(brightness(894, 16) > brightness(1682, 16) + 60);
+    assert!(brightness(3038, 5) > brightness(3153, 5) + 60);
+    assert!(brightness(3177, 5) > brightness(3153, 5) + 25);
+    assert!(brightness(3153, 12) > brightness(3215, 12) + 30);
+    assert!(brightness(3270, 5) > brightness(3215, 5) + 40);
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and a desktop session"]
+fn desktop_cyclones() {
+    use crate::weather::{local_conditions, Sky};
+    use voxorb_core::{eclipse::Vec3d, planet_frame::surface_coordinates};
+    let dir = output_directory();
+    println!("cyclone images {}", dir.display());
+    let mut app = weather_app(&dir);
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    let home = game.galaxy.home_system().clone();
+    let ocean = home.find_body("p3").unwrap().clone();
+    game.land_on_body(home, ocean);
+    game.player.set_mode(GameMode::Spectator);
+    game.player.y = 126.;
+    game.player.pitch = 0.05;
+    // Find an actual sunlit eyewall, leaving the simulation in automatic mode.
+    let time = (0..9000)
+        .step_by(5)
+        .find(|&sec| {
+            let t = sec as f64;
+            let c = game
+                .cyclone_basins
+                .at(&game.current_body, t, WeatherMode::Auto)[0];
+            if c.strength < 0.99 || c.structure.opening < 0.995 {
+                return false;
+            }
+            let east = Vec3::new(c.center.y, -c.center.x, 0.).normalize();
+            let p = c.center + east * (c.structure.wind_radius * c.radius);
+            let (x, z) = surface_coordinates(
+                Vec3d::new(p.x as f64, p.y as f64, p.z as f64),
+                game.current_body.size_blocks as f64,
+                None,
+            );
+            if game
+                .world
+                .terrain
+                .column_at(x as i32, z as i32)
+                .under_water_depth
+                < 6
+            {
+                return false;
+            }
+            game.player.x = x as f32;
+            game.player.z = z as f32;
+            game.simulation_seconds = t;
+            game.update_astronomy();
+            game.sun_factor > 0.75 && local_conditions(&game).sky() == Sky::TropicalCyclone
+        })
+        .unwrap() as f64;
+    println!("Eyewall at {} {} time {time}", game.player.x, game.player.z);
+    game.player.yaw = std::f32::consts::FRAC_PI_2;
+    let mut frame = 0;
+    app.add_systems(
+        Last,
+        move |mut commands: Commands,
+              out: Res<Output>,
+              mut exit: EventWriter<AppExit>,
+              mut game: ResMut<GameSession>,
+              mut ui: ResMut<UiState>,
+              mut map: ResMut<MapView>| {
+            frame += 1;
+            game.simulation_seconds = time;
+            ui.modal = if frame < 78 {
+                ActiveModal::None
+            } else {
+                ActiveModal::WeatherForecast
+            };
+            let mut capture = |name: &str| {
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(out.0.join(format!("{name}.png"))));
+            };
+            match frame {
+                76 => {
+                    assert_eq!(game.weather.sky(), Sky::TropicalCyclone);
+                    assert!(game.weather.precipitation > 0.95 && game.weather.wind.length() > 25.);
+                    capture("eyewall");
+                }
+                93 => capture("month"),
+                94 => {
+                    map.zoom = 1;
+                    map.layer = Layer::Satellite;
+                }
+                177 => {
+                    assert!(map.texture.is_some());
+                    capture("satellite");
+                }
+                178 => map.layer = Layer::Radar,
+                197 => capture("radar"),
+                215 => {
+                    exit.send(AppExit::Success);
+                }
+                _ => {}
+            }
+        },
+    );
+    assert!(!app.run().is_error());
+    for name in ["eyewall", "month", "satellite", "radar"] {
+        assert!(dir.join(format!("{name}.png")).is_file());
+    }
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and a desktop session"]
 fn desktop_weather() {
     let dir = output_directory();
     println!("weather images {}", dir.display());

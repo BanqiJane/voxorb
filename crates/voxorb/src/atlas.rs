@@ -22,7 +22,7 @@ const TOOL_WIDTH: usize = TOOL_PX * 5;
 const TOOL_HEIGHT: usize = TOOL_PX * 8;
 const WEATHER: &[u8] = include_bytes!("../assets/weather.png");
 const WEATHER_KEY: &str = "voxorb.weather";
-const SYMBOLS: usize = 11;
+const SYMBOLS: usize = 14;
 
 fn decode(bytes: &[u8], width: usize, height: usize) -> Vec<u8> {
     let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
@@ -55,6 +55,13 @@ pub fn load_icons(ctx: &egui::Context) {
 }
 
 pub fn weather_symbol(sky: Sky, hour: usize) -> usize {
+    if matches!(
+        sky,
+        Sky::Downpour | Sky::TropicalCyclone | Sky::TemperateCyclone
+    ) {
+        // Three night variants occupy the slots after the original eight skies.
+        return sky as usize + 3;
+    }
     if !(6..18).contains(&hour) && matches!(sky, Sky::Clear | Sky::Fair | Sky::Cloudy) {
         sky as usize + 8
     } else {

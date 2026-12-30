@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     state::GameSession,
-    weather::{maps::ASPECT, WeatherMode},
+    weather::{cyclones::Kind, maps::ASPECT, WeatherMode},
 };
 use bevy::math::Vec2;
 use bevy_egui::egui::{self, pos2, vec2, Align2, Color32, Pos2, Rect, Stroke, Ui};
@@ -170,7 +170,7 @@ impl Timeline {
             }
         }
         let width = map.span(game.current_body.size_blocks);
-        let uv = draw_map(ui, plot, map, width, s);
+        let uv = draw_map(ui, plot, map, game, width, s);
         let (pos, conditions) = map.inspect(game, uv);
         let p = ui.painter();
         let center = uv == Vec2::splat(0.5);
@@ -217,7 +217,11 @@ impl Timeline {
             p,
             at(80., 189.),
             if conditions.sky().wet() {
-                format!("降水强度 {:.0}%", conditions.precipitation * 100.)
+                format!(
+                    "{}强度 {:.0}%",
+                    if conditions.snow { "降雪" } else { "降雨" },
+                    conditions.precipitation * 100.
+                )
             } else {
                 "无降水".to_owned()
             },
@@ -246,7 +250,7 @@ impl Timeline {
     }
 }
 
-fn draw_map(ui: &Ui, rect: Rect, map: &MapView, width: f32, s: f32) -> Vec2 {
+fn draw_map(ui: &Ui, rect: Rect, map: &MapView, game: &GameSession, width: f32, s: f32) -> Vec2 {
     let p = ui.painter().with_clip_rect(rect);
     p.rect_filled(rect, 0., PANEL);
     if let Some(id) = map.texture {
@@ -308,6 +312,60 @@ fn draw_map(ui: &Ui, rect: Rect, map: &MapView, width: f32, s: f32) -> Vec2 {
                 grid,
             );
         }
+    }
+    for (uv, storm) in map.storm_centers(game) {
+        let kind = storm.kind;
+        let eye = rect.min + vec2(uv.x * rect.width(), uv.y * rect.height());
+        if !rect.contains(eye) {
+            continue;
+        }
+        let color = super::color(match kind {
+            Kind::Tropical => super::Sky::TropicalCyclone,
+            Kind::Temperate => super::Sky::TemperateCyclone,
+        });
+        let side = if eye.x > rect.right() - 155. * s {
+            -1.
+        } else {
+            1.
+        };
+        let offset = vec2(
+            42. * side,
+            if eye.y < rect.top() + 80. * s {
+                53.
+            } else {
+                -53.
+            },
+        ) * s;
+        let tropical = kind == Kind::Tropical;
+        let tag = Rect::from_center_size(
+            eye + offset + vec2(39. * side * s, 0.),
+            vec2(80., if tropical { 42. } else { 23. }) * s,
+        );
+        let leader = [eye + offset.normalized() * 13. * s, eye + offset];
+        p.line_segment(leader, Stroke::new(2.5 * s, Color32::from_black_alpha(160)));
+        p.line_segment(leader, Stroke::new(1.2 * s, color));
+        if !tropical {
+            p.circle_stroke(eye, 6. * s, Stroke::new(2. * s, color));
+        }
+        p.rect_filled(tag, 4., Color32::from_rgb(15, 31, 45));
+        if tropical {
+            text(
+                &p,
+                tag.center() + vec2(0., 9. * s),
+                Align2::CENTER_CENTER,
+                storm.structure.stage.name(),
+                12. * s,
+                TEXT,
+            );
+        }
+        text(
+            &p,
+            tag.center() - vec2(0., if tropical { 9. * s } else { 0. }),
+            Align2::CENTER_CENTER,
+            kind.name(),
+            14. * s,
+            color,
+        );
     }
     let hint = rect.min + vec2(13., 13.) * s;
     p.rect_filled(

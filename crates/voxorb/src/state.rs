@@ -212,6 +212,7 @@ pub struct GameSession {
     pub simulation_seconds: f64,
     pub weather_mode: crate::weather::WeatherMode,
     pub weather: crate::weather::Conditions,
+    pub cyclone_basins: crate::weather::cyclones::Basins,
     pub sim_ms: u64,
     pub sun_dir: Vec3d,
     pub sun_factor: f32,
@@ -345,6 +346,7 @@ impl GameSession {
             current_system,
             current_body,
             scene,
+            cyclone_basins: crate::weather::cyclones::Basins::survey(&world.terrain),
             world,
             prewarm_world: None,
             approach: default(),
@@ -403,7 +405,7 @@ impl GameSession {
         world
     }
 
-    fn owns_surface(&self, system: &StarSystem, body: &CelestialBody) -> bool {
+    pub(crate) fn owns_surface(&self, system: &StarSystem, body: &CelestialBody) -> bool {
         self.surface_id.0 == system.id && self.surface_id.1 == body.id
     }
 
@@ -780,6 +782,7 @@ impl GameSession {
             .take()
             .and_then(|(sid, bid, w)| (sid == system.id && bid == body.id).then_some(w));
         self.world = prewarmed.unwrap_or_else(|| Self::load_world(&body, saved));
+        self.cyclone_basins = crate::weather::cyclones::Basins::survey(&self.world.terrain);
         self.boats = saved.map(|ss| ss.boats.clone()).unwrap_or_default();
         self.surface_id = (system.id.clone(), body.id.clone());
         self.current_system = system;

@@ -84,7 +84,8 @@ struct PlanetMeshEntry {
     body_id: String,
     mesh_entity: Entity,
     planet_mat: Handle<PlanetSurfaceMaterial>,
-    map_job: Option<Task<(Image, Image)>>,
+    map_job: Option<Task<(Image, Image, crate::weather::cyclones::Basins)>>,
+    cyclone_basins: crate::weather::cyclones::Basins,
     detail: DetailPatch,
     atmo_entity: Option<Entity>,
     atmo_mat: Option<Handle<AtmosphereMaterial>>,
@@ -555,11 +556,22 @@ fn spawn_local_system_rig(
             1
         };
         let map_job = AsyncComputeTaskPool::get().spawn(async move {
-            surface_images(
+            let (map, poles) = surface_images(
                 &target,
                 scale * ORBITAL_MAP_WIDTH,
                 scale * ORBITAL_MAP_HEIGHT,
-            )
+            );
+            let basins = if matches!(
+                target.config.planet_type,
+                PlanetType::Ocean | PlanetType::Life
+            ) {
+                let terrain =
+                    PlanetTerrain::new(target.seed, target.config, Some(target.size_blocks));
+                crate::weather::cyclones::Basins::survey(&terrain)
+            } else {
+                default()
+            };
+            (map, poles, basins)
         });
 
         let atmo = &body.config.atmosphere;
@@ -669,6 +681,7 @@ fn spawn_local_system_rig(
             mesh_entity,
             planet_mat: pmat_handle,
             map_job: Some(map_job),
+            cyclone_basins: default(),
             detail: default(),
             atmo_entity,
             atmo_mat,
@@ -819,7 +832,7 @@ fn sync_space_scene_meshes(
         }
 
         for entry in &mut rig.bodies {
-            if let Some((map, poles)) = entry
+            if let Some((map, poles, basins)) = entry
                 .map_job
                 .as_mut()
                 .and_then(|task| block_on(poll_once(task)))
@@ -828,6 +841,7 @@ fn sync_space_scene_meshes(
                     mat.surface_map = images.add(map);
                     mat.polar_map = images.add(poles);
                 }
+                entry.cyclone_basins = basins;
                 entry.map_job = None;
             }
             let Some(body) = sys.find_body(&entry.body_id) else {
@@ -895,8 +909,16 @@ fn sync_space_scene_meshes(
                 default()
             };
             let normal = Vec3::new(eye_local.x as f32, eye_local.y as f32, eye_local.z as f32);
-            let regime = crate::weather::Regime::at(body, sim_t, normal, mode);
-            let clouds = CloudField::new(body, &settings, sim_t, altitude, regime);
+            let basins = if session.owns_surface(&sys, body) {
+                &session.cyclone_basins
+            } else {
+                &entry.cyclone_basins
+            };
+            let storms = basins.at(body, sim_t, mode);
+            let regime = crate::weather::Regime::at(body, sim_t, normal, mode)
+                .with_cyclones(&storms, normal);
+            let mut clouds = CloudField::new(body, &settings, sim_t, altitude, regime);
+            clouds.set_cyclones(&storms);
             if let Some(pmat) = planet_mats.get_mut(&entry.planet_mat) {
                 let reference = session.space.chart_reference(&sys.id, &body.id);
                 entry
