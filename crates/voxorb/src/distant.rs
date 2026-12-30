@@ -11,7 +11,7 @@ use bevy::{
 use std::collections::{HashMap, HashSet};
 use voxorb_core::{
     block_ids::block,
-    leaf_textures::{leaf_cube_uv, leaf_slot_for_block},
+    leaf_textures::leaf_cube_uv,
     planets::{PlanetTerrain, PlanetType},
     terrain_common::CHUNK,
     textures::{block_tile_index, tile_uv, FaceRole},
@@ -331,10 +331,17 @@ fn face(
 }
 
 /// Emit the top and only the exposed portion of each wall.
-fn column(buf: &mut MeshBuffer, p: Vec3, size: f32, id: u8, walls: [f32; 4], leaf: bool) {
+fn column(
+    buf: &mut MeshBuffer,
+    p: Vec3,
+    size: f32,
+    id: u8,
+    walls: [f32; 4],
+    leaf_slot: Option<usize>,
+) {
     let uv = |role| {
-        if leaf {
-            leaf_cube_uv(leaf_slot_for_block(id))
+        if let Some(slot) = leaf_slot {
+            leaf_cube_uv(slot)
         } else {
             tile_uv(block_tile_index(id, role))
         }
@@ -450,7 +457,7 @@ impl Tile {
                 });
                 let c = start + local;
                 let p = Vec3::new(c.x as f32, height as f32 + 0.96, c.y as f32);
-                column(&mut data.opaque, p, size, id, walls, false);
+                column(&mut data.opaque, p, size, id, walls, None);
                 if height < level {
                     let fluid = if lava { block::LAVA } else { block::WATER };
                     let surface = Vec3::new(
@@ -509,7 +516,7 @@ impl Tile {
                         1.0,
                         tree.log,
                         [ground as f32; 4],
-                        false,
+                        None,
                     );
                     let (above, below) = match tree.log {
                         _ if young => (1.0, 0.2),
@@ -525,7 +532,7 @@ impl Tile {
                         2.0 * r,
                         tree.leaves,
                         [top.y - below; 4],
-                        true,
+                        Some(tree.leaf_slot),
                     );
                     if self.step <= 2 && !young {
                         // A second, inset tier breaks up the box silhouette and
@@ -537,7 +544,7 @@ impl Tile {
                             inner * 2.0,
                             tree.leaves,
                             [top.y - below - 0.4; 4],
-                            true,
+                            Some(tree.leaf_slot),
                         );
                     }
                 }

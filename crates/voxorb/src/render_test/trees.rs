@@ -219,7 +219,7 @@ fn desktop_wild_forest() {
     let mut game = app.world_mut().resource_mut::<GameSession>();
     let terrain = forest_terrain();
     let trees: Vec<_> = (-414..=-408)
-        .flat_map(|x| (1452..=1458).map(move |z| (x, z)))
+        .flat_map(|x| (1443..=1449).map(move |z| (x, z)))
         .flat_map(|(x, z)| terrain.distant_trees(x, z))
         .collect();
     // Frame naturally occurring saplings with nearby examples of other ages.

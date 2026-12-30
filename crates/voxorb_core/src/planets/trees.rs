@@ -15,7 +15,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use crate::trees::{tree_at_stage, GeneratedChunk, REACH};
+use crate::trees::{tree_at_stage, Foliage, GeneratedChunk, REACH};
 
 /// Cloned terrain workers and the distant renderer see stage changes without
 /// copying a planet's worth of edited leaf cells into every generation job.
@@ -70,6 +70,7 @@ struct Tree {
     root: Root,
     ground: i32,
     species: TreeSpeciesId,
+    biome: &'static str,
     radius: f64,
     giant: bool,
     soil: bool,
@@ -105,7 +106,7 @@ impl Tree {
             .unwrap_or(stage)
     }
 
-    fn trunk_and_leaves(self, seed: i32) -> (i32, u8) {
+    fn trunk_and_leaves(self, seed: i32) -> (i32, Foliage) {
         let spec = tree_species_spec(self.species);
         let (lo, hi) = if self.giant {
             (spec.giant_min, spec.giant_max)
@@ -119,7 +120,7 @@ impl Tree {
         } else {
             spec.leaves
         };
-        (height, leaves)
+        (height, Foliage::new(leaves, self.biome))
     }
 
     fn center(self) -> (f64, f64) {
@@ -141,6 +142,7 @@ pub struct DistantTree {
     pub radius: f32,
     pub log: u8,
     pub leaves: u8,
+    pub leaf_slot: usize,
 }
 
 fn forest(biome: &str) -> Option<(f64, TreeSpeciesId, TreeSpeciesId)> {
@@ -149,16 +151,16 @@ fn forest(biome: &str) -> Option<(f64, TreeSpeciesId, TreeSpeciesId)> {
         "热带雨林" => (1.35, Jungle, Jungle),
         "热带季雨林" => (0.90, Jungle, Acacia),
         "热带沼泽" => (0.95, Mangrove, Mangrove),
-        "热带草原" => (0.34, Acacia, Acacia),
+        "热带草原" => (0.085, Acacia, Acacia),
         "温带沼泽" => (0.72, Oak, Poplar),
         "温带阔叶林" => (1.0, Oak, Birch),
         "黑森林" => (1.25, DarkOak, Oak),
         "白桦林" => (0.95, Birch, Birch),
         "杨树林" => (0.90, Poplar, Oak),
-        "温带草原" => (0.25, Oak, Poplar),
+        "温带草原" => (0.045, Oak, Poplar),
         "温带荒原" => (0.12, Poplar, Oak),
         "针叶林" => (1.05, Spruce, Pine),
-        "寒带草原" => (0.26, Pine, Spruce),
+        "寒带草原" => (0.035, Pine, Spruce),
         "寒带苔原" => (0.08, Spruce, Spruce),
         "林地" => (1.0, Oak, Oak),
         "草地" => (0.27, Oak, Oak),
@@ -241,6 +243,7 @@ impl PlanetTerrain {
             ground: col.height,
             soil: is_tree_soil_block(col.surface_block),
             species,
+            biome: col.biome_name,
             radius,
             giant,
         })
@@ -289,7 +292,7 @@ impl PlanetTerrain {
                 let Some(t) = self.tree_in_cell(gx, gz) else {
                     continue;
                 };
-                let (height, leaves) = t.trunk_and_leaves(self.seed);
+                let (height, foliage) = t.trunk_and_leaves(self.seed);
                 let stage = t.stage(self);
                 let (height, radius) = match stage {
                     TreeStage::Sapling => (0, 0.),
@@ -303,9 +306,11 @@ impl PlanetTerrain {
                     z: t.root.local_z,
                     height,
                     base: (t.root.x, t.ground + 1, t.root.z),
-                    radius,
+                    // Overlapping foliage should not increase the minimum root spacing.
+                    radius: radius * foliage.width_scale(stage) as f32,
                     log: tree_species_spec(t.species).log,
-                    leaves,
+                    leaves: foliage.id,
+                    leaf_slot: foliage.slot((t.root.x ^ t.root.z) as u32),
                 });
             }
         }
@@ -322,7 +327,7 @@ impl PlanetTerrain {
                     continue;
                 };
                 let r = t.root;
-                let (height, leaves) = t.trunk_and_leaves(self.seed);
+                let (height, foliage) = t.trunk_and_leaves(self.seed);
                 let stage = t.stage(self);
                 let base = (r.x, t.ground + 1, r.z);
                 let (lx, lz) = (r.local_x - x0, r.local_z - z0);
@@ -336,7 +341,7 @@ impl PlanetTerrain {
                     if !matches!(cur, block::AIR | block::SNOW_LAYER) && !is_plant_block(cur) {
                         continue;
                     }
-                    data.data[index] = leaves_to_sapling(leaves).unwrap();
+                    data.data[index] = leaves_to_sapling(foliage.id).unwrap();
                 } else {
                     let blocks = tree_at_stage(
                         t.species,
@@ -344,13 +349,13 @@ impl PlanetTerrain {
                         height,
                         self.seed,
                         t.giant,
-                        Some(leaves),
+                        foliage,
                         stage,
                     );
                     data.write_tree((x0, z0), (r.local_x, r.local_z), base, r.flipped, &blocks);
                 }
                 if local && stage.grows_naturally() {
-                    let sapling = leaves_to_sapling(leaves).unwrap();
+                    let sapling = leaves_to_sapling(foliage.id).unwrap();
                     data.wild
                         .push((base, GrowingTree::wild(sapling, self.seed, stage)));
                 }
@@ -363,6 +368,68 @@ impl PlanetTerrain {
 mod tests {
     use super::*;
     use crate::planets::{create_planet, Richness};
+
+    #[test]
+    fn grasslands_leave_most_chunks_without_a_tree() {
+        let terrain = PlanetTerrain::new(
+            12345,
+            create_planet(PlanetType::Life, Richness::Normal, None),
+            Some(153600),
+        );
+        for (biome, cx, cz) in [
+            ("热带草原", 0, -1),
+            ("温带草原", -241, 1413),
+            ("寒带草原", 367, 3252),
+        ] {
+            let mut sampled = 0;
+            let mut wooded = 0;
+            for x in cx - 4..=cx + 4 {
+                for z in cz - 4..=cz + 4 {
+                    if terrain.column_at(x * CHUNK + 8, z * CHUNK + 8).biome_name == biome {
+                        sampled += 1;
+                        wooded += i32::from(!terrain.distant_trees(x, z).is_empty());
+                    }
+                }
+            }
+            assert!(
+                sampled > 60 && wooded > 0 && wooded * 2 < sampled,
+                "{biome}: {wooded}/{sampled}"
+            );
+        }
+    }
+
+    #[test]
+    fn rainforest_crowns_outgrow_monsoon_crowns_on_the_same_branches() {
+        use crate::trees::TreeKind;
+        let jungle = Foliage::new(block::JUNGLE_LEAVES, "热带雨林");
+        let monsoon = Foliage::new(block::JUNGLE_LEAVES, "热带季雨林");
+        assert_ne!(jungle.slot(0), monsoon.slot(0));
+        for stage in [TreeStage::Branching, TreeStage::Mature, TreeStage::Giant] {
+            let giant = stage == TreeStage::Giant;
+            let crown = |foliage| {
+                let cells = tree_at_stage(
+                    TreeSpeciesId::Jungle,
+                    (8, 110, 8),
+                    if giant { 21 } else { 11 },
+                    12345,
+                    giant,
+                    foliage,
+                    stage,
+                );
+                let wood: Vec<_> = cells
+                    .iter()
+                    .filter(|c| c.kind != TreeKind::Leaf)
+                    .map(|c| (c.dx, c.y, c.dz, c.kind))
+                    .collect();
+                (cells.len() - wood.len(), wood)
+            };
+            let (dense, wood) = crown(jungle);
+            let (regular, other_wood) = crown(monsoon);
+            assert_eq!(wood, other_wood);
+            assert!(dense > regular * 5 / 4, "{stage:?}: {dense} vs {regular}");
+        }
+    }
+
     #[test]
     fn adjacent_chunks_and_mirrored_bands_agree_on_root_spacing() {
         let t = PlanetTerrain::new(

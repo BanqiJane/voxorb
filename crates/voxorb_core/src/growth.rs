@@ -8,7 +8,7 @@ use crate::blocks::BLOCKS;
 use crate::noise::{hash2, hash3_u32};
 use crate::surface_topology::surface_block;
 use crate::terrain_common::{pick_poplar_leaves, tree_species_spec, CHUNK, HEIGHT};
-use crate::trees::{tree_at_stage, TreeCell, TreeKind, TreePart, REACH};
+use crate::trees::{tree_at_stage, Foliage, TreeCell, TreeKind, TreePart, REACH};
 use crate::world::{BlockPos, Chunk, World};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -379,6 +379,7 @@ impl World {
                 })
                 .unwrap_or_else(|| pick_poplar_leaves(hash2(rx, rz, tree.seed ^ 0x4b93)))
         });
+        let foliage = Foliage::at(&self.terrain, base, leaves.unwrap_or(spec.leaves));
         let make = |stage| {
             tree_at_stage(
                 species,
@@ -386,7 +387,7 @@ impl World {
                 height,
                 tree.seed,
                 tree.giant,
-                leaves,
+                foliage,
                 stage,
             )
         };

@@ -15,6 +15,56 @@ pub use felling::FelledTree;
 
 pub(crate) const REACH: i32 = 6;
 
+/// The root's biome determines the entire crown, including overhanging leaves
+/// in other biomes. The block itself stays the same for harvesting and saves.
+#[derive(Clone, Copy)]
+pub(crate) struct Foliage {
+    pub id: u8,
+    rainforest: bool,
+}
+
+impl Foliage {
+    pub fn new(id: u8, biome: &str) -> Self {
+        Self {
+            id,
+            rainforest: id == block::JUNGLE_LEAVES && biome == "热带雨林",
+        }
+    }
+
+    pub fn at(terrain: &crate::planets::PlanetTerrain, (x, _, z): BlockPos, id: u8) -> Self {
+        if id == block::JUNGLE_LEAVES {
+            Self::new(id, terrain.column_at(x, z).biome_name)
+        } else {
+            Self {
+                id,
+                rainforest: false,
+            }
+        }
+    }
+
+    pub fn slot(self, variation: u32) -> usize {
+        use crate::leaf_textures::{leaf_slot_for_block, RAINFOREST_SLOT, RAINFOREST_VARIANTS};
+        if self.rainforest {
+            RAINFOREST_SLOT + variation as usize % RAINFOREST_VARIANTS
+        } else {
+            leaf_slot_for_block(self.id)
+        }
+    }
+
+    pub fn width_scale(self, stage: TreeStage) -> f64 {
+        if !self.rainforest {
+            return 1.0;
+        }
+        match stage {
+            TreeStage::Sapling | TreeStage::Young => 1.0,
+            TreeStage::Branching => 1.5,
+            // Giant boughs already approach the cross-chunk reach limit.
+            TreeStage::Tall | TreeStage::Giant => 1.2,
+            TreeStage::Mature => 1.36,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TreeKind {
     Root,
@@ -220,7 +270,10 @@ pub fn build_tree_cells(
         height,
         seed,
         giant,
-        leaves_override,
+        Foliage {
+            id: leaves_override.unwrap_or_else(|| tree_species_spec(species).leaves),
+            rainforest: false,
+        },
         if giant {
             TreeStage::Giant
         } else {
@@ -237,7 +290,7 @@ pub(crate) fn tree_at_stage(
     adult_height: i32,
     seed: i32,
     giant: bool,
-    leaves_override: Option<u8>,
+    foliage: Foliage,
     stage: TreeStage,
 ) -> Vec<TreeCell> {
     use TreeSpeciesId::*;
@@ -253,7 +306,6 @@ pub(crate) fn tree_at_stage(
     let giant = giant && spec.can_giant;
     let extra = i32::from(giant);
     let top = ground + height + 1;
-    let leaves = leaves_override.unwrap_or(spec.leaves);
     let salt = hash2_u32(x, z, seed) as i32;
     let roll = |n| hash2_u32(n, adult_height, salt) as i32 & 0x7fff;
     let mut cells = Vec::with_capacity(if giant { 480 } else { 128 });
@@ -266,7 +318,7 @@ pub(crate) fn tree_at_stage(
         {
             let id = match kind {
                 TreeKind::Root => block::ROOTED_DIRT,
-                TreeKind::Leaf => leaves,
+                TreeKind::Leaf => foliage.id,
                 _ => spec.log,
             };
             cells.push(TreeCell {
@@ -338,6 +390,11 @@ pub(crate) fn tree_at_stage(
                     },
                 );
                 add(bx, y + 1, bz, TreeKind::Leaf);
+                if foliage.rainforest {
+                    for (ox, oz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        add(bx + ox, y + 1, bz + oz, TreeKind::Leaf);
+                    }
+                }
                 if height >= 3 {
                     add(bx, y + 2, bz, TreeKind::Leaf);
                     if !matches!(species, Poplar | Spruce | Pine) {
@@ -507,7 +564,10 @@ pub(crate) fn tree_at_stage(
             }
         }
     }
+    let width = foliage.width_scale(stage);
+    let thickness = if foliage.rainforest { 1.22 } else { 1.0 };
     for (cx, cy, cz, r, h) in tufts {
+        let (r, h) = (r * width, h * thickness);
         let radius = r.ceil() as i32;
         let half = h.ceil() as i32;
         for dy in -half..=half {

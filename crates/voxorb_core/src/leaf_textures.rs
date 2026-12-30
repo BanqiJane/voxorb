@@ -1,5 +1,5 @@
 //! Better Leaves style procedural pixel-art leaf atlas:
-//! - 16x16 organic cutout leaf cube tiles (4-tier shading + 30-36% light holes) in top-left 128x128 quadrant
+//! - 16x16 organic cutout leaf cube tiles with 4-tier shading in top-left 128x128 quadrant
 //! - 32x32 fluffy crossed leaf fronds (Frond A in top-right 128x128, Frond B in bottom-left 128x128)
 //! - Packed into a 256x256 RGBA8 atlas with top-left origin (`v = 0` top, `v = 1` bottom).
 
@@ -30,6 +30,7 @@ pub struct FrondUv {
 enum LeafStyle {
     Oak,
     Broad,
+    Rainforest,
     Birch,
     Acacia,
     Spruce,
@@ -160,6 +161,11 @@ const LEAF_RECIPES: [LeafRecipe; 11] = [
         bright: [98, 150, 88],
     },
 ];
+
+// Large leaves show repeats easily. Use spare atlas slots for alternate
+// patterns without adding new blocks to the inventory or the main atlas.
+pub(crate) const RAINFOREST_SLOT: usize = LEAF_RECIPES.len();
+pub(crate) const RAINFOREST_VARIANTS: usize = 4;
 
 pub fn leaf_slot_for_block(id: u8) -> usize {
     match id {
@@ -292,6 +298,36 @@ fn stamps_for(style: LeafStyle) -> &'static [&'static [(i32, i32, i32)]] {
                 (1, 0, 0),
                 (0, 1, -1),
                 (1, 1, -1),
+            ],
+        ],
+        LeafStyle::Rainforest => &[
+            &[
+                (-2, -1, 1),
+                (-1, -1, 1),
+                (0, -1, 0),
+                (-2, 0, 0),
+                (-1, 0, 0),
+                (0, 0, 1),
+                (1, 0, 0),
+                (-1, 1, -1),
+                (0, 1, -1),
+                (1, 1, 0),
+                (2, 1, -1),
+                (1, 2, -1),
+            ],
+            &[
+                (0, -2, 1),
+                (1, -2, 1),
+                (-1, -1, 0),
+                (0, -1, 1),
+                (1, -1, 0),
+                (-1, 0, 0),
+                (0, 0, 1),
+                (1, 0, -1),
+                (-2, 1, -1),
+                (-1, 1, 0),
+                (0, 1, -1),
+                (-2, 2, -1),
             ],
         ],
         LeafStyle::Birch => &[
@@ -475,19 +511,11 @@ fn render_cube_leaf_tile(recipe: &LeafRecipe) -> PixelGrid {
     }
 
     let mut opaque = grid.alpha.iter().filter(|&&a| a != 0).count();
-    let target_max = if is_conifer {
-        0.78
-    } else if is_acacia {
-        0.62
-    } else {
-        0.68
-    };
-    let target_min = if is_conifer {
-        0.64
-    } else if is_acacia {
-        0.50
-    } else {
-        0.56
+    let (target_min, target_max) = match recipe.style {
+        LeafStyle::Rainforest => (0.76, 0.84),
+        LeafStyle::Spruce | LeafStyle::Pine => (0.64, 0.78),
+        LeafStyle::Acacia => (0.50, 0.62),
+        _ => (0.56, 0.68),
     };
 
     let mut guard = 0;
@@ -631,7 +659,9 @@ fn render_frond_tile(recipe: &LeafRecipe, variant_seed: u32) -> PixelGrid {
     }
 
     // 4) Central lacy foliage
-    let inner_skip = if is_conifer {
+    let inner_skip = if recipe.style == LeafStyle::Rainforest {
+        0.20
+    } else if is_conifer {
         0.30
     } else if is_acacia {
         0.48
@@ -714,11 +744,20 @@ fn blit_grid(dst: &mut [u8], dst_w: usize, grid: &PixelGrid, dst_x: usize, dst_y
 /// Builds the 256x256 RGBA8 Better Leaves pixel-art atlas (cube faces + Frond A + Frond B).
 pub fn build_leaf_atlas() -> Vec<u8> {
     let mut pixels = vec![0u8; LEAF_ATLAS_SIZE * LEAF_ATLAS_SIZE * 4];
-    for recipe in &LEAF_RECIPES {
+    let jungle = LEAF_RECIPES[leaf_slot_for_block(block::JUNGLE_LEAVES)];
+    let rainforest = (0..RAINFOREST_VARIANTS).map(|i| LeafRecipe {
+        slot: RAINFOREST_SLOT + i,
+        style: LeafStyle::Rainforest,
+        seed: jungle.seed + i as u32 * 137,
+        base: [66, 136, 46],
+        bright: [104, 170, 64],
+        ..jungle
+    });
+    for recipe in LEAF_RECIPES.into_iter().chain(rainforest) {
         let col = recipe.slot % LEAF_COLS;
         let row = recipe.slot / LEAF_COLS;
 
-        let cube = render_cube_leaf_tile(recipe);
+        let cube = render_cube_leaf_tile(&recipe);
         blit_grid(
             &mut pixels,
             LEAF_ATLAS_SIZE,
@@ -727,7 +766,7 @@ pub fn build_leaf_atlas() -> Vec<u8> {
             row * LEAF_CELL,
         );
 
-        let frond_a = render_frond_tile(recipe, 0x9e37_79b9);
+        let frond_a = render_frond_tile(&recipe, 0x9e37_79b9);
         blit_grid(
             &mut pixels,
             LEAF_ATLAS_SIZE,
@@ -736,7 +775,7 @@ pub fn build_leaf_atlas() -> Vec<u8> {
             row * LEAF_FROND_SIZE,
         );
 
-        let frond_b = render_frond_tile(recipe, 0x517c_c1b7);
+        let frond_b = render_frond_tile(&recipe, 0x517c_c1b7);
         blit_grid(
             &mut pixels,
             LEAF_ATLAS_SIZE,

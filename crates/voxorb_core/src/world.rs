@@ -12,7 +12,7 @@ use crate::shapes::{get_chest_pair, get_shape_boxes, BlockAccess};
 use crate::surface_topology::{nearest_surface_point, surface_block};
 use crate::terrain_common::{CHUNK, CHUNK_USIZE, CHUNK_VOLUME, HEIGHT, HEIGHT_USIZE};
 use crate::textures::{block_tile_index, tile_uv, FaceRole};
-use crate::trees::{GeneratedChunk, TreePart};
+use crate::trees::{Foliage, GeneratedChunk, TreePart};
 use crate::voyage::SurfaceMarker;
 use crate::water::{
     fluid_corner_heights, is_water_replaceable, water_tint, FluidWorld, WATER_TINT_DEPTH,
@@ -1391,6 +1391,9 @@ impl World {
             [v, v, v, 1.0]
         };
 
+        // Sample the root's biome once per jungle tree in this mesh, even
+        // when the root is across a chunk boundary or the tree is falling.
+        let mut jungle_foliage = HashMap::new();
         let min_y = only.map_or(0, |base| base.1 as usize);
         for y in min_y..=max_y {
             for lz in 0..CHUNK_USIZE {
@@ -1494,19 +1497,24 @@ impl World {
                     let is_water = id == block::WATER;
                     let is_lava = id == block::LAVA;
                     let is_foliage = def.foliage;
-                    let leaf_slot = if is_foliage {
-                        leaf_slot_for_block(id)
-                    } else {
-                        0
-                    };
-                    let (leaf_hash, leaf_tint) = if is_foliage {
+                    let (leaf_slot, leaf_hash, leaf_tint) = if is_foliage {
                         let h = ((wx.wrapping_mul(374_761_393))
                             ^ (wy.wrapping_mul(668_265_263))
                             ^ (wz.wrapping_mul(2_147_483_647)))
                             as u32;
+                        let mut slot = leaf_slot_for_block(id);
+                        if id == block::JUNGLE_LEAVES {
+                            if let Some(part) = c.trees.get(&(index as u16)) {
+                                let foliage = jungle_foliage
+                                    .entry(part.base)
+                                    .or_insert_with(|| Foliage::at(&self.terrain, part.base, id));
+                                slot = foliage.slot(h >> 28);
+                            }
+                        }
                         let shade_var = 0.95 + ((h & 255) as f32 / 255.0) * 0.10;
                         let warm_var = (((h >> 8) & 255) as f32 / 255.0 - 0.5) * 0.04;
                         (
+                            slot,
                             h,
                             [
                                 shade_var * (1.0 + warm_var),
@@ -1515,7 +1523,7 @@ impl World {
                             ],
                         )
                     } else {
-                        (0u32, [1.0, 1.0, 1.0])
+                        (0, 0u32, [1.0, 1.0, 1.0])
                     };
                     let mut leaf_exposed = false;
                     let mut leaf_solid_below = false;

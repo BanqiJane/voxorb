@@ -698,9 +698,14 @@ fn forest_world() -> World {
 
 #[test]
 fn wild_stages_match_the_distant_forest_and_random_ticks_are_local_and_bounded() {
+    // Sample the birch and poplar stands north of the grassland, and a rainforest.
+    check_wild_stages((-411, 1446));
+    check_wild_stages((-34, -5));
+}
+
+fn check_wild_stages(center: (i32, i32)) {
     use TreeStage::*;
     let mut w = forest_world();
-    let center = (-411, 1455);
     let mut roots = Vec::new();
     let mut counts = [0; 5];
     for dz in -4..=4 {
@@ -791,7 +796,7 @@ fn wild_stages_match_the_distant_forest_and_random_ticks_are_local_and_bounded()
 fn blocked_plantings_do_not_starve_wild_random_ticks() {
     let mut w = forest_world();
     let base = (-414..=-408)
-        .flat_map(|x| (1452..=1458).map(move |z| (x, z)))
+        .flat_map(|x| (1443..=1449).map(move |z| (x, z)))
         .flat_map(|(x, z)| w.terrain.distant_trees(x, z))
         .find(|t| t.stage == TreeStage::Sapling)
         .unwrap()
