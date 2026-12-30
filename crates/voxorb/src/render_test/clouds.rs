@@ -162,6 +162,123 @@ fn weather_app(dir: &std::path::Path) -> App {
 
 #[test]
 #[ignore = "requires a graphics adapter and a desktop session"]
+fn desktop_puddles() {
+    use voxorb_core::block_ids::block;
+    let dir = output_directory();
+    println!("Puddle captures: {}", dir.display());
+    let mut app = desktop_scene(&dir);
+    let mut settings = app.world_mut().resource_mut::<GameSettings>();
+    settings.render_scale = 100;
+    settings.fov_deg = 66.;
+    settings.sun_shadows = false;
+    settings.spawn_passive = false;
+    let mut s = app.world_mut().resource_mut::<GameSession>();
+    s.player.set_mode(GameMode::Spectator);
+    (s.player.x, s.player.y, s.player.z) = (8.5, 141., 14.5);
+    s.player.pitch = -0.38;
+    s.player.yaw = 0.;
+    s.world.ensure_chunk(0, 0);
+    for z in 0..16 {
+        for x in 0..16 {
+            let ground = if x < 8 { block::SAND } else { block::STONE };
+            s.world.set_block(x, 140, z, ground, 0);
+            if x >= 9 && z < 8 {
+                for dy in 0..(8 - z).min(x - 8).min(4) {
+                    s.world.set_block(x, 141 + dy, z, block::STONE_BRICKS, 0);
+                }
+            }
+        }
+    }
+    app.add_systems(
+        Update,
+        (|mut frame: Local<u32>,
+          mut s: ResMut<GameSession>,
+          mut ui: ResMut<UiState>,
+          mut commands: Commands,
+          out: Res<Output>,
+          mut exit: EventWriter<AppExit>| {
+            *frame += 1;
+            ui.modal = ActiveModal::None;
+            s.simulation_seconds = 24.;
+            s.weather_mode = match *frame {
+                1..=75 | 161..=180 => WeatherMode::Clear,
+                121..=140 => WeatherMode::Cloud(CloudKind::Cumulonimbus),
+                141..=160 => WeatherMode::Snow,
+                _ => WeatherMode::Cloud(CloudKind::Nimbostratus),
+            };
+            if *frame == 96 {
+                for x in 4..=6 {
+                    for y in 141..=142 {
+                        s.world.set_block(x, y, 7, block::PLANKS, 0);
+                    }
+                }
+            }
+            if *frame == 181 {
+                // The glass is above the field of view and transmits skylight.
+                for x in 2..14 {
+                    for z in 8..16 {
+                        s.world.set_block(x, 151, z, block::GLASS, 0);
+                    }
+                }
+            }
+            let name = match *frame {
+                75 => "clear",
+                95 => "rain",
+                120 => "reflection",
+                140 => "storm",
+                160 => "snow",
+                180 => "dry",
+                205 => "sheltered",
+                220 => {
+                    exit.send(AppExit::Success);
+                    return;
+                }
+                _ => return,
+            };
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(out.0.join(format!("{name}.png"))));
+        })
+        .after(crate::input_sim::step_simulation_and_interactions)
+        .before(crate::SceneSync),
+    );
+    assert!(!app.run().is_error());
+    let read = |name: &str| {
+        image::open(dir.join(format!("{name}.png")))
+            .unwrap()
+            .into_rgb8()
+    };
+    let rain = read("rain");
+    let reflected = read("reflection");
+    // The bottom edge of the wall is at row 300. With the same camera,
+    // clock and no shadows, only its reflection can change the sand here.
+    let changed = (330..550)
+        .flat_map(|y| (200..540).map(move |x| (x, y)))
+        .filter(|&(x, y)| rain.get_pixel(x, y)[2].abs_diff(reflected.get_pixel(x, y)[2]) > 12)
+        .count();
+    println!("Pixels reflecting the wall: {changed}");
+    assert!(changed > 300);
+
+    // Neutral stone takes on the blue of the sky in puddles. Even a few
+    // bright rain streaks in front of the floor should not pass this test.
+    let blue = |img: &image::RgbImage| {
+        (330..660)
+            .flat_map(|y| (650..1170).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let [r, _, b] = img.get_pixel(x, y).0;
+                b > r.saturating_add(15)
+            })
+            .count()
+    };
+    let pools = blue(&reflected);
+    assert!(pools > 1000 && blue(&read("storm")) > pools * 2);
+    for name in ["clear", "snow", "dry", "sheltered"] {
+        assert!(blue(&read(name)) < 100, "unexpected puddles in {name}");
+    }
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and a desktop session"]
 fn desktop_tropical_clouds() {
     use bevy::render::camera::RenderTarget;
     use voxorb_core::{eclipse::Vec3d, planet_frame::surface_coordinates};

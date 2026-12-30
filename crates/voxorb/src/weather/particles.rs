@@ -1,7 +1,7 @@
 //! World-space precipitation, depth-tested against the scene. One unlit mesh
 //! batches all drops, flakes, impacts and the lightning bolt.
 use crate::{
-    state::{GameSession, GameSettings, SceneMode},
+    state::{GameSession, GameSettings},
     voxel_render::MainCamera,
 };
 use bevy::{
@@ -14,13 +14,7 @@ use bevy::{
         view::NoFrustumCulling,
     },
 };
-use voxorb_core::{
-    block_ids::block,
-    blocks::block_def,
-    noise::hash3,
-    voyage::GraphicsQuality,
-    world::{Chunk, World as VoxelWorld},
-};
+use voxorb_core::{noise::hash3, voyage::GraphicsQuality};
 
 #[derive(Component)]
 pub(super) struct Precipitation;
@@ -54,24 +48,6 @@ pub(super) fn setup(mut commands: Commands, mut mats: ResMut<Assets<Precipitatio
         NotShadowReceiver,
         NoFrustumCulling,
     ));
-}
-
-// Skylight alone would let precipitation fall through glass. Sample the
-// actual column, including player edits and reflected polar chart images.
-fn roof(world: &VoxelWorld, x: i32, z: i32) -> Option<f32> {
-    let (x, z) = world.canonical_xz(x, z);
-    let (key, lx, lz) = VoxelWorld::chunk_of(x, z);
-    let chunk = world.chunks.get(&key)?;
-    for y in (0..=chunk.max_y as usize).rev() {
-        let id = chunk.data[Chunk::idx(lx, y, lz)];
-        if id != block::AIR {
-            let def = block_def(id);
-            if def.solid || def.liquid || def.foliage {
-                return Some(y as f32 + 1.);
-            }
-        }
-    }
-    Some(0.)
 }
 
 #[derive(Default)]
@@ -162,22 +138,17 @@ pub(super) fn render(
     mut effect: Single<(&mut Mesh3d, &mut Visibility), With<Precipitation>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut strike_pos: Local<Option<(i32, Vec3)>>,
+    (map, images): (Res<super::RainMap>, Res<Assets<Image>>),
 ) {
     let (view, tf) = *camera;
     let (mesh, visibility) = &mut *effect;
     let weather = s.weather;
     let eye = tf.translation;
     let ceiling = weather.regime.deck().x + 4.;
-    if s.scene != SceneMode::Surface
-        || weather.precipitation < 0.015
-        || view.underground >= 1.
-        || s.player.eye_in_water
-        || s.player.eye_in_lava
-        || eye.y > ceiling + 12.
-    {
+    let Some(roof) = map.roofs(&images) else {
         **visibility = Visibility::Hidden;
         return;
-    }
+    };
     let mut batch = Batch::default();
     let right = tf.right().as_vec3();
     let up = tf.up().as_vec3();
@@ -203,7 +174,6 @@ pub(super) fn render(
         (-time * if snow { 1. } else { 1.7 }).rem_euclid(2. * radius as f64) as f32,
         0.,
     );
-    let mut heights = std::collections::HashMap::new();
     for i in 0..count {
         let rand = |channel| hash3(i, channel, 14, s.current_body.seed) as f32;
         let fall = (time * speed * (0.88 + 0.24 * rand(1) as f64)).rem_euclid(24.) as f32;
@@ -229,10 +199,7 @@ pub(super) fn render(
         }
         let p = Vec3::new(eye.x + dx, y, eye.z + dz);
         let col = (p.x.floor() as i32, p.z.floor() as i32);
-        let Some(floor) = *heights
-            .entry(col)
-            .or_insert_with(|| roof(&s.world, col.0, col.1))
-        else {
+        let Some(floor) = roof(col.0, col.1) else {
             continue;
         };
         if y < floor {
@@ -295,28 +262,5 @@ pub(super) fn render(
     } else {
         mesh.0 = meshes.add(batch.mesh());
         **visibility = Visibility::Visible;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use voxorb_core::{
-        planets::{create_planet, PlanetTerrain, PlanetType, Richness},
-        terrain_common::CHUNK_VOLUME,
-    };
-
-    #[test]
-    fn precipitation_stops_at_glass_and_follows_roof_edits() {
-        let config = create_planet(PlanetType::Life, Richness::Normal, None);
-        let mut world = VoxelWorld::new(PlanetTerrain::new(12345, config, Some(153600)));
-        assert_eq!(roof(&world, 2, 3), None);
-        world.insert_generated_chunk((0, 0), vec![block::AIR; CHUNK_VOLUME]);
-        world.set_block(2, 103, 3, block::WATER, 0);
-        world.set_block(2, 126, 3, block::GLASS, 0);
-        assert_eq!(roof(&world, 2, 3), Some(127.));
-        assert_eq!(roof(&world, 153602, 3), Some(127.));
-        world.set_block(2, 126, 3, block::AIR, 0);
-        assert_eq!(roof(&world, 2, 3), Some(104.));
     }
 }

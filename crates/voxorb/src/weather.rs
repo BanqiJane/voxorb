@@ -13,6 +13,8 @@ pub mod cyclones;
 pub mod forecast;
 pub mod maps;
 mod particles;
+mod rain_map;
+pub(crate) use rain_map::{sync_rain_map, RainMap};
 
 pub struct WeatherPlugin;
 impl Plugin for WeatherPlugin {
@@ -23,7 +25,8 @@ impl Plugin for WeatherPlugin {
             "shaders/precipitation.wgsl",
             Shader::from_wgsl
         );
-        app.add_plugins(maps::MapPlugin)
+        app.init_resource::<RainMap>()
+            .add_plugins(maps::MapPlugin)
             .add_plugins(MaterialPlugin::<particles::PrecipitationMaterial>::default())
             .add_systems(Startup, particles::setup)
             .add_systems(
@@ -32,7 +35,10 @@ impl Plugin for WeatherPlugin {
                     update_weather
                         .before(crate::voxel_render::sync_camera_and_lighting)
                         .before(crate::clouds::OrbitViewSync),
-                    particles::render.after(crate::voxel_render::sync_camera_and_lighting),
+                    sync_rain_map
+                        .after(crate::voxel_render::sync_camera_and_lighting)
+                        .after(crate::voxel_render::stream_and_mesh_chunks),
+                    particles::render.after(sync_rain_map),
                 )
                     .in_set(crate::SceneSync),
             );

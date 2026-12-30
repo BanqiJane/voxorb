@@ -212,7 +212,9 @@ Y=10 以上的洞底洼地也会零星出现独立岩浆池，深度为 1～3 �
 | 低云 | 层云、层积云、积云 | 130–216 |
 | 垂直发展云 | 积雨云 | 156–292 |
 
-卷层云透光时可见日晕。层云会降低近地能见度，雨层云带来持续降水，积雨云伴随阵风和闪电。寒带、雪岭和冰封地区的降水会转为雪。屋顶和树冠能遮挡雨雪，地面湿润和覆雪是临时视觉效果，不会改动存档方块。
+卷层云透光时可见日晕。层云会降低近地能见度，雨层云带来持续降水，积雨云伴随阵风和闪电。寒带、雪岭和冰封地区的降水会转为雪。
+
+下雨时，附近露天方块的顶面会出现浅水洼，映出天空和周围的方块，水面上有细小的涟漪。雨越大，积水范围越广，沙地比石面更少积水。屋顶、玻璃和树冠能挡雨。积水和覆雪都是临时视觉效果，不会改动存档方块。
 
 ![青屿实机图鉴，十种云型、降雪与晴空](docs/weather.jpg)
 
@@ -405,6 +407,7 @@ cargo test --locked --release -p voxorb desktop_swamp -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_sprint -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_tree_felling -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_tools -- --ignored --nocapture
+cargo test --locked --release -p voxorb desktop_puddles -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_forecast_maps -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_cyclones -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_tropical_clouds -- --ignored --nocapture

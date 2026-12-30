@@ -4,7 +4,8 @@
 use crate::{
     clouds::{CloudImages, CloudProjection},
     state::{GameSession, GameSettings, SceneMode},
-    voxel_render::{sync_camera_and_lighting, MainCamera, VoxelMaterials},
+    voxel_render::{MainCamera, VoxelMaterials},
+    weather::{sync_rain_map, RainMap},
 };
 use bevy::{
     asset::load_internal_asset,
@@ -35,7 +36,7 @@ impl Plugin for TerrainPlugin {
             .add_systems(
                 Update,
                 sync_terrain_material
-                    .after(sync_camera_and_lighting)
+                    .after(sync_rain_map)
                     .in_set(crate::SceneSync),
             );
     }
@@ -50,13 +51,20 @@ pub struct TerrainExtension {
     cloud_shadow: Handle<Image>,
     #[texture(103)]
     cracks: Handle<Image>,
+    #[texture(104, dimension = "3d", sample_type = "u_int")]
+    rain_map: Handle<Image>,
+    #[texture(105, dimension = "3d")]
+    #[sampler(106)]
+    noise: Handle<Image>,
 }
 
 impl TerrainExtension {
-    pub fn new(clouds: &CloudImages, cracks: &Handle<Image>) -> Self {
+    pub fn new(clouds: &CloudImages, cracks: &Handle<Image>, rain: &RainMap) -> Self {
         Self {
             cloud_shadow: clouds.shadow.clone(),
             cracks: cracks.clone(),
+            rain_map: rain.image.clone(),
+            noise: clouds.noise.clone(),
             ..default()
         }
     }
@@ -70,6 +78,7 @@ struct TerrainParams {
     cloud_anchor: Vec4,
     cloud_slope: Vec4,
     wetness: Vec4,
+    rain_map: Vec4,
     water: Vec4,
     mining: Vec4,
 }
@@ -224,6 +233,7 @@ fn sync_terrain_material(
     settings: Res<GameSettings>,
     main: Single<&MainCamera>,
     handles: Res<VoxelMaterials>,
+    rain: Res<RainMap>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
 ) {
     if session.scene != SceneMode::Surface {
@@ -236,6 +246,12 @@ fn sync_terrain_material(
     if main.underground >= 1. {
         params.cloud_anchor.w = 0.;
     }
+    let puddles = rain
+        .origin()
+        .filter(|_| !session.weather.snow)
+        .map_or(Vec4::ZERO, |origin| {
+            origin.as_vec3().extend(1. - main.underground)
+        });
     for h in [
         &handles.opaque,
         &handles.cutout,
@@ -243,9 +259,16 @@ fn sync_terrain_material(
         &handles.transparent,
     ] {
         params.water.z = f32::from(h == &handles.cutout);
+        params.rain_map = if h == &handles.opaque {
+            puddles
+        } else {
+            Vec4::ZERO
+        };
+        // A roof edit replaces the GPU image even when the clock is paused.
+        let rebind = h == &handles.opaque && rain.is_changed();
         if materials
             .get(h)
-            .is_some_and(|m| m.extension.params != params)
+            .is_some_and(|m| rebind || m.extension.params != params)
         {
             materials.get_mut(h).unwrap().extension.params = params;
         }

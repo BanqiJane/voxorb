@@ -6,6 +6,7 @@
     fog::linear_fog,
     forward_io::{Vertex, VertexOutput, FragmentOutput},
     mesh_view_bindings::{view, fog},
+    pbr_bindings::base_color_texture,
     pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT,
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
@@ -19,6 +20,8 @@ struct TerrainParams {
     cloud_anchor: vec4<f32>,
     cloud_slope: vec4<f32>,
     wetness: vec4<f32>,
+    // Local voxel volume origin, then visibility on opaque terrain only.
+    rain_map: vec4<f32>,
     water: vec4<f32>,
     mining: vec4<f32>,
 }
@@ -26,6 +29,9 @@ struct TerrainParams {
 @group(2) @binding(101) var cloud_shadow: texture_2d<f32>;
 @group(2) @binding(102) var cloud_sampler: sampler;
 @group(2) @binding(103) var cracks: texture_2d<f32>;
+@group(2) @binding(104) var rain_voxels: texture_3d<u32>;
+@group(2) @binding(105) var noise: texture_3d<f32>;
+@group(2) @binding(106) var noise_sampler: sampler;
 
 // Longitude spans 2 pi, latitude spans pi. Project relative to the camera's
 // tangent plane to avoid subtracting two planet-sized world coordinates.
@@ -108,22 +114,118 @@ fn vertex(v: Vertex) -> VertexOutput {
 }
 
 #ifndef PREPASS_PIPELINE
+// Sample a fixed shallow relief on the same 16 texels/block grid as the
+// terrain. Rain raises the waterline, so existing pools grow in place.
+fn puddle_mask(p: vec3<f32>, uv: vec2<f32>, wet: f32) -> f32 {
+    let tile = floor(uv * 16.0);
+    let id = tile.x + tile.y * 16.0;
+    let sand = id == 5.0 || id == 79.0 || id == 57.0;
+    let soil = id == 2.0 || id == 180.0 || id == 184.0 || (id >= 197.0 && id <= 199.0);
+    let drain = select(0.0, 0.038, sand || soil);
+    let q = vec3<f32>(floor(p.xz * 16.0) / 16.0, p.y);
+    let basin = textureSampleLevel(noise, noise_sampler, q * 0.16, 0.0).r;
+    let detail = textureSampleLevel(noise, noise_sampler, q * 0.55, 0.0).r;
+    let depth = 0.31 + 0.205 * wet - drain - mix(basin, detail, 0.30);
+    return smoothstep(-0.025, 0.025, depth) * smoothstep(0.04, 0.52, wet);
+}
+
+// One fading wavefront per cell. The random centre is inset by the maximum
+// radius, so rings don't clip against cell borders or require a neighbour loop.
+fn rain_ripple(p: vec2<f32>, time: f32) -> vec3<f32> {
+    let grid = p * 1.5;
+    var h = fract(vec3<f32>(floor(grid).xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
+    h += dot(h, h.yzx + 33.33);
+    let seed = fract((h.xxy + h.yzz) * h.zyx);
+    // Advance the centre between drops. 80 cycles fit the clock's 10 tau
+    // period, including a whole number of turns through the eight offsets.
+    let phase = time * (8.0 / 6.2831853) + seed.z;
+    let centre = fract(seed.xy + floor(phase) * vec2<f32>(0.375, 0.625));
+    let d = fract(grid) - (0.30 + centre * 0.40);
+    let r = length(d);
+    let age = fract(phase);
+    let wave = (r - age * 0.45) * 27.0;
+    let ring = (1.0 - smoothstep(0.0, 1.0, abs(wave))) *
+        smoothstep(0.0, 0.08, age) * (1.0 - smoothstep(0.12, 0.62, age));
+    return vec3<f32>(d / max(0.01, r) * wave * 0.32, 0.72 - wave) * ring;
+}
+
+// Walk voxel boundaries so steps, walls and trees can reflect even when
+// outside the frame. Use the atlas side tile and approximate overcast light.
+fn rain_reflection(p: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
+    let sky = fog.base_color.rgb;
+    let clouds = textureSampleLevel(noise, noise_sampler, ray * 0.85, 0.0).r;
+    let background = sky * (1.87 - 0.67 * ray.y + 1.25 * (clouds - 0.5));
+    let start = p - terrain.rain_map.xyz + vec3<f32>(0.0, 0.015, 0.0);
+    var cell = vec3<i32>(floor(start));
+    let size = vec3<i32>(textureDimensions(rain_voxels)).xzy - vec3<i32>(0, 1, 0);
+    let dir = sign(ray);
+    let stride = 1.0 / max(abs(ray), vec3<f32>(0.0001));
+    var side = (0.5 + dir * (0.5 - fract(start))) * stride;
+    for (var i = 0; i < 16; i++) {
+        let t = min(side.x, min(side.y, side.z));
+        if t >= 9.0 { break; }
+        let axis = step(side, vec3<f32>(t));
+        cell += vec3<i32>(axis * dir);
+        side += axis * stride;
+        if any(cell < vec3<i32>(0)) || any(cell >= size) { break; }
+        let id = textureLoad(rain_voxels, cell.xzy + vec3<i32>(0, 0, 1), 0).r;
+        if id != 0u {
+            let hit = start + ray * t;
+            let u = select(-hit.x * dir.z, hit.z * dir.x, axis.x > 0.0);
+            let uv = select(vec2<f32>(u, -hit.y), hit.xz, axis.y > 0.0);
+            let tile = vec2<u32>(id % 16u, id / 16u);
+            let pixel = tile * 16u + vec2<u32>(fract(uv) * 16.0);
+            let color = textureLoad(base_color_texture, vec2<i32>(pixel), 0).rgb;
+            let light = sky * (1.45 - 0.45 * axis.x - 0.7 * axis.y);
+            return mix(color * light, background, smoothstep(4.0, 9.0, t));
+        }
+    }
+    return background;
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var surface = in;
     surface.world_position.w = 1.0;
     var pbr = pbr_input_from_standard_material(surface, front);
     pbr.material.base_color = alpha_discard(pbr.material, pbr.material.base_color);
+    var pool = 0.0;
+    var ripple = vec3<f32>(0.0);
     if terrain.wetness.x > 0.0 && in.world_normal.y > 0.0 && in.uv_b.y <= 1.0 {
         // A purely visual film on sky-exposed surfaces. No block edits.
-        let wet = terrain.wetness.x * smoothstep(0.76, 1.0, in.uv_b.x)
+        var wet = terrain.wetness.x * smoothstep(0.76, 1.0, in.uv_b.x)
             * (1.0 - smoothstep(terrain.wetness.z, terrain.wetness.z + 6.0, in.world_position.y));
+        if wet > 0.0 && terrain.rain_map.w > 0.0 && in.world_normal.y > 0.99 {
+            let pos = in.world_position.xyz;
+            let dist = distance(view.world_position, pos);
+            if dist < 22.0 {
+                let col = vec2<i32>(floor(pos.xz - terrain.rain_map.xz));
+                let roof = textureLoad(rain_voxels, vec3<i32>(col, 0), 0).r;
+                if f32(roof) > ceil(pos.y - 0.01) {
+                    wet *= smoothstep(17.0, 22.0, dist);
+                } else {
+                    pool = puddle_mask(pos, in.uv, wet) * terrain.rain_map.w
+                        * (1.0 - smoothstep(10.0, 19.0, dist));
+                    if pool > 0.0 && dist < 9.0 {
+                        let waves = wet * (1.0 - smoothstep(4.0, 9.0, dist));
+                        ripple = rain_ripple(pos.xz, terrain.water.x) * waves;
+                        let drift = vec3<f32>(pos.xz * 0.42, terrain.water.x * (2.0 / 6.2831853));
+                        let breeze = textureSampleLevel(noise, noise_sampler, drift, 0.0).rg - 0.5;
+                        let slope = ripple.xy + breeze * 0.046 * waves;
+                        pbr.N = normalize(pbr.N + vec3<f32>(slope.x, 0.0, slope.y) * pool);
+                    }
+                }
+            }
+        }
         let dry = pbr.material.base_color;
         let film = mix(dry.rgb * 0.72, vec3<f32>(0.79, 0.86, 0.94), terrain.wetness.y);
-        pbr.material.base_color = vec4<f32>(mix(dry.rgb, film, wet * dry.a), dry.a);
+        let damp = mix(dry.rgb, film, wet * dry.a);
+        pbr.material.base_color = vec4<f32>(damp * (1.0 - 0.30 * pool * (2.0 - pool)), dry.a);
         // Wind-rippled water scatters the sun's reflection during a downpour.
         let roughness = 0.28 + 0.38 * terrain.wetness.w * (1.0 - dry.a);
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, roughness, wet * (1.0 - terrain.wetness.y));
+        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.23 + 0.09 * terrain.wetness.w, pool);
+        pbr.material.reflectance = mix(pbr.material.reflectance, 0.35, pool);
     }
     let base = pbr.material.base_color.rgb;
     let solar = apply_pbr_lighting(pbr);
@@ -153,6 +255,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         shade = mix(1.0, visibility, strength);
     }
     var lit = vec4<f32>(solar.rgb * sky * shade + base * local * terrain.lighting.x, solar.a);
+    if pool > 0.0 {
+        let ray = reflect(-pbr.V, pbr.N);
+        let reflection = rain_reflection(in.world_position.xyz, ray);
+        let grazing = 1.0 - saturate(dot(pbr.V, pbr.N));
+        let fresnel = 0.25 + 0.64 * grazing * grazing;
+        let glint = fog.base_color.rgb * ripple.z * 0.55;
+        lit = vec4<f32>(mix(lit.rgb, reflection, fresnel * pool) + glint * pool, lit.a);
+    }
     // At depth only a faint blue fill remains. Keep local lights warm.
     lit = vec4<f32>(lit.rgb + base * vec3<f32>(0.001, 0.012, 0.032) * terrain.water.w, lit.a);
     // Short, intersecting ribbons of refracted sunlight on submerged surfaces.

@@ -4,7 +4,7 @@
 use crate::distant::DistantTerrain;
 use crate::space_render::ORBITAL_BLEND_START_Y;
 use crate::state::{GameSession, GameSettings, SceneMode};
-use crate::terrain_material::TerrainMaterial;
+use crate::terrain_material::{TerrainExtension, TerrainMaterial};
 use bevy::core_pipeline::fxaa::Fxaa;
 use bevy::image::ImageSampler;
 use bevy::pbr::{
@@ -158,6 +158,7 @@ fn setup_scene_and_materials(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     cloud_images: Res<crate::clouds::CloudImages>,
+    rain: Res<crate::weather::RainMap>,
     mut terrain: ResMut<Assets<TerrainMaterial>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -208,7 +209,7 @@ fn setup_scene_and_materials(
     let mut add_terrain = |base| {
         terrain.add(TerrainMaterial {
             base,
-            extension: crate::terrain_material::TerrainExtension::new(&cloud_images, &cracks),
+            extension: TerrainExtension::new(&cloud_images, &cracks, &rain),
         })
     };
     let opaque = add_terrain(StandardMaterial {
