@@ -528,7 +528,16 @@ pub(super) fn sync_camera_and_lighting(
         .recip()
         .lerp(cave_end.recip(), underground)
         .recip();
-    fog.color = bg;
+    // Vacuum has no aerial perspective. Keep the sky RGB for reflections,
+    // and restore extinction inside liquids and the spectator's cave fade.
+    fog.color = if session.current_body.config.atmosphere.has_atmosphere
+        || session.player.eye_in_water
+        || session.player.eye_in_lava
+    {
+        bg
+    } else {
+        bg.with_alpha(underground)
+    };
     fog.directional_light_color = Color::NONE;
     fog.falloff = FogFalloff::Linear {
         start: near

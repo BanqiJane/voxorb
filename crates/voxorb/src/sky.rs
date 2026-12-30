@@ -32,6 +32,7 @@ use voxorb_core::{
         surface_frame, HANDOFF_ALTITUDE,
     },
     space_navigation::{space_planet_position, space_system_position, space_system_radius},
+    terrain_common::CHUNK,
 };
 
 const SKY: Handle<Shader> = Handle::weak_from_u128(0x60d0_16a2_97a1_46a2_b811_bf37_9312_3241);
@@ -62,7 +63,8 @@ impl Plugin for SkyPlugin {
 
 #[derive(Clone, Copy, Default, ShaderType)]
 struct SkyUniforms {
-    // Linear RGB. The background uses w for cave fade, the overlay for ascent.
+    // Background: linear RGB, cave fade. Overlay: vacuum edge radii in
+    // blocks, vacuum background opacity, standard orbital blend.
     sky: Vec4,
     sun: Vec4,
     star: Vec4,
@@ -389,6 +391,22 @@ fn surface_sky(s: &GameSession, settings: &GameSettings, y: f64) -> SkyUniforms 
     params
 }
 
+fn orbit_overlay(y: f64, has_atmosphere: bool, distant_chunks: i32) -> Vec4 {
+    let blend = smooth_band(y, ORBITAL_BLEND_START_Y, FULL_ORBIT) as f32;
+    if has_atmosphere || blend == 0. || blend == 1. {
+        return Vec4::W * blend;
+    }
+    // In vacuum, fill gaps behind the terrain first. Keep the inner 88%
+    // opaque until the final ascent, then widen the transition inwards to
+    // avoid a hard shrinking circle when looking straight down.
+    let background = smooth_band(y, ORBITAL_BLEND_START_Y, ORBITAL_BLEND_START_Y + 16.);
+    let retreat = smooth_band(y, FULL_ORBIT - 48., FULL_ORBIT) as f32;
+    let far = (distant_chunks * CHUNK) as f32;
+    let outer = far * (1. - retreat);
+    let width = far * (0.12 + 0.64 * retreat);
+    Vec4::new(outer - width, outer, background as f32, blend)
+}
+
 fn update_sky(
     session: Res<GameSession>,
     settings: Res<GameSettings>,
@@ -413,16 +431,20 @@ fn update_sky(
             );
         }
     }
-    let blend = if space {
-        1.
+    let overlay = if space {
+        Vec4::W
     } else {
-        smooth_band(y, ORBITAL_BLEND_START_Y, FULL_ORBIT) as f32
+        orbit_overlay(
+            y,
+            session.current_body.config.atmosphere.has_atmosphere,
+            settings.distant_distance,
+        )
     };
     for (pass, handle, mut visibility) in &mut layers {
         let active = if pass.0 {
-            blend > 0. || target.cloud_opacity > 0.
+            overlay.w > 0. || target.cloud_opacity > 0.
         } else {
-            blend < 1.
+            overlay.w < 1.
                 && main.underground < 1.
                 && !session.player.eye_in_water
                 && !session.player.eye_in_lava
@@ -442,15 +464,44 @@ fn update_sky(
                 || target.cloud_resized
                 || mats
                     .get(handle)
-                    .is_some_and(|m| m.params.sky.w != blend || m.params.flags != flags)
+                    .is_some_and(|m| m.params.sky != overlay || m.params.flags != flags)
             {
                 let params = &mut mats.get_mut(handle).unwrap().params;
-                params.sky.w = blend;
+                params.sky = overlay;
                 params.flags = flags;
             }
         } else if let Some(mat) = mats.get_mut(handle) {
             mat.params = surface_sky(&session, &settings, y);
             mat.params.sky.w = main.underground;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxorb_core::planet_frame::{SURFACE_DATUM, SURFACE_EYE};
+
+    #[test]
+    fn vacuum_overlay_respects_view_distance_and_orbital_handoff() {
+        for chunks in [12, 32, 64] {
+            let far = (chunks * CHUNK) as f32;
+            for altitude in [138., 169.] {
+                let eye = altitude + SURFACE_DATUM + SURFACE_EYE;
+                let vacuum = orbit_overlay(eye, false, chunks);
+                assert!(vacuum.x > 0.8 * far && vacuum.x < vacuum.y);
+                assert_eq!(vacuum.y, far);
+                assert_eq!(vacuum.z, 1.);
+                let air = orbit_overlay(eye, true, chunks);
+                assert_eq!(air, Vec4::W * vacuum.w);
+            }
+            assert_eq!(
+                orbit_overlay(ORBITAL_BLEND_START_Y, false, chunks),
+                Vec4::ZERO
+            );
+            let last = orbit_overlay(FULL_ORBIT - 0.5, false, chunks);
+            assert!(last.x < 0. && last.y < 1.);
+            assert_eq!(orbit_overlay(FULL_ORBIT, false, chunks), Vec4::W);
         }
     }
 }

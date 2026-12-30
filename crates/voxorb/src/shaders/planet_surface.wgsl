@@ -12,7 +12,7 @@ struct PlanetUniforms {
     sun_color_radius: vec4<f32>,
     // xyz = linear eclipse_tint, w = sun_angular_radius
     eclipse_tint_sun_ang: vec4<f32>,
-    // x = occluder_count (as f32), y = is_scorched (0 or 1), z = reserved, w = contrast_boost
+    // x = occluder_count, y = is_scorched, z = is_mineral, w = contrast_boost
     flags: vec4<f32>,
     detail: vec4<f32>,
     // xy = polar east axis or eye longitude, z = east scale adjustment, w = approach fade
@@ -160,6 +160,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Negative scale denotes an orthographic detail patch in the near hemisphere.
     var local_weight = 0.0;
+    var elevation = 0.0;
     if u.detail.w > 0.0 {
         var chart = in.surface_uv - u.detail.xy;
         if u.detail.z < 0.0 {
@@ -169,7 +170,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
         let offset = chart * abs(u.detail.z);
         local_weight = (1.0 - smoothstep(0.27, 0.49, length(offset))) * u.detail.w;
-        var sample = textureSampleLevel(detail_map, surface_sampler, offset + 0.5, 0.0).rgb;
+        var sample = textureSampleLevel(detail_map, surface_sampler, offset + 0.5, 0.0);
         let grid = u.detail_grid;
         if grid.w > 0.0 {
             // Resample about the observer, not the patch anchor (which jumps
@@ -181,14 +182,39 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                 shift = grid.xy * dot(n.xy - eye_dir.xy, grid.xy);
             }
             let aligned = (chart + shift * grid.z) * abs(u.detail.z);
-            let voxel = textureSampleLevel(detail_map, surface_sampler, aligned + 0.5, 0.0).rgb;
+            let voxel = textureSampleLevel(detail_map, surface_sampler, aligned + 0.5, 0.0);
             sample = mix(sample, voxel, grid.w * (1.0 - smoothstep(0.40, 0.49, length(aligned))));
         }
-        ground = mix(ground, sample * albedo_mod, local_weight);
+        ground = mix(ground, sample.rgb * albedo_mod, local_weight);
+        elevation = sample.a * 255.0;
     }
 
     let shade = cloud_shadow(u.clouds, n * u.sunlight_radius.w, sunlight, eye_dir, cloud_noise, cloud_sampler);
-    let day = smoothstep(-0.12, 0.82, dot(n, sunlight)) * direct * shade;
+    var day = smoothstep(-0.12, 0.82, dot(n, sunlight)) * direct * shade;
+    if u.air_color_strength.w == 0.0 && u.detail.w > 0.0 {
+        // A smooth sphere behind crisp voxels looks like a band of haze.
+        // Shade the sampled slopes and continue relief beyond the local map
+        // with body-fixed detail at the same scale.
+        let p = n * u.sunlight_radius.w;
+        let dx = dpdx(n) * u.sunlight_radius.w;
+        let dy = dpdy(n) * u.sunlight_radius.w;
+        let footprint = max(length(dx), length(dy));
+        // Filter subpixel slopes at grazing angles. Blend gradients, so a
+        // change of height datum cannot light up the edge of the patch.
+        let hills = 64.0 * noise3(p / 44.0, map_seed);
+        let rock = 10.0 * noise3(p / 9.0, map_seed);
+        let grain = 2.1 * noise3(p / 1.8, map_seed);
+        let h = vec4<f32>(hills, elevation, rock, grain);
+        let weights = vec4<f32>(1.0 - local_weight, local_weight,
+            1.0 - smoothstep(3.0, 12.0, footprint), 1.0 - smoothstep(0.6, 2.0, footprint));
+        let normal = cross(dy + n * dot(dpdy(h), weights), dx + n * dot(dpdx(h), weights));
+        let slope = normal * inverseSqrt(max(dot(normal, normal), 1e-12));
+        let light = smoothstep(0.05, 0.95, dot(slope, sunlight));
+        let resolved = 1.0 - smoothstep(14.0, 65.0, footprint);
+        day *= mix(1.0, mix(0.66, 0.12 + 1.05 * light, resolved), u.detail.w);
+        // Match the nearly neutral gravel and stone of the voxel atlas.
+        ground = mix(ground, vec3<f32>(ground.g), 0.76 * u.flags.z * u.detail.w);
+    }
     let rim = pow(1.0 - max(0.0, dot(n, eye_dir)), 3.8);
     var color = ground * (0.14 + 0.92 * day) * mix(vec3<f32>(1.0, 1.0, 1.0), direct_color, 0.24 * day);
 

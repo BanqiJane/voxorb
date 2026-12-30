@@ -14,6 +14,7 @@ mod aquatic;
 mod clouds;
 mod sprint;
 mod trees;
+mod vacuum;
 mod wardrobe;
 
 // A desktop focus change can pause an off-screen run. Keep the test camera

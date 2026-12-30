@@ -36,8 +36,7 @@ use voxorb_core::space_navigation::{
     SPACE_UNITS_PER_LY,
 };
 use voxorb_core::space_terrain::{
-    build_orbital_maps, polar_block, sample_visible_terrain_rgb, ORBITAL_MAP_HEIGHT,
-    ORBITAL_MAP_WIDTH,
+    build_orbital_maps, column_rgb, polar_block, ORBITAL_MAP_HEIGHT, ORBITAL_MAP_WIDTH,
 };
 
 pub const SPACE_RENDER_LAYER: usize = 1;
@@ -432,9 +431,12 @@ impl DetailPatch {
                     let p =
                         anchor + IVec2::new(col, row) * PATCH_STEP + (PATCH_STEP - PATCH_SIZE) / 2;
                     let (x, z) = chart.block(p, size_blocks);
-                    let rgb = sample_visible_terrain_rgb(&terrain, x, z);
+                    let column = terrain.column_at(x, z);
+                    let rgb = column_rgb(&terrain, &column);
                     pixels.extend(rgb.map(|c| c.round() as u8));
-                    pixels.push(255);
+                    // Alpha is linear even on an sRGB texture. Carry the
+                    // visible height for close-up relief without a second map.
+                    pixels.push(column.height.max(column.fluid_level(config.sea_level)) as u8);
                 }
             }
             let size = PATCH_PIXELS as u32;
@@ -594,7 +596,8 @@ fn spawn_local_system_rig(
             0.0
         };
         // Give rocky/cratered moons & mineral worlds extra crisp surface contrast so rotation is unmistakable
-        let contrast_boost = if body.is_moon || body.config.planet_type == PlanetType::Mineral {
+        let is_mineral = body.config.planet_type == PlanetType::Mineral;
+        let contrast_boost = if body.is_moon || is_mineral {
             0.85
         } else {
             0.15
@@ -614,7 +617,7 @@ fn spawn_local_system_rig(
                 eye_dir_seed: Vec3::Z.extend(map_seed),
                 sun_color_radius: star_lin.extend(solid_r as f32),
                 eclipse_tint_sun_ang: eclipse_tint.extend(0.01),
-                flags: Vec4::new(0.0, is_scorched, 0.0, contrast_boost),
+                flags: Vec4::new(0.0, is_scorched, f32::from(is_mineral), contrast_boost),
                 detail: Vec4::ZERO,
                 detail_grid: Vec4::ZERO,
                 occluders: [Vec4::ZERO; 5],

@@ -60,7 +60,19 @@ fn fragment(in: SkyVertex) -> @location(0) vec4<f32> {
         }
         // Reveal the limb and distant terrain first, nearby terrain last.
         let down = smoothstep(0.05, 0.85, -ray.y);
-        let alpha = smoothstep(0.22 * down, 0.76 + 0.24 * down, u.sky.w);
+        var alpha = smoothstep(0.22 * down, 0.76 + 0.24 * down, u.sky.w);
+#ifdef DEPTH_PREPASS
+        if u.sky.z > 0.0 {
+            // In vacuum the orbit image fills empty pixels. Opaque terrain
+            // occludes it until the edge of the loaded horizontal footprint.
+            alpha = u.sky.z;
+            let depth = prepass_depth(in.clip, 0u);
+            if depth > 0.0 {
+                let radius = -depth_ndc_to_view_z(depth) * length(in.ray.xz);
+                alpha *= smoothstep(u.sky.x, u.sky.y, radius);
+            }
+        }
+#endif
         if alpha > 0.0 {
             let space = textureSampleLevel(orbit, orbit_sampler, in.uv, 0.0).rgb;
             cloud = mix(cloud, vec4<f32>(space, 1.0), alpha);
