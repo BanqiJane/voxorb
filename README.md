@@ -78,6 +78,22 @@ cargo run --release -- --debug --seed 88888 --mode creative
 
 在出生区按 **Esc → 地图与传送 → 地貌传送 → 热带 → 热带海洋 → 传送**（建议备好木船或按 **F** 飞行）。海洋传送优先寻找开阔深水区，种子 `12345` 从坐标 `(8, 8)` 搜索时落点为 `(6536, -2680)`，周围半径 2,048 格内无陆地，东西向连续水面宽约 8,500 格。[查看最大远景距离下的实机画面](docs/open-ocean.png)
 
+### 旅行者衣橱与地表动物
+
+按 **C** 或点击 **E → 装扮** 打开衣橱。拖动人物可以旋转，点「近看」查看脸部细节。下方可切换站立、跑步、飞行和挥击动作。按 **F5** 可在游戏里从背后或正面看自己的造型。
+
+- **套装**　试穿林地行者、海岛假日、莓果冬日或远星信使。勾选「保留当前面容和发型」可以只换衣服。用「存入当前搭配」记录最多三套自定义造型。
+- **面容**　选择肤色、发型、发色、眼型、瞳色和雀斑。每行色板右侧的色块可打开自由调色器。
+- **服饰与染色**　分别挑选头饰、上衣、下装、鞋子、配饰和手套，再调整上衣、饰边、下装和皮革的颜色。第一人称的手和袖口也会随装扮变化。
+
+试穿期间游戏暂停。点 **确认并保存** 将当前造型和三套搭配一起保存到本星区的旅行者档案，按 **Esc** 或 **C** 放弃本次编辑。装扮不占物品栏，也不改变护甲属性。
+
+![旅行者衣橱的角色预览与混搭选项](docs/wardrobe.png)
+
+在草地上，花牛会低头吃草、甩动尾穗，绵羊有分层的羊毛和垂耳。猪有卷尾，鸡会低头啄食。鸭和鹅保留原有外形。
+
+![花牛、绵羊、猪、鸡与旅行者的游戏画面](docs/farm.png)
+
 ### 双座橡木船
 
 手持橡木船，右键点击开阔水面放船，再右键点击船身上船。**W / S** 前划或倒划，**A / D** 转向，**F5** 切换视角。船长 3.5 格、宽 1.44 格，靠岸时给船头留些转向空间。
@@ -222,6 +238,7 @@ Y=10 以上的洞底洼地也会零星出现独立岩浆池，深度为 1～3 �
 | 左键拖出物品栏或箱子窗口 | 选择丢弃数量，确认后丢出。也可左键拿起后点击窗口外，按 `Esc` 取消弹窗 |
 | 右键 / `Shift` + 右键 | 空手右键取半组，拿着物品时右键放 1 个。`Shift` + 右键可指定拆分数量，左键放入目标格 |
 | `E` | 打开背包、合成、熔炼（靠近熔炉 4 格内）与创造物品库（`Shift` + 左键批量操作） |
+| `C` | 打开旅行者衣橱，编辑人物和试穿服饰。再次按下取消编辑 |
 | `F` | 开启生存起降舱或切换创造飞行（`Shift` 下降，太空中按住 `R` 加速） |
 | `G` | 打开星际导航（3D 星图与 2D 轨道图，可设航点、登陆或跃迁轨道） |
 | `T` | 轨道观察时切换时间加速倍率（`1×` / `4×` / `12×`） |
@@ -304,6 +321,7 @@ Y=10 以上的洞底洼地也会零星出现独立岩浆池，深度为 1～3 �
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
 cargo test --locked --workspace
+cargo test --locked --release -p voxorb desktop_wardrobe -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_tree_felling -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_tools -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_forecast_maps -- --ignored --nocapture
@@ -311,7 +329,7 @@ cargo test --locked --release -p voxorb desktop_scenes -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_flight -- --ignored --nocapture
 ```
 
-常规单元测试无需图形窗口。最后五条命令分别验证树形与倒树动画、工具、天气地图、游戏场景和飞行画面，需要图形桌面。测试使用独立存档，截图输出至 `target\render-test\<进程号>-<时间戳>\`。
+常规单元测试无需图形窗口。最后六条命令分别验证角色装扮与动物、树形与倒树动画、工具、天气地图、游戏场景和飞行画面，需要图形桌面。测试使用独立存档，截图输出至 `target\render-test\<进程号>-<时间戳>\`。
 
 如需测量本机帧率表现，可通过 `VOXORB_BENCH` 指定预设（支持 `low`、`low-far`、`medium`、`high`、`12`、`cap`、`far`、`ground`）：
 

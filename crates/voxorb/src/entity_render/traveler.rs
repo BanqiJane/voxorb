@@ -1,0 +1,252 @@
+use super::{outfit, sculpt::Sculpt, RenderLayers, SEAT, SIDES, UPPER_ARM};
+use bevy::prelude::*;
+use voxorb_core::{appearance::*, boats::PASSENGER_Z};
+
+pub(super) struct ArmRig {
+    pub shoulder: Entity,
+    pub elbow: Entity,
+}
+
+pub(super) struct PlayerRig {
+    pub look: Look,
+    pub root: Entity,
+    pub head: Entity,
+    pub arms: [ArmRig; 2],
+    pub held: Option<(Entity, u16)>,
+    chest: Entity,
+    legs: [(Entity, Entity); 2],
+    phase: f32,
+    stride: f32,
+    airborne: f32,
+    impact: f32,
+}
+
+pub(super) fn companion() -> Look {
+    Look {
+        skin: 0xb77951,
+        hair_color: 0x3b2a1a,
+        hat: Hat::Straw,
+        top: Top::Sailor,
+        accessory: Accessory::Scarf,
+        fabric: 0x263d59,
+        trim: 0xbd3d2d,
+        gloves: false,
+        freckles: false,
+        ..default()
+    }
+}
+
+pub(super) fn spawn_player_rig(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    material: &Handle<StandardMaterial>,
+    look: Look,
+    layer: RenderLayers,
+    passenger: bool,
+) -> PlayerRig {
+    let root = if passenger {
+        commands.spawn((
+            Transform::from_xyz(0., SEAT.y, PASSENGER_Z),
+            Visibility::Inherited,
+        ))
+    } else {
+        commands.spawn((Transform::IDENTITY, Visibility::Hidden))
+    }
+    .id();
+    let mut part = |parent, shape: Sculpt, pose| {
+        let id = commands
+            .spawn((
+                Mesh3d(meshes.add(shape.build())),
+                MeshMaterial3d(material.clone()),
+                pose,
+                layer.clone(),
+            ))
+            .id();
+        commands.entity(parent).add_child(id);
+        id
+    };
+    let chest = part(root, outfit::chest(look), Transform::IDENTITY);
+    let head = part(chest, outfit::head(look), Transform::from_xyz(0., 1.35, 0.));
+    let arms = SIDES.map(|s| {
+        let mut upper = Transform::from_xyz(s * 0.3375, 1.35, 0.);
+        let mut lower = Transform::from_xyz(0., -UPPER_ARM, 0.);
+        if passenger {
+            upper.rotation = Quat::from_rotation_z(-s * 0.19) * Quat::from_rotation_x(0.31);
+            lower.rotation = Quat::from_rotation_x(0.34);
+        }
+        let shoulder = part(chest, outfit::sleeve(look), upper);
+        let elbow = part(shoulder, outfit::hand(look), lower);
+        ArmRig { shoulder, elbow }
+    });
+    let legs = SIDES.map(|s| {
+        let mut upper = Transform::from_xyz(s * 0.1125, 0.695, 0.);
+        let mut lower = Transform::from_xyz(0., -0.34, 0.);
+        if passenger {
+            upper.rotation = Quat::from_rotation_x(1.29);
+            lower.rotation = Quat::from_rotation_x(-0.64);
+        }
+        let thigh = part(root, outfit::thigh(look, s), upper);
+        let knee = part(thigh, outfit::shin(look), lower);
+        (thigh, knee)
+    });
+    PlayerRig {
+        look,
+        root,
+        chest,
+        head,
+        arms,
+        legs,
+        phase: 0.,
+        stride: 0.,
+        airborne: 0.,
+        impact: 0.,
+        held: None,
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Motion {
+    pub time: f32,
+    pub velocity: Vec3,
+    pub pitch: f32,
+    pub flying: bool,
+    pub jumping: bool,
+    pub swimming: bool,
+    pub swing: f32,
+    pub armed: bool,
+}
+
+impl PlayerRig {
+    pub fn seated(&mut self, tf: &mut Query<&mut Transform>) {
+        if let Ok(mut t) = tf.get_mut(self.chest) {
+            *t = Transform::IDENTITY;
+        }
+        for (hip, knee) in self.legs {
+            if let Ok([mut thigh, mut shin]) = tf.get_many_mut([hip, knee]) {
+                thigh.translation.y = 0.695;
+                thigh.rotation = Quat::from_rotation_x(1.37);
+                shin.rotation = Quat::from_rotation_x(-0.64);
+            }
+        }
+        self.stride = 0.;
+        self.airborne = 0.;
+        self.impact = 0.;
+    }
+
+    pub fn animate(&mut self, tf: &mut Query<&mut Transform>, motion: Motion, dt: f32) {
+        let Motion {
+            time,
+            velocity: v,
+            pitch,
+            flying,
+            jumping,
+            swimming,
+            swing,
+            armed,
+        } = motion;
+        let speed = v.x.hypot(v.z);
+        let walk = if jumping || flying || swimming {
+            0.
+        } else {
+            (speed / 5.).min(1.)
+        };
+        let blend = 1. - (-14. * dt).exp();
+        self.stride += (walk - self.stride) * blend;
+        let air = if jumping { 1. } else { 0. };
+        self.impact = (self.impact - dt * 4.6).max(0.);
+        if self.airborne > 0.65 && !jumping && !swimming && !flying {
+            self.impact = 1.;
+        }
+        self.airborne += (air - self.airborne) * blend;
+        let bend = (self.impact * std::f32::consts::PI).sin();
+        let stride = self.stride;
+        let air = self.airborne;
+        let drift = if flying { 1. } else { 0. };
+        let swim = if swimming { 1. } else { 0. };
+        self.phase = (self.phase + dt * (3. + 1.65 * speed).min(13.)) % std::f32::consts::TAU;
+        let (step, lift) = self.phase.sin_cos();
+        let forward = (-v.z / speed.max(0.01)).clamp(-1., 1.);
+        let lateral = (v.x / speed.max(0.01)).clamp(-1., 1.);
+        let breath = (time * 2.6).sin();
+        let paddle = (time * 5.5).sin() * swim;
+        let strike = (swing * std::f32::consts::PI).sin().max(0.);
+        let windup = -(swing * std::f32::consts::TAU).sin() * strike;
+        let lean =
+            -0.14 * forward * stride - 0.32 * drift - 0.58 * swim - 0.14 * bend - 0.13 * strike;
+        let turn = -0.14 * step * stride + 0.38 * strike;
+        if let Ok(mut chest) = tf.get_mut(self.chest) {
+            let pivot = Vec3::Y * 0.695;
+            chest.rotation = Quat::from_euler(
+                EulerRot::YXZ,
+                turn,
+                lean,
+                -0.10 * lateral * stride + 0.025 * step * stride,
+            );
+            chest.translation = pivot - chest.rotation * pivot
+                + Vec3::new(0.024 * step * stride, 0.009 * breath + 0.02 * paddle, 0.);
+        }
+        if let Ok(mut head) = tf.get_mut(self.head) {
+            head.rotation = Quat::from_rotation_y(-turn)
+                * Quat::from_rotation_x((pitch - lean * 0.8).clamp(-0.94, 1.) + 0.018 * breath);
+        }
+        let mut floor = f32::INFINITY;
+        for ((arm, (hip, knee)), s) in self.arms.iter().zip(self.legs).zip(SIDES) {
+            let gait = s * step * stride;
+            let recovery = (s * lift).max(0.) * stride;
+            let tuck = 0.78 * recovery
+                + air * (0.67 + s * 0.28)
+                + 0.78 * bend
+                + 0.23 * drift
+                + 0.32 * swim;
+            if let Ok([mut thigh, mut shin]) = tf.get_many_mut([hip, knee]) {
+                let side_step = 0.23 * (gait * lateral + stride * lateral.abs());
+                thigh.rotation = Quat::from_rotation_z(s * (side_step + 0.045 * air + 0.12 * swim))
+                    * Quat::from_rotation_x(
+                        0.65 * gait * forward + 0.51 * tuck + air * s * 0.30
+                            - 0.28 * drift
+                            - 0.36 * swim
+                            + s * 0.31 * paddle,
+                    );
+                shin.rotation = Quat::from_rotation_x(-tuck);
+                // Project the sole onto world Y, including the toe and heel when tilted.
+                let up = (thigh.rotation * shin.rotation).inverse() * Vec3::Y;
+                let sole =
+                    up.dot(Vec3::new(0., -0.355, -0.035)) - up.x.abs() * 0.105 - up.z.abs() * 0.15;
+                floor = floor.min(0.695 + (thigh.rotation * shin.translation).y + sole);
+            }
+            if let Ok([mut upper, mut lower]) = tf.get_many_mut([arm.shoulder, arm.elbow]) {
+                let right = s > 0.;
+                let grip = right && armed;
+                let punch = if right { strike } else { 0. };
+                let reach = if grip { 0.55 } else { 0. };
+                let arc = -0.59 * gait * forward * (1. - punch) * if grip { 0.35 } else { 1. };
+                let elbow = stride * (0.38 + 0.17 * s * step) + swim * 0.35 + 0.14 * air;
+                let spread = 0.08
+                    + 0.022 * breath
+                    + 0.42 * air
+                    + 0.74 * drift
+                    + swim * (0.75 + 0.4 * s * paddle);
+                upper.rotation = Quat::from_rotation_z(s * (spread - 0.18 * punch))
+                    * Quat::from_rotation_x(
+                        reach + arc - 0.36 * elbow
+                            + 0.21 * air
+                            + 0.34 * drift
+                            + 0.9 * swim
+                            + punch * (1.20 - reach + pitch * 0.55)
+                            + if right { windup * 0.45 } else { -0.24 * strike },
+                    );
+                lower.rotation = Quat::from_rotation_x(
+                    elbow * (1. - punch) + if right { 0.45 * windup.max(0.) } else { 0. },
+                );
+            }
+        }
+        if let Ok([mut chest, mut left, mut right]) =
+            tf.get_many_mut([self.chest, self.legs[0].0, self.legs[1].0])
+        {
+            let adjust = floor.clamp(-0.08, 0.12) * (1. - air) * (1. - swim) * (1. - drift);
+            chest.translation.y -= adjust;
+            left.translation.y = 0.695 - adjust;
+            right.translation.y = 0.695 - adjust;
+        }
+    }
+}

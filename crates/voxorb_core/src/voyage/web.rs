@@ -138,6 +138,7 @@ impl From<WebTraveler> for TravelerSave {
         };
         settings.clamp_ranges();
         Self {
+            wardrobe: Default::default(),
             inventory: raw.inventory,
             armor: std::array::from_fn(|i| raw.armor.get(i).cloned().flatten()),
             hp: raw.player.hp.unwrap_or(20),

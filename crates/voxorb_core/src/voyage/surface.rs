@@ -58,6 +58,7 @@ impl TravelerSave {
             }
         }
         Self {
+            wardrobe: player.wardrobe,
             inventory: inv.slots,
             armor: inv.armor,
             hp: player.hp,
@@ -70,6 +71,7 @@ impl TravelerSave {
     }
 
     pub fn restore(&self, player: &mut PlayerState) {
+        player.wardrobe = self.wardrobe;
         let inv = &mut player.inventory;
         inv.slots = self
             .inventory

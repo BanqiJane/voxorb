@@ -3,7 +3,7 @@
 
 use crate::hand::{full_block, ItemMeshes, BLOCK_SIZE, PIXEL_SIZE};
 use crate::rowing::{arm_rotations, Rowing, SEAT, SIDES, UPPER_ARM};
-use crate::state::{GameSession, SceneMode};
+use crate::state::{GameSession, SceneMode, UiState};
 use crate::tools::ToolModels;
 use crate::voxel_render::VoxelMaterials;
 use bevy::image::ImageSampler;
@@ -19,6 +19,14 @@ use voxorb_core::player::GameMode;
 pub struct EntityRenderPlugin;
 
 mod boat_mesh;
+mod farm;
+mod outfit;
+mod preview;
+mod sculpt;
+mod traveler;
+use bevy::render::view::RenderLayers;
+pub(crate) use preview::PreviewPlugin;
+use traveler::{spawn_player_rig, PlayerRig};
 
 impl Plugin for EntityRenderPlugin {
     fn build(&self, app: &mut App) {
@@ -40,6 +48,8 @@ struct EntityRenderAssets {
     hull: Handle<Mesh>,
     oars: [Handle<Mesh>; 2],
     boat_material: Handle<StandardMaterial>,
+    farm: [(MobKind, farm::Model); 4],
+    cloth: Handle<StandardMaterial>,
     cube: Handle<Mesh>,
     quad: Handle<Mesh>,
     hurt_mat: Handle<StandardMaterial>,
@@ -49,29 +59,9 @@ struct EntityRenderAssets {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum FaceKey {
-    Pig,
-    Sheep,
-    Cow,
-    Chicken,
     Duck,
     Goose,
     Zombie,
-    Player,
-    Companion,
-}
-
-impl From<MobKind> for FaceKey {
-    fn from(k: MobKind) -> Self {
-        match k {
-            MobKind::Pig => FaceKey::Pig,
-            MobKind::Sheep => FaceKey::Sheep,
-            MobKind::Cow => FaceKey::Cow,
-            MobKind::Chicken => FaceKey::Chicken,
-            MobKind::Duck => FaceKey::Duck,
-            MobKind::Goose => FaceKey::Goose,
-            MobKind::Zombie => FaceKey::Zombie,
-        }
-    }
 }
 
 impl EntityRenderAssets {
@@ -117,41 +107,6 @@ fn build_face_image(key: FaceKey) -> Image {
     };
 
     match key {
-        FaceKey::Pig => {
-            fill(0, 0, 16, 16, hex_rgb(0xf0a5a2));
-            fill(3, 5, 1, 1, [255, 255, 255]);
-            fill(4, 5, 1, 1, hex_rgb(0x1a1a2a));
-            fill(11, 5, 1, 1, hex_rgb(0x1a1a2a));
-            fill(12, 5, 1, 1, [255, 255, 255]);
-            fill(5, 9, 6, 4, hex_rgb(0xf7c4c2));
-            fill(6, 10, 1, 1, hex_rgb(0xa06060));
-            fill(9, 10, 1, 1, hex_rgb(0xa06060));
-        }
-        FaceKey::Sheep => {
-            fill(0, 0, 16, 16, hex_rgb(0xd6cfc4));
-            fill(3, 6, 1, 1, [255, 255, 255]);
-            fill(4, 6, 1, 1, hex_rgb(0x1a1a2a));
-            fill(11, 6, 1, 1, hex_rgb(0x1a1a2a));
-            fill(12, 6, 1, 1, [255, 255, 255]);
-            fill(7, 11, 2, 1, hex_rgb(0xb0a89a));
-        }
-        FaceKey::Cow => {
-            fill(0, 0, 16, 16, hex_rgb(0x5b4436));
-            fill(3, 5, 1, 1, [255, 255, 255]);
-            fill(4, 5, 1, 1, hex_rgb(0x1a1a2a));
-            fill(11, 5, 1, 1, hex_rgb(0x1a1a2a));
-            fill(12, 5, 1, 1, [255, 255, 255]);
-            fill(4, 9, 8, 5, hex_rgb(0xd8c8c0));
-            fill(6, 11, 1, 1, hex_rgb(0xa08078));
-            fill(9, 11, 1, 1, hex_rgb(0xa08078));
-        }
-        FaceKey::Chicken => {
-            fill(0, 0, 16, 16, hex_rgb(0xf4f2ec));
-            fill(2, 5, 1, 1, [255, 255, 255]);
-            fill(3, 5, 1, 2, hex_rgb(0x181820));
-            fill(13, 5, 1, 1, [255, 255, 255]);
-            fill(12, 5, 1, 2, hex_rgb(0x181820));
-        }
         FaceKey::Duck => {
             fill(0, 0, 16, 16, hex_rgb(0x246b47));
             fill(2, 5, 1, 1, hex_rgb(0xe8f4ec));
@@ -171,31 +126,6 @@ fn build_face_image(key: FaceKey) -> Image {
             fill(3, 5, 3, 2, hex_rgb(0x132a13));
             fill(10, 5, 3, 2, hex_rgb(0x132a13));
             fill(5, 10, 6, 2, hex_rgb(0x132a13));
-        }
-        FaceKey::Companion => {
-            fill(0, 0, 16, 16, hex_rgb(0xb77951));
-            fill(0, 0, 16, 4, hex_rgb(0x3b2a1a));
-            for x in [0, 14] {
-                fill(x, 4, 2, 4, hex_rgb(0x3b2a1a));
-            }
-            for x in [3, 10] {
-                fill(x, 5, 3, 1, hex_rgb(0x62351c));
-                fill(x, 7, 3, 2, hex_rgb(0xfdf2e0));
-                fill(if x == 3 { 4 } else { 10 }, 7, 2, 2, hex_rgb(0x263435));
-            }
-            fill(5, 11, 6, 1, hex_rgb(0x713727));
-            fill(6, 12, 4, 1, hex_rgb(0x713727));
-        }
-        FaceKey::Player => {
-            fill(0, 0, 16, 16, hex_rgb(0xc69c6d));
-            fill(0, 0, 16, 4, hex_rgb(0x3b2a1a));
-            fill(0, 4, 2, 4, hex_rgb(0x3b2a1a));
-            fill(14, 4, 2, 4, hex_rgb(0x3b2a1a));
-            fill(3, 6, 3, 3, [255, 255, 255]);
-            fill(10, 6, 3, 3, [255, 255, 255]);
-            fill(4, 8, 1, 2, hex_rgb(0x3a5a8a));
-            fill(11, 8, 1, 2, hex_rgb(0x3a5a8a));
-            fill(5, 12, 6, 1, hex_rgb(0x8a5a42));
         }
     }
 
@@ -236,17 +166,7 @@ fn setup_entity_render_assets(
     });
 
     let mut face_mats = HashMap::new();
-    for key in [
-        FaceKey::Pig,
-        FaceKey::Sheep,
-        FaceKey::Cow,
-        FaceKey::Chicken,
-        FaceKey::Duck,
-        FaceKey::Goose,
-        FaceKey::Zombie,
-        FaceKey::Player,
-        FaceKey::Companion,
-    ] {
+    for key in [FaceKey::Duck, FaceKey::Goose, FaceKey::Zombie] {
         let img = images.add(build_face_image(key));
         let mat = materials.add(StandardMaterial {
             base_color_texture: Some(img),
@@ -258,6 +178,12 @@ fn setup_entity_render_assets(
     }
 
     commands.insert_resource(EntityRenderAssets {
+        farm: farm::models(&mut meshes),
+        cloth: materials.add(StandardMaterial {
+            perceptual_roughness: 0.92,
+            reflectance: 0.09,
+            ..default()
+        }),
         hull: meshes.add(boat_mesh::hull()),
         oars: SIDES.map(|side| meshes.add(boat_mesh::oar(side))),
         boat_material: materials.add(StandardMaterial {
@@ -282,6 +208,7 @@ fn setup_entity_render_assets(
 // ============================================================
 
 struct MobRig {
+    farm: Option<farm::Joints>,
     root: Entity,
     legs: Vec<Entity>,
     wings: Vec<(Entity, f32)>,
@@ -336,24 +263,13 @@ fn spawn_head_with_face(
         Quat::IDENTITY,
         parts,
     );
-    let face_plus_z = !matches!(face_key, FaceKey::Player | FaceKey::Companion);
     if let Some(fmat) = assets.face_mats.get(&face_key) {
-        let z_off = if face_plus_z {
-            size[2] * 0.5 + 0.004
-        } else {
-            -(size[2] * 0.5 + 0.004)
-        };
-        let rot = if face_plus_z {
-            Quat::IDENTITY
-        } else {
-            Quat::from_rotation_y(std::f32::consts::PI)
-        };
+        let z_off = size[2] * 0.5 + 0.004;
         let fe = commands
             .spawn((
                 Mesh3d(assets.quad.clone()),
                 MeshMaterial3d(fmat.clone()),
                 Transform::from_translation(Vec3::new(pos[0], pos[1], pos[2] + z_off))
-                    .with_rotation(rot)
                     .with_scale(Vec3::new(size[0], size[1], 1.0)),
             ))
             .id();
@@ -442,116 +358,6 @@ fn spawn_mob_rig(
                     &cube,
                     limb_m.clone(),
                     ([0.2, 0.72, 0.2], [0.0, -0.36, 0.0]),
-                    Quat::IDENTITY,
-                    &mut parts,
-                );
-                legs.push(leg_pivot);
-            }
-        }
-        MobKind::Chicken => {
-            let body_m = assets.color_mat(materials, hex_rgb(0xf4f2ec));
-            let head_m = assets.color_mat(materials, hex_rgb(0xf4f2ec));
-            let wing_m = assets.color_mat(materials, hex_rgb(0xe6e3da));
-            let leg_m = assets.color_mat(materials, hex_rgb(0xe5ad28));
-            let beak_m = assets.color_mat(materials, hex_rgb(0xd99226));
-            let comb_m = assets.color_mat(materials, hex_rgb(0xd62b2b));
-
-            spawn_box_child(
-                commands,
-                root,
-                &cube,
-                body_m,
-                ([0.34, 0.28, 0.42], [0.0, 0.34, 0.0]),
-                Quat::IDENTITY,
-                &mut parts,
-            );
-            spawn_box_child(
-                commands,
-                root,
-                &cube,
-                wing_m.clone(),
-                ([0.16, 0.14, 0.10], [0.0, 0.42, -0.24]),
-                Quat::IDENTITY,
-                &mut parts,
-            );
-            spawn_head_with_face(
-                commands,
-                root,
-                assets,
-                head_m,
-                FaceKey::Chicken,
-                ([0.24, 0.26, 0.22], [0.0, 0.52, 0.22]),
-                &mut parts,
-            );
-            spawn_box_child(
-                commands,
-                root,
-                &cube,
-                beak_m,
-                ([0.14, 0.08, 0.12], [0.0, 0.50, 0.38]),
-                Quat::IDENTITY,
-                &mut parts,
-            );
-            spawn_box_child(
-                commands,
-                root,
-                &cube,
-                comb_m.clone(),
-                ([0.06, 0.10, 0.16], [0.0, 0.69, 0.22]),
-                Quat::IDENTITY,
-                &mut parts,
-            );
-            spawn_box_child(
-                commands,
-                root,
-                &cube,
-                comb_m,
-                ([0.08, 0.09, 0.08], [0.0, 0.42, 0.34]),
-                Quat::IDENTITY,
-                &mut parts,
-            );
-
-            for sx in [-1.0_f32, 1.0] {
-                let wing_pivot = commands
-                    .spawn((
-                        Transform::from_xyz(sx * 0.17, 0.46, 0.0),
-                        Visibility::default(),
-                    ))
-                    .id();
-                commands.entity(root).add_child(wing_pivot);
-                spawn_box_child(
-                    commands,
-                    wing_pivot,
-                    &cube,
-                    wing_m.clone(),
-                    ([0.06, 0.20, 0.30], [sx * 0.03, -0.10, 0.0]),
-                    Quat::IDENTITY,
-                    &mut parts,
-                );
-                wings.push((wing_pivot, sx));
-
-                let leg_pivot = commands
-                    .spawn((
-                        Transform::from_xyz(sx * 0.09, 0.20, -0.02),
-                        Visibility::default(),
-                    ))
-                    .id();
-                commands.entity(root).add_child(leg_pivot);
-                spawn_box_child(
-                    commands,
-                    leg_pivot,
-                    &cube,
-                    leg_m.clone(),
-                    ([0.06, 0.20, 0.06], [0.0, -0.10, 0.0]),
-                    Quat::IDENTITY,
-                    &mut parts,
-                );
-                spawn_box_child(
-                    commands,
-                    leg_pivot,
-                    &cube,
-                    leg_m.clone(),
-                    ([0.10, 0.03, 0.12], [0.0, -0.19, 0.02]),
                     Quat::IDENTITY,
                     &mut parts,
                 );
@@ -769,67 +575,14 @@ fn spawn_mob_rig(
                 legs.push(leg_pivot);
             }
         }
-        MobKind::Pig | MobKind::Sheep | MobKind::Cow => {
-            let (body_hex, head_hex, leg_hex) = match kind {
-                MobKind::Pig => (0xf0a5a2, 0xf0a5a2, 0xdb8f8c),
-                MobKind::Sheep => (0xe8e8e8, 0xd6cfc4, 0xb0a89a),
-                _ => (0x5b4436, 0x5b4436, 0x4a352a),
-            };
-            let body_m = assets.color_mat(materials, hex_rgb(body_hex));
-            let head_m = assets.color_mat(materials, hex_rgb(head_hex));
-            let leg_m = assets.color_mat(materials, hex_rgb(leg_hex));
-            let is_pig = kind == MobKind::Pig;
-            let leg_h = if is_pig { 0.34 } else { 0.5 };
-            let body_y = leg_h + if is_pig { 0.24 } else { 0.3 };
-            let body_h = if is_pig { 0.48 } else { 0.62 };
-            let hs = if is_pig { 0.52 } else { 0.46 };
-
-            spawn_box_child(
-                commands,
-                root,
-                &cube,
-                body_m,
-                ([0.62, body_h, 0.98], [0.0, body_y, 0.0]),
-                Quat::IDENTITY,
-                &mut parts,
-            );
-            spawn_head_with_face(
-                commands,
-                root,
-                assets,
-                head_m,
-                FaceKey::from(kind),
-                (
-                    [hs, hs, hs],
-                    [0.0, body_y + if is_pig { 0.06 } else { 0.22 }, 0.62],
-                ),
-                &mut parts,
-            );
-            for sx in [-1.0_f32, 1.0] {
-                for sz in [-1.0_f32, 1.0] {
-                    let leg_pivot = commands
-                        .spawn((
-                            Transform::from_xyz(sx * 0.2, leg_h, sz * 0.32),
-                            Visibility::default(),
-                        ))
-                        .id();
-                    commands.entity(root).add_child(leg_pivot);
-                    spawn_box_child(
-                        commands,
-                        leg_pivot,
-                        &cube,
-                        leg_m.clone(),
-                        ([0.18, leg_h, 0.18], [0.0, -leg_h * 0.5, 0.0]),
-                        Quat::IDENTITY,
-                        &mut parts,
-                    );
-                    legs.push(leg_pivot);
-                }
-            }
+        MobKind::Chicken | MobKind::Pig | MobKind::Sheep | MobKind::Cow => {
+            let (_, model) = assets.farm.iter().find(|(k, _)| *k == kind).unwrap();
+            return model.spawn(commands, root, &assets.cloth);
         }
     }
 
     MobRig {
+        farm: None,
         root,
         legs,
         wings,
@@ -841,7 +594,7 @@ fn spawn_mob_rig(
 
 fn sync_mob_models(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, ui): (Res<Time>, Res<UiState>),
     session: Res<GameSession>,
     (mut assets, mut materials): (ResMut<EntityRenderAssets>, ResMut<Assets<StandardMaterial>>),
     mut store: ResMut<MobModelStore>,
@@ -855,7 +608,11 @@ fn sync_mob_models(
         return;
     }
 
-    let dt = time.delta_secs().min(0.1);
+    let dt = if ui.pauses_world() {
+        0.
+    } else {
+        time.delta_secs().min(0.1)
+    };
     let mut alive_ids = HashSet::with_capacity(session.mobs.mobs.len());
 
     for m in &session.mobs.mobs {
@@ -929,7 +686,9 @@ fn sync_mob_models(
                 }
             }
         }
-        let _ = mob_spec(m.kind);
+        if let Some(joints) = &mut rig.farm {
+            joints.animate(m, session.simulation_seconds, dt, &mut tf_q);
+        }
     }
 
     // Despawn removed mobs
@@ -1004,11 +763,19 @@ fn spawn_passenger(
     commands: &mut Commands,
     assets: &mut EntityRenderAssets,
     materials: &mut Assets<StandardMaterial>,
+    meshes: &mut Assets<Mesh>,
     passenger: Passenger,
 ) -> PassengerRig {
     let (root, head) = match passenger {
         Passenger::Companion => {
-            let sailor = spawn_player_rig(commands, assets, materials, true);
+            let sailor = spawn_player_rig(
+                commands,
+                meshes,
+                &assets.cloth,
+                traveler::companion(),
+                RenderLayers::default(),
+                true,
+            );
             (sailor.root, Some(sailor.head))
         }
         Passenger::Animal { kind, .. } => {
@@ -1042,6 +809,7 @@ fn sync_boat_models(
     mut commands: Commands,
     session: Res<GameSession>,
     (mut assets, mut materials): (ResMut<EntityRenderAssets>, ResMut<Assets<StandardMaterial>>),
+    mut meshes: ResMut<Assets<Mesh>>,
     mut store: ResMut<BoatModelStore>,
     mut tf_q: Query<&mut Transform>,
 ) {
@@ -1084,7 +852,8 @@ fn sync_boat_models(
                 commands.entity(old.root).despawn_recursive();
             }
             if let Some(who) = boat.passenger {
-                let passenger = spawn_passenger(&mut commands, &mut assets, &mut materials, who);
+                let passenger =
+                    spawn_passenger(&mut commands, &mut assets, &mut materials, &mut meshes, who);
                 commands.entity(rig.root).add_child(passenger.root);
                 rig.passenger = Some(passenger);
             }
@@ -1198,257 +967,39 @@ fn drop_pose(d: &voxorb_core::drops::ItemDrop, tool: bool) -> Transform {
 // Player model (also visible in first person while rowing)
 // ============================================================
 
-struct ArmRig {
-    shoulder: Entity,
-    elbow: Entity,
-}
-
-struct PlayerRig {
-    root: Entity,
-    head: Entity,
-    arms: [ArmRig; 2],
-    leg_l: Entity,
-    leg_r: Entity,
-    walk_phase: f32,
-    held: Option<(Entity, u16)>,
-}
-
 #[derive(Resource, Default)]
 struct PlayerModelStore {
     rig: Option<PlayerRig>,
 }
 
-fn spawn_player_rig(
-    commands: &mut Commands,
-    assets: &mut EntityRenderAssets,
-    materials: &mut Assets<StandardMaterial>,
-    companion: bool,
-) -> PlayerRig {
-    let skin_m = assets.color_mat(
-        materials,
-        hex_rgb(if companion { 0xb77951 } else { 0xc69c6d }),
-    );
-    let hair_m = assets.color_mat(materials, hex_rgb(0x3b2a1a));
-    let shirt_m = assets.color_mat(
-        materials,
-        hex_rgb(if companion { 0x263d59 } else { 0x2e8b8b }),
-    );
-    let shirt_light_m = assets.color_mat(
-        materials,
-        hex_rgb(if companion { 0xf6e7bd } else { 0x3fa3a3 }),
-    );
-    let pants_m = assets.color_mat(materials, hex_rgb(0x3b4a8f));
-    let pants_dark_m = assets.color_mat(materials, hex_rgb(0x333f7a));
-    let shoe_m = assets.color_mat(materials, hex_rgb(0x2a2a2a));
-    let cube = assets.cube.clone();
-
-    let root = if companion {
-        commands.spawn((
-            Transform::from_xyz(0., SEAT.y, PASSENGER_Z),
-            Visibility::Inherited,
-        ))
-    } else {
-        commands.spawn((Transform::IDENTITY, Visibility::Hidden))
-    }
-    .id();
-    let mut dummy = Vec::new();
-
-    // Head (neck hinge at y=1.35, faces -Z)
-    let head = commands
-        .spawn((
-            Transform::from_xyz(0.0, 1.35, 0.0)
-                .with_rotation(Quat::from_rotation_y(if companion { -0.35 } else { 0. })),
-            Visibility::default(),
-        ))
-        .id();
-    commands.entity(root).add_child(head);
-    spawn_head_with_face(
-        commands,
-        head,
-        assets,
-        skin_m.clone(),
-        if companion {
-            FaceKey::Companion
-        } else {
-            FaceKey::Player
-        },
-        ([0.45, 0.45, 0.45], [0.0, 0.225, 0.0]),
-        &mut dummy,
-    );
-    // Hair cap on top/back
-    spawn_box_child(
-        commands,
-        head,
-        &cube,
-        hair_m.clone(),
-        ([0.46, 0.12, 0.46], [0.0, 0.40, 0.0]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-    spawn_box_child(
-        commands,
-        head,
-        &cube,
-        hair_m,
-        ([0.46, 0.34, 0.08], [0.0, 0.25, 0.20]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-
-    if companion {
-        // Straw hat with a red hatband and a sailor's neckerchief.
-        for (parent, size, pos, color) in [
-            (head, [0.64, 0.044, 0.64], [0., 0.39, 0.], 0xe7b862),
-            (head, [0.49, 0.146, 0.5], [0., 0.472, 0.], 0xd59a4b),
-            (head, [0.5, 0.047, 0.51], [0., 0.438, 0.], 0xa23627),
-            (root, [0.475, 0.083, 0.277], [0., 1.316, 0.], 0xbd3d2d),
-            (root, [0.10, 0.18, 0.059], [0.092, 1.20, -0.135], 0xc4462c),
-            (root, [0.458, 0.075, 0.236], [0., 0.92, 0.], 0xf6e7bd),
-            (root, [0.458, 0.075, 0.236], [0., 0.78, 0.], 0xf6e7bd),
-        ] {
-            let mat = assets.color_mat(materials, hex_rgb(color));
-            spawn_box_child(
-                commands,
-                parent,
-                &cube,
-                mat,
-                (size, pos),
-                Quat::IDENTITY,
-                &mut dummy,
-            );
-        }
-    }
-    // Torso + chest badge
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        shirt_m.clone(),
-        ([0.45, 0.675, 0.225], [0.0, 1.0125, 0.0]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-    spawn_box_child(
-        commands,
-        root,
-        &cube,
-        shirt_light_m,
-        ([0.12, 0.12, 0.016], [0.0, 1.14, -0.118]),
-        Quat::IDENTITY,
-        &mut dummy,
-    );
-
-    // Arms
-    let arms = SIDES.map(|side| {
-        let arm = commands
-            .spawn((
-                Transform::from_xyz(side * 0.3375, 1.35, 0.0).with_rotation(if companion {
-                    Quat::from_rotation_z(-side * 0.19) * Quat::from_rotation_x(0.31)
-                } else {
-                    Quat::IDENTITY
-                }),
-                Visibility::default(),
-            ))
-            .id();
-        commands.entity(root).add_child(arm);
-        spawn_box_child(
-            commands,
-            arm,
-            &cube,
-            shirt_m.clone(),
-            ([0.225, UPPER_ARM, 0.225], [0.0, -UPPER_ARM * 0.5, 0.0]),
-            Quat::IDENTITY,
-            &mut dummy,
-        );
-        let elbow = commands
-            .spawn((
-                Transform::from_xyz(0., -UPPER_ARM, 0.)
-                    .with_rotation(Quat::from_rotation_x(if companion { 0.34 } else { 0. })),
-                Visibility::default(),
-            ))
-            .id();
-        commands.entity(arm).add_child(elbow);
-        spawn_box_child(
-            commands,
-            elbow,
-            &cube,
-            skin_m.clone(),
-            ([0.215, 0.375, 0.215], [0.0, -UPPER_ARM * 0.5, 0.0]),
-            Quat::IDENTITY,
-            &mut dummy,
-        );
-        ArmRig {
-            shoulder: arm,
-            elbow,
-        }
-    });
-
-    // Legs
-    let mk_leg = |commands: &mut Commands,
-                  side: f32,
-                  p_mat: Handle<StandardMaterial>,
-                  dummy: &mut Vec<_>|
-     -> Entity {
-        let leg = commands
-            .spawn((
-                Transform::from_xyz(side * 0.1125, 0.675, 0.0)
-                    .with_rotation(Quat::from_rotation_x(if companion { 1.19 } else { 0. })),
-                Visibility::default(),
-            ))
-            .id();
-        commands.entity(root).add_child(leg);
-        spawn_box_child(
-            commands,
-            leg,
-            &cube,
-            p_mat,
-            ([0.22, 0.535, 0.22], [0.0, -0.2675, 0.0]),
-            Quat::IDENTITY,
-            dummy,
-        );
-        spawn_box_child(
-            commands,
-            leg,
-            &cube,
-            shoe_m.clone(),
-            ([0.23, 0.14, 0.25], [0.0, -0.605, -0.012]),
-            Quat::IDENTITY,
-            dummy,
-        );
-        leg
-    };
-    let leg_l = mk_leg(commands, -1.0, pants_m, &mut dummy);
-    let leg_r = mk_leg(commands, 1.0, pants_dark_m, &mut dummy);
-
-    PlayerRig {
-        root,
-        head,
-        arms,
-        leg_l,
-        leg_r,
-        walk_phase: 0.0,
-        held: None,
-    }
-}
-
 fn sync_player_model(
     mut commands: Commands,
-    time: Res<Time>,
+    (time, ui): (Res<Time>, Res<UiState>),
     session: Res<GameSession>,
-    (mut assets, mut materials, tools): (
-        ResMut<EntityRenderAssets>,
-        ResMut<Assets<StandardMaterial>>,
+    (assets, mut meshes, tools): (
+        Res<EntityRenderAssets>,
+        ResMut<Assets<Mesh>>,
         Res<ToolModels>,
     ),
     mut store: ResMut<PlayerModelStore>,
     mut tf_q: Query<&mut Transform>,
     mut vis_q: Query<&mut Visibility>,
 ) {
-    let rig = store
-        .rig
-        .get_or_insert_with(|| spawn_player_rig(&mut commands, &mut assets, &mut materials, false));
-
     let p = &session.player;
+    let look = p.wardrobe.worn;
+    if let Some(old) = store.rig.take_if(|r| r.look != look) {
+        commands.entity(old.root).despawn_recursive();
+    }
+    let rig = store.rig.get_or_insert_with(|| {
+        spawn_player_rig(
+            &mut commands,
+            &mut meshes,
+            &assets.cloth,
+            look,
+            RenderLayers::default(),
+            false,
+        )
+    });
     let boat = p.mounted_boat.and_then(|i| session.boats.get(i));
     let first = session.perspective == Perspective::First;
     let visible = session.scene == SceneMode::Surface
@@ -1484,7 +1035,7 @@ fn sync_player_model(
             commands.entity(entity).despawn_recursive();
         }
         if let Some(id) = selected {
-            let mut pose = Transform::from_xyz(0., -0.56, -0.06).with_scale(Vec3::splat(1.55));
+            let mut pose = Transform::from_xyz(0., -0.28, -0.035).with_scale(Vec3::splat(1.55));
             if voxorb_core::blocks::item_def(id).is_some_and(|def| def.bucket) {
                 pose.rotation = Quat::from_rotation_x(-0.58);
                 pose.translation -= pose.rotation * (pose.scale * crate::tools::BUCKET_GRIP);
@@ -1500,7 +1051,7 @@ fn sync_player_model(
                     pose,
                 ))
                 .id();
-            commands.entity(rig.arms[1].shoulder).add_child(entity);
+            commands.entity(rig.arms[1].elbow).add_child(entity);
             rig.held = Some((entity, id));
         }
     }
@@ -1513,11 +1064,7 @@ fn sync_player_model(
             tf.rotation = Quat::from_rotation_y(1.25 * (p.yaw - boat.yaw).sin())
                 * Quat::from_rotation_x(p.pitch.clamp(-1.15, 1.15));
         }
-        for leg in [rig.leg_l, rig.leg_r] {
-            if let Ok(mut tf) = tf_q.get_mut(leg) {
-                tf.rotation = Quat::from_rotation_x(1.24);
-            }
-        }
+        rig.seated(&mut tf_q);
         for ((arm, side), oar) in rig.arms.iter().zip(SIDES).zip(session.rowing.oars()) {
             if let Ok([mut shoulder, mut elbow]) = tf_q.get_many_mut([arm.shoulder, arm.elbow]) {
                 (shoulder.rotation, elbow.rotation) =
@@ -1527,46 +1074,27 @@ fn sync_player_model(
         return;
     }
 
-    let dt = time.delta_secs().min(0.1);
-    let speed = p.vx.hypot(p.vz);
-    let moving = p.on_ground && !p.flying && speed > 0.4;
-    if moving {
-        rig.walk_phase += dt * (3.0 + speed * 1.8).min(10.0);
+    let facing = Quat::from_rotation_y(p.yaw);
+    if let Ok(mut root) = tf_q.get_mut(rig.root) {
+        *root = Transform::from_xyz(p.x, p.y, p.z).with_rotation(facing);
     }
-
-    if let Ok(mut tf) = tf_q.get_mut(rig.root) {
-        tf.translation = Vec3::new(p.x, p.y, p.z);
-        tf.rotation = Quat::from_rotation_y(p.yaw);
-    }
-    if let Ok(mut tf) = tf_q.get_mut(rig.head) {
-        tf.rotation = Quat::from_rotation_x(p.pitch.clamp(-1.15, 1.15));
-    }
-
-    let (leg_l, leg_r, arm_l, arm_r) = if moving {
-        let amp = (0.25 + speed * 0.09).min(0.8);
-        let s = rig.walk_phase.sin();
-        (s * amp, -s * amp, -s * amp * 0.8, s * amp * 0.8)
-    } else {
-        (0.0, 0.0, 0.0, 0.0)
+    let swimming = !p.flying && (p.eye_in_water || (p.feet_in_water && !p.on_ground));
+    let pose = traveler::Motion {
+        time: (session.simulation_seconds % 10000.) as f32,
+        velocity: facing.inverse() * Vec3::new(p.vx, p.vy, p.vz),
+        pitch: p.pitch,
+        flying: p.flying,
+        jumping: !p.on_ground && !p.flying && !swimming && p.vy.abs() > 0.01,
+        swimming,
+        swing: p.swing_timer,
+        armed: selected.is_some(),
     };
-
-    if let Ok(mut tf) = tf_q.get_mut(rig.leg_l) {
-        tf.rotation = Quat::from_rotation_x(leg_l);
-    }
-    if let Ok(mut tf) = tf_q.get_mut(rig.leg_r) {
-        tf.rotation = Quat::from_rotation_x(leg_r);
-    }
-    let arm_r = if selected.is_some() {
-        0.58 + arm_r * 0.35 - 0.48 * (p.swing_timer * std::f32::consts::PI).sin()
+    let dt = if ui.pauses_world() {
+        0.
     } else {
-        arm_r
+        time.delta_secs().min(0.1)
     };
-    for (arm, angle) in rig.arms.iter().zip([arm_l, arm_r]) {
-        if let Ok([mut shoulder, mut elbow]) = tf_q.get_many_mut([arm.shoulder, arm.elbow]) {
-            shoulder.rotation = Quat::from_rotation_x(angle);
-            elbow.rotation = Quat::IDENTITY;
-        }
-    }
+    rig.animate(&mut tf_q, pose, dt);
 }
 
 #[cfg(test)]
@@ -1639,6 +1167,66 @@ mod tests {
             .id();
         app.update();
         (app, camera)
+    }
+
+    #[test]
+    fn wardrobe_pauses_boat_and_discards_unconfirmed_changes() {
+        use crate::state::ActiveModal;
+        use voxorb_core::appearance::Hat;
+        let file = Scratch::new("wardrobe-boat");
+        let (mut app, _) = ocean_app(&file);
+        let press = |app: &mut App, key| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(key);
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+        };
+        let start = app.world().resource::<GameSession>().sim_ms;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(50));
+        press(&mut app, KeyCode::KeyC);
+        assert_eq!(
+            app.world().resource::<UiState>().modal,
+            ActiveModal::Wardrobe
+        );
+        app.world_mut()
+            .resource_mut::<UiState>()
+            .dressing
+            .draft
+            .worn
+            .hat = Hat::Straw;
+        press(&mut app, KeyCode::KeyW);
+        assert_eq!(app.world().resource::<GameSession>().sim_ms, start);
+        press(&mut app, KeyCode::Escape);
+        assert_eq!(app.world().resource::<UiState>().modal, ActiveModal::None);
+        let root = app
+            .world()
+            .resource::<PlayerModelStore>()
+            .rig
+            .as_ref()
+            .unwrap()
+            .root;
+        let mut game = app.world_mut().resource_mut::<GameSession>();
+        assert_eq!(game.player.wardrobe.worn.hat, Hat::Goggles);
+        game.player.wardrobe.worn.hat = Hat::Beanie;
+        app.update();
+        app.update();
+        assert!(app.world().get::<Transform>(root).is_none());
+        let rig = app
+            .world()
+            .resource::<PlayerModelStore>()
+            .rig
+            .as_ref()
+            .unwrap();
+        assert_eq!(rig.look.hat, Hat::Beanie);
+        assert_eq!(
+            app.world().get::<Visibility>(rig.root),
+            Some(&Visibility::Inherited)
+        );
     }
 
     #[test]

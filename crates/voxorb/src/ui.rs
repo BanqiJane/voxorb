@@ -7,6 +7,8 @@ mod pause;
 mod scanner;
 mod stacks;
 mod tablet;
+pub(crate) mod wardrobe;
+pub(crate) use wardrobe::{DressingRoom, TryPose};
 mod world_map;
 use equipment::draw_item_badge;
 pub(crate) use stacks::StackDialog;
@@ -54,12 +56,14 @@ impl FrameStats {
 
 impl Plugin for GameUiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, configure_cjk_fonts).add_systems(
-            Update,
-            render_game_ui
-                .after(crate::input_sim::step_simulation_and_interactions)
-                .before(crate::SceneSync),
-        );
+        app.add_plugins(crate::entity_render::PreviewPlugin)
+            .add_systems(Startup, configure_cjk_fonts)
+            .add_systems(
+                Update,
+                render_game_ui
+                    .after(crate::input_sim::step_simulation_and_interactions)
+                    .before(crate::SceneSync),
+            );
     }
 }
 
@@ -148,7 +152,7 @@ fn render_game_ui(
                             let hint=if session.scene==SceneMode::Space || session.player.mode==GameMode::Spectator {
                                 "单击控制视角   ·   WASD 移动   ·   G 星际导航   ·   Esc 暂停"
                             } else {
-                                "单击控制视角   ·   WASD 移动   ·   E 背包   ·   G 星际导航   ·   Esc 暂停"
+                                "单击控制视角   ·   WASD 移动   ·   E 背包   ·   C 装扮   ·   G 星际导航   ·   Esc 暂停"
                             };
                             u.colored_label(egui::Color32::WHITE,hint);
                         });
@@ -178,6 +182,7 @@ fn render_game_ui(
     }
     match modal {
         ActiveModal::None => {}
+        ActiveModal::Wardrobe => wardrobe::show(ctx, &mut session, &mut ui),
         ActiveModal::BoatPassenger => draw_boat_passenger(ctx, &mut session, &mut ui),
         ActiveModal::Pause => {
             let mut primary_win = win_q.get_single_mut().ok();
@@ -762,6 +767,7 @@ fn draw_inventory_modal(
     let player = &session.player;
     let furnace = near_furnace(&session.world, player.x, player.y, player.z);
     let mut close_now = false;
+    let mut dress = false;
     let slot_sz = 38.0_f32;
     let left_w = 396.0_f32;
     let right_w = 322.0_f32;
@@ -912,6 +918,9 @@ fn draw_inventory_modal(
                     |u| {
                         u.set_max_width(right_w);
                         u.horizontal(|u| {
+                            if !workbench && u.button("装扮 C").clicked() {
+                                dress = true;
+                            }
                             if u.selectable_label(!ui.show_item_library, "📖 配方书")
                                 .clicked()
                             {
@@ -939,7 +948,10 @@ fn draw_inventory_modal(
             });
         });
 
-    if close_now {
+    if dress {
+        return_craft_and_cursor(session, ui);
+        ui.open_wardrobe(session);
+    } else if close_now {
         return_craft_and_cursor(session, ui);
         ui.modal = ActiveModal::None;
     } else if let Some(window) = window {

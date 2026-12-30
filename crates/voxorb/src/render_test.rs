@@ -12,6 +12,7 @@ use voxorb_core::{player::GameMode, voyage::GraphicsQuality};
 
 mod clouds;
 mod trees;
+mod wardrobe;
 
 // A desktop focus change can pause an off-screen run. Keep the test camera
 // moving and the light at the same hour, regardless of how long loading takes.

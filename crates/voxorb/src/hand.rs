@@ -31,6 +31,7 @@ impl Plugin for HandPlugin {
 
 #[derive(Component, Default)]
 struct Hand {
+    look: voxorb_core::appearance::Look,
     model: Option<Entity>,
     selected: Option<u16>,
     screen: Option<Handle<StandardMaterial>>,
@@ -184,7 +185,7 @@ fn setup(
             flat_material,
             ..default()
         },
-        Mesh3d(meshes.add(tools::glove())),
+        Mesh3d(meshes.add(tools::glove(default()))),
         MeshMaterial3d(materials.add(StandardMaterial {
             perceptual_roughness: 0.86,
             reflectance: 0.17,
@@ -338,6 +339,12 @@ fn update_hand(
         return;
     }
     *visible = Visibility::Inherited;
+    if p.wardrobe.worn != hand.look {
+        hand.look = p.wardrobe.worn;
+        commands
+            .entity(root)
+            .insert(Mesh3d(meshes.add(tools::glove(hand.look))));
+    }
     let id = p.inventory.slots[p.selected_slot].as_ref().map(|s| s.id);
     let def = id.and_then(item_def);
     let tool = def.and_then(|d| d.tool);
@@ -443,6 +450,16 @@ fn update_hand(
     let walk = (speed / 3.0).min(1.0);
     let bob = hand.phase.sin() * 0.014 * walk + (session.elapsed_secs * 1.8).sin() * 0.0035;
     let sway = (hand.phase * 0.5).cos() * 0.009 * walk;
+    let airborne = if p.on_ground || p.flying {
+        0.
+    } else {
+        (p.vy / 9.).clamp(-1., 1.)
+    };
+    let paddle = if p.eye_in_water {
+        (session.elapsed_secs * 5.5).sin() * 0.032
+    } else {
+        0.
+    };
     let swing = (p.swing_timer * std::f32::consts::PI).sin().max(0.);
     let strike = swing * swing;
     let lift = -swing * (p.swing_timer * std::f32::consts::TAU).sin();
@@ -465,7 +482,11 @@ fn update_hand(
     transform.scale = Vec3::splat(fit);
     transform.translation = Vec3::new(
         grip_x + sway - (grip_x - (0.413 - reach) * fit) * strike + 0.14 * hand.lag.x,
-        grip_y - 0.7 * fade + bob + 0.047 * lift - 0.23 * hand.equip - 0.14 * hand.lag.y,
+        grip_y - 0.7 * fade + bob + 0.047 * lift
+            - 0.23 * hand.equip
+            - 0.14 * hand.lag.y
+            - 0.04 * airborne
+            + paddle,
         -0.595 - 0.095 * strike + lift * 0.04,
     );
     if bucket {

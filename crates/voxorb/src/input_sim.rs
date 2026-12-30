@@ -104,6 +104,16 @@ fn handle_shortcuts_and_cursor(
     }
 
     let editing = ui.editing_search || matches!(ui.modal, ActiveModal::Sign { .. });
+    if !editing && keys.just_pressed(KeyCode::KeyC) {
+        match ui.modal {
+            ActiveModal::None | ActiveModal::Inventory { workbench: false } => {
+                return_craft_and_cursor(&mut session, &mut ui);
+                ui.open_wardrobe(&session);
+            }
+            ActiveModal::Wardrobe => ui.modal = ActiveModal::None,
+            _ => {}
+        }
+    }
     if keys.just_pressed(KeyCode::KeyP)
         && session.scene == SceneMode::Surface
         && session.player.mounted_boat.is_some()
@@ -115,7 +125,7 @@ fn handle_shortcuts_and_cursor(
             _ => {}
         }
     }
-    if !editing && keys.just_pressed(KeyCode::KeyG) {
+    if !editing && ui.modal != ActiveModal::Wardrobe && keys.just_pressed(KeyCode::KeyG) {
         if ui.modal == ActiveModal::StarMap {
             ui.modal = ActiveModal::None;
         } else {
@@ -327,8 +337,8 @@ pub(crate) fn step_simulation_and_interactions(
         }
     }
 
-    // Keep the boat and the nearby animals still while choosing a passenger.
-    if matches!(ui.modal, ActiveModal::Pause | ActiveModal::BoatPassenger) {
+    // Pause the world during longer edits and passenger selection.
+    if ui.pauses_world() {
         session.player.cancel_mining();
         mouse_motion.clear();
         return;

@@ -234,6 +234,8 @@ pub struct CurrentLocation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TravelerSave {
+    #[serde(default)]
+    pub wardrobe: crate::appearance::Wardrobe,
     pub inventory: Vec<Option<ItemStack>>,
     pub armor: [Option<ItemStack>; 4],
     pub hp: i32,

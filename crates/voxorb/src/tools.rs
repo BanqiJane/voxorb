@@ -454,19 +454,31 @@ fn bucket(m: &mut Model, def: ItemDef) {
 
 /// A padded right glove. The fingers leave a shaft-sized opening through
 /// the fist. The sleeve continues along +Z towards the camera.
-pub fn glove() -> Mesh {
+pub fn glove(look: voxorb_core::appearance::Look) -> Mesh {
+    let sleeve = if look.top == voxorb_core::appearance::Top::Sailor {
+        look.skin
+    } else {
+        look.fabric
+    };
+    let pad_color = |brightness: u32| {
+        let base = if look.gloves { look.leather } else { look.skin };
+        [0, 8, 16]
+            .into_iter()
+            .map(|shift: u32| ((((base >> shift) & 255) * brightness / 100).min(255)) << shift)
+            .sum()
+    };
     let mut m = Model::default();
     let cuff = |z, r| {
         ring(r, r, 0.72).map(|p| vec3(p.x + 1.6 + 0.38 * (z - 6.), p.y - 1. - 0.65 * (z - 6.), z))
     };
-    m.solid(cuff(7., 5.25), cuff(68., 7.46), TEAL);
+    m.solid(cuff(7., 5.25), cuff(68., 7.46), sleeve);
     for (z, end, r, color) in [
-        (5.4, 8.6, 5.65, 0x213342),
-        (8.6, 9.4, 5.68, BRASS),
-        (9.4, 10.6, 5.53, 0x115461),
-        (10.6, 12., 5.66, 0x27b2a6),
-        (15.5, 16., 5.82, 0x115461),
-        (16., 16.7, 5.85, 0x27b2a6),
+        (5.4, 8.6, 5.65, look.pants),
+        (8.6, 9.4, 5.68, look.trim),
+        (9.4, 10.6, 5.53, look.pants),
+        (10.6, 12., 5.66, look.trim),
+        (15.5, 16., 5.82, look.pants),
+        (16., 16.7, 5.85, look.trim),
     ] {
         m.solid(cuff(z, r), cuff(end, r), color);
     }
@@ -474,7 +486,7 @@ pub fn glove() -> Mesh {
     m.solid(
         pad(3.6, 0., -4.6, 1.94, 5.4),
         pad(2., -0.35, 6.6, 4.88, 5.13),
-        LEATHER,
+        pad_color(66),
     );
     for i in 0..4 {
         let y = 3.9 - i as f32 * 2.6;
@@ -484,34 +496,34 @@ pub fn glove() -> Mesh {
         m.solid(
             pad(4.9 - curl, y, -4.38, 1.25, r * 0.84),
             pad(5.76 - curl, y - 0.22, 1.32, 1.29, r * 0.78),
-            0x924928,
+            pad_color(108),
         );
         m.solid(
             pad(-0.5, y, -5.4, 4.78, r),
             pad(-0.4, y, -1.9, 5., r),
-            0x864629,
+            pad_color(100),
         );
         m.solid(
             pad(-4. + curl, y, -3.65, 1.7, r),
             pad(-3.65 + curl, y, 1.45, 1.6, r),
-            0xa35b31,
+            pad_color(115),
         );
         m.solid(
             pad(-3.8 + curl, y, 1.25, 1.54, r * 0.95),
             pad(-2.02 + curl, y, 3.65, 1.33, r * 0.86),
-            0x753b28,
+            pad_color(86),
         );
     }
     // The thumb lies across the curled index finger on the camera side.
     m.solid(
         pad(-4.24, 2.24, 2.42, 1.88, 1.48),
         pad(-3.55, 3.24, 5.34, 2.16, 1.72),
-        0xc47a45,
+        pad_color(124),
     );
     m.solid(
         pad(-2.75, 3.29, 3.48, 2., 1.72),
         pad(0.68, 1.9, 7.16, 2.9, 2.44),
-        0x99502c,
+        pad_color(112),
     );
     to_bevy_mesh(m.0).unwrap()
 }

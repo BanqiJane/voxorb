@@ -45,6 +45,7 @@ pub enum ActiveModal {
     #[default]
     None,
     Pause,
+    Wardrobe,
     BoatPassenger,
     Inventory {
         workbench: bool,
@@ -78,6 +79,7 @@ pub enum PauseTab {
 #[derive(Resource)]
 pub struct UiState {
     pub modal: ActiveModal,
+    pub dressing: crate::ui::DressingRoom,
     pub pause_tab: PauseTab,
     pub craft_grid: [Option<ItemStack>; 9],
     pub held_cursor: Option<ItemStack>,
@@ -107,10 +109,20 @@ pub struct UiState {
     pub status_toast: Option<(String, f32)>,
 }
 
+impl UiState {
+    pub fn pauses_world(&self) -> bool {
+        matches!(
+            self.modal,
+            ActiveModal::Pause | ActiveModal::BoatPassenger | ActiveModal::Wardrobe
+        )
+    }
+}
+
 impl Default for UiState {
     fn default() -> Self {
         Self {
             modal: ActiveModal::None,
+            dressing: default(),
             pause_tab: PauseTab::default(),
             craft_grid: Default::default(),
             held_cursor: None,

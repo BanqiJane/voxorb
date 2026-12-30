@@ -1,6 +1,7 @@
 //! `voxorb_core`: Pure Rust simulation engine for Voxorb (voxel world, procedural planets,
 //! astronomy, orbital mechanics, eclipses, fluids, crafting, mobs, boats, drops, and saves).
 
+pub mod appearance;
 pub mod block_ids;
 pub mod blocks;
 pub mod boats;
