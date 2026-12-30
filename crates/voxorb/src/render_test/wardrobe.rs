@@ -4,6 +4,7 @@ use crate::ui::{
     TryPose,
 };
 use voxorb_core::{
+    appearance::Gender,
     block_ids::block,
     mobs::{Mob, MobKind},
     perspective::Perspective,
@@ -79,6 +80,15 @@ fn desktop_wardrobe() {
             .into_rgb8()
     };
     let wardrobe = read("wardrobe");
+    let female = read("female");
+    let changed = (270..480)
+        .flat_map(|x| (205..410).map(move |y| (x, y)))
+        .filter(|&(x, y)| wardrobe.get_pixel(x, y)[1].abs_diff(female.get_pixel(x, y)[1]) > 45)
+        .count();
+    assert!(
+        changed > 1000,
+        "gender switch did not update the model: {changed} pixels"
+    );
     let winter = read("winter");
     let changed = (230..540)
         .flat_map(|x| (220..495).map(move |y| (x, y)))
@@ -101,8 +111,12 @@ fn position(mut frame: Local<u32>, mut game: ResMut<GameSession>, mut ui: ResMut
     if *frame == 62 {
         ui.open_wardrobe(&game);
     }
+    if *frame == 82 {
+        ui.dressing.draft.worn.gender = Gender::Female;
+    }
     if *frame == 98 {
         ui.dressing.draft.worn = styles()[2].1;
+        ui.dressing.draft.worn.gender = Gender::Female;
         ui.dressing.select(Tab::Presets);
         ui.dressing.yaw = -0.45;
     }
@@ -163,7 +177,8 @@ fn capture(
     *frame += 1;
     let name = match *frame {
         58 => "farm",
-        95 => "wardrobe",
+        80 => "wardrobe",
+        95 => "female",
         117 => "winter",
         139 => "face",
         163 => "dressed",

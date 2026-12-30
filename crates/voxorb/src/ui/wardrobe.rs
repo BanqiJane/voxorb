@@ -115,6 +115,13 @@ pub(super) fn show(ctx: &egui::Context, game: &mut GameSession, state: &mut UiSt
                     );
                 }
                 ui.label(RichText::new("旅行者衣橱").size(23.).strong().color(WHITE));
+                ui.add_space(14.);
+                ui.colored_label(MUTED, "性别");
+                for (gender, label) in [(Gender::Male, "男"), (Gender::Female, "女")] {
+                    if chip(ui, label, room.draft.worn.gender == gender, 54., 30.) {
+                        room.draft.worn.gender = gender;
+                    }
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(Button::new(RichText::new("×").size(19.).color(MUTED)).frame(false))
@@ -123,7 +130,9 @@ pub(super) fn show(ctx: &egui::Context, game: &mut GameSession, state: &mut UiSt
                     {
                         cancel = true;
                     }
-                    ui.label(RichText::new("装扮不影响护甲属性").size(13.).color(MUTED));
+                    if w >= 560. {
+                        ui.label(RichText::new("装扮不影响护甲属性").size(13.).color(MUTED));
+                    }
                 });
             });
             ui.add_space(1.);
@@ -589,6 +598,7 @@ pub(crate) fn styles() -> [(&'static str, Look); 4] {
 fn try_on(worn: &mut Look, look: Look, keep_face: bool) {
     *worn = if keep_face {
         Look {
+            gender: worn.gender,
             skin: worn.skin,
             hair: worn.hair,
             hair_color: worn.hair_color,
@@ -608,7 +618,7 @@ fn presets(ui: &mut Ui, room: &mut DressingRoom) {
     ui.horizontal(|ui| {
         ui.colored_label(MUTED, "整套试穿");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.checkbox(&mut room.keep_face, "保留当前面容和发型");
+            ui.checkbox(&mut room.keep_face, "保留性别、面容和发型");
         });
     });
     let width = (ui.available_width() - 7.) / 2.;
@@ -626,7 +636,12 @@ fn presets(ui: &mut Ui, room: &mut DressingRoom) {
                     WHITE,
                 );
                 if b.clicked() {
-                    try_on(&mut draft.worn, look, room.keep_face);
+                    // Built-in sets are shared. Only a saved custom look has a chosen gender.
+                    let preset = Look {
+                        gender: draft.worn.gender,
+                        ..look
+                    };
+                    try_on(&mut draft.worn, preset, room.keep_face);
                     room.overwrite = None;
                 }
                 if width > 160. {
@@ -731,6 +746,14 @@ mod tests {
             }
         };
         ui.open_wardrobe(&game);
+        click("女", &mut game, &mut ui);
+        assert_eq!(
+            ui.dressing.draft.worn,
+            Look {
+                gender: Gender::Female,
+                ..Look::default()
+            }
+        );
         click("绒帽", &mut game, &mut ui);
         assert_eq!(ui.dressing.draft.worn.hat, Hat::Beanie);
         click("取消", &mut game, &mut ui);
@@ -738,6 +761,7 @@ mod tests {
         assert_eq!(ui.modal, ActiveModal::None);
         ui.open_wardrobe(&game);
         for label in [
+            "女",
             "近看",
             "跑步",
             "套装",
@@ -756,6 +780,7 @@ mod tests {
         assert!(ui.dressing.pose == TryPose::Run);
         assert!(game.save_pending);
         let saved = game.player.wardrobe;
+        assert_eq!(saved.worn.gender, Gender::Female);
         assert_eq!(saved.worn.hat, Hat::Straw);
         assert_eq!(saved.worn.hair, Hair::Curls);
         assert_eq!(saved.worn.top, Top::Hoodie);
@@ -764,11 +789,20 @@ mod tests {
         let (loaded, _) = GameSession::bootstrap(&file.options()).unwrap();
         assert_eq!(loaded.player.wardrobe, saved);
         ui.open_wardrobe(&game);
-        for label in ["套装", "保留当前面容和发型", "远星信使"] {
+        for label in ["套装", "保留性别、面容和发型", "远星信使"] {
             click(label, &mut game, &mut ui);
         }
         assert_eq!(ui.dressing.draft.worn.top, Top::Suit);
         assert_eq!(ui.dressing.draft.worn.hair, Hair::Curls);
+        click("男", &mut game, &mut ui);
+        click("试穿", &mut game, &mut ui);
+        assert_eq!(ui.dressing.draft.worn.gender, Gender::Male);
+        click("保留性别、面容和发型", &mut game, &mut ui);
+        click("试穿", &mut game, &mut ui);
+        assert_eq!(ui.dressing.draft.worn, saved.worn);
+        click("男", &mut game, &mut ui);
+        click("还原穿着", &mut game, &mut ui);
+        assert_eq!(ui.dressing.draft.worn, saved.worn);
         assert_eq!(game.player.wardrobe, saved);
     }
 }

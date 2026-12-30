@@ -2,6 +2,12 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Gender {
+    Male,
+    Female,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Hair {
     Crop,
     Bob,
@@ -60,6 +66,7 @@ pub enum Accessory {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
+    pub gender: Gender,
     pub skin: u32,
     pub hair: Hair,
     pub hair_color: u32,
@@ -81,6 +88,7 @@ pub struct Look {
 impl Default for Look {
     fn default() -> Self {
         Self {
+            gender: Gender::Male,
             skin: 0xefad7c,
             hair: Hair::Crop,
             hair_color: 0x482b2a,
@@ -116,6 +124,7 @@ mod tests {
     #[test]
     fn traveler_keeps_outfits_and_loads_older_saves() {
         let mut player = PlayerState::new([0.; 3]);
+        player.wardrobe.worn.gender = Gender::Female;
         player.wardrobe.worn.hair = Hair::Ponytail;
         player.wardrobe.worn.fabric = 0x3280ed;
         player.wardrobe.outfits[1] = Some(player.wardrobe.worn);
@@ -127,6 +136,21 @@ mod tests {
             .unwrap()
             .restore(&mut loaded);
         assert_eq!(loaded.wardrobe, player.wardrobe);
+        json["wardrobe"]["worn"]
+            .as_object_mut()
+            .unwrap()
+            .remove("gender");
+        json["wardrobe"]["outfits"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("gender");
+        serde_json::from_value::<TravelerSave>(json.clone())
+            .unwrap()
+            .restore(&mut loaded);
+        assert_eq!(loaded.wardrobe.worn.gender, Gender::Male);
+        assert_eq!(loaded.wardrobe.worn.hat, Hat::Straw);
+        assert_eq!(loaded.wardrobe.outfits[1].unwrap().gender, Gender::Male);
+        assert_eq!(loaded.wardrobe.outfits[1].unwrap().hair, Hair::Ponytail);
         json.as_object_mut().unwrap().remove("wardrobe");
         serde_json::from_value::<TravelerSave>(json)
             .unwrap()

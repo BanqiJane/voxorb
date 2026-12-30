@@ -9,9 +9,15 @@ const BRASS: u32 = 0xffc661;
 
 pub fn head(a: Look) -> Sculpt {
     let mut m = Sculpt::default();
-    m.bevel([0., 21., 0.], [46., 43., 43.], 4., a.skin);
+    let female = a.gender == Gender::Female;
+    let (half_width, corner, brow) = if female {
+        (22., 5.7, 1.3)
+    } else {
+        (23., 4., 2.)
+    };
+    m.bevel([0., 21., 0.], [half_width * 2., 43., 43.], corner, a.skin);
     for s in SIDES {
-        m.bevel([s * 23., 16., 0.], [5., 9., 7.], 1.6, a.skin);
+        m.bevel([s * half_width, 16., 0.], [5., 9., 7.], 1.6, a.skin);
         let x = s * 10.;
         let angle = if a.eyes == Eyes::Focused {
             s * 0.2
@@ -20,30 +26,55 @@ pub fn head(a: Look) -> Sculpt {
         };
         m.piece(
             [x, 24.5, -21.8],
-            [9., 2., 1.],
+            [9., brow, 1.],
             0.,
             Quat::from_rotation_z(angle),
             a.hair_color,
         );
+        let h = match a.eyes {
+            Eyes::Smile => 0.,
+            Eyes::Focused => 5.5,
+            Eyes::Round => 8.,
+        };
+        let lid = 17.5 + h * 0.5;
+        if female {
+            m.piece(
+                [x + s * 5., lid + 0.8, -22.5],
+                [3.6, 1.5, 1.4],
+                0.,
+                Quat::from_rotation_z(s * 0.48),
+                INK,
+            );
+        }
         if a.eyes == Eyes::Smile {
             m.block([x, 18., -22.], [7., 2.5, 1.5], INK);
             m.block([x + s * 4., 16.5, -22.], [2., 3., 1.5], INK);
         } else {
-            let h = if a.eyes == Eyes::Focused { 5.5 } else { 8. };
             m.block([x, 17.5, -21.9], [9., h, 1.5], IVORY);
             m.block([x - s, 17.5, -22.8], [6., h, 1.], a.eye_color);
             m.block([x - s, 18.5, -23.4], [3.4, h - 2., 0.6], INK);
-            m.block([x, 17.5 + h / 2., -22.7], [10., 1.4, 1.8], INK);
-            m.block([x + 0.6, 16.8 + h / 2., -24.], [2.1, 2., 0.6], 0xffffff);
+            m.block([x, lid, -22.7], [10., 1.4, 1.8], INK);
+            m.block([x + 0.6, lid - 0.7, -24.], [2.1, 2., 0.6], 0xffffff);
         }
         if a.freckles {
             for (dx, y) in [(0., 12.), (3., 10.), (5., 12.5)] {
-                m.block([s * (12. + dx), y, -21.8], [1.4, 1.4, 1.], 0xad5944);
+                m.block(
+                    [s * (half_width - 11. + dx), y, -21.8],
+                    [1.4, 1.4, 1.],
+                    0xad5944,
+                );
             }
         }
     }
-    m.block([0., 7., -21.8], [7., 1.6, 1.], 0x813938);
-    m.block([-4., 8., -21.8], [1.8, 2., 1.], 0x813938);
+    if female {
+        m.block([0., 7.5, -21.8], [5., 1.6, 1.], 0xa83d50);
+        for s in SIDES {
+            m.block([s * 3., 8.5, -21.8], [1.5, 1.6, 1.], 0xa83d50);
+        }
+    } else {
+        m.block([0., 7., -21.8], [7., 1.6, 1.], 0x813938);
+        m.block([-4., 8., -21.8], [1.8, 2., 1.], 0x813938);
+    }
     let c = a.hair_color;
     if a.hair != Hair::Shaved {
         m.bevel([0., 39., 0.], [49., 13., 47.], 3., c);

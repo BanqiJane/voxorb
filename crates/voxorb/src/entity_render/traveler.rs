@@ -53,10 +53,16 @@ pub(super) fn spawn_player_rig(
         commands.spawn((Transform::IDENTITY, Visibility::Hidden))
     }
     .id();
-    let mut part = |parent, shape: Sculpt, pose| {
+    // Fit the upper garments in mesh space so the held tool and arm lengths stay unchanged.
+    let width = match look.gender {
+        Gender::Male => 1.,
+        Gender::Female => 0.91,
+    };
+    let fit = |shape: Sculpt| shape.build().scaled_by(Vec3::new(width, 1., 1.));
+    let mut part = |parent, mesh: Mesh, pose| {
         let id = commands
             .spawn((
-                Mesh3d(meshes.add(shape.build())),
+                Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(material.clone()),
                 pose,
                 layer.clone(),
@@ -65,17 +71,21 @@ pub(super) fn spawn_player_rig(
         commands.entity(parent).add_child(id);
         id
     };
-    let chest = part(root, outfit::chest(look), Transform::IDENTITY);
-    let head = part(chest, outfit::head(look), Transform::from_xyz(0., 1.35, 0.));
+    let chest = part(root, fit(outfit::chest(look)), Transform::IDENTITY);
+    let head = part(
+        chest,
+        outfit::head(look).build(),
+        Transform::from_xyz(0., 1.35, 0.),
+    );
     let arms = SIDES.map(|s| {
-        let mut upper = Transform::from_xyz(s * 0.3375, 1.35, 0.);
+        let mut upper = Transform::from_xyz(s * 0.3375 * width, 1.35, 0.);
         let mut lower = Transform::from_xyz(0., -UPPER_ARM, 0.);
         if passenger {
             upper.rotation = Quat::from_rotation_z(-s * 0.19) * Quat::from_rotation_x(0.31);
             lower.rotation = Quat::from_rotation_x(0.34);
         }
-        let shoulder = part(chest, outfit::sleeve(look), upper);
-        let elbow = part(shoulder, outfit::hand(look), lower);
+        let shoulder = part(chest, fit(outfit::sleeve(look)), upper);
+        let elbow = part(shoulder, fit(outfit::hand(look)), lower);
         ArmRig { shoulder, elbow }
     });
     let legs = SIDES.map(|s| {
@@ -85,8 +95,8 @@ pub(super) fn spawn_player_rig(
             upper.rotation = Quat::from_rotation_x(1.29);
             lower.rotation = Quat::from_rotation_x(-0.64);
         }
-        let thigh = part(root, outfit::thigh(look, s), upper);
-        let knee = part(thigh, outfit::shin(look), lower);
+        let thigh = part(root, outfit::thigh(look, s).build(), upper);
+        let knee = part(thigh, outfit::shin(look).build(), lower);
         (thigh, knee)
     });
     PlayerRig {

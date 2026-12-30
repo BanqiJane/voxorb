@@ -1231,8 +1231,22 @@ mod tests {
 
     #[test]
     fn ocean_boat_rider_and_camera_follow_the_same_frame() {
+        use voxorb_core::appearance::Gender;
+        for gender in [Gender::Male, Gender::Female] {
+            check_rowing(gender);
+        }
+    }
+
+    fn check_rowing(gender: voxorb_core::appearance::Gender) {
         let file = Scratch::new("rowing");
         let (mut app, camera) = ocean_app(&file);
+        app.world_mut()
+            .resource_mut::<GameSession>()
+            .player
+            .wardrobe
+            .worn
+            .gender = gender;
+        app.update();
         let z = app.world().resource::<GameSession>().boats[0].z;
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
@@ -1246,6 +1260,7 @@ mod tests {
             let world = app.world();
             let boat = &world.resource::<BoatModelStore>().rigs[0];
             let player = world.resource::<PlayerModelStore>().rig.as_ref().unwrap();
+            assert_eq!(player.look.gender, gender);
             let pose = |entity| *world.get::<Transform>(entity).unwrap();
             let current = world.resource::<GameSession>().boats[0].z;
             assert!(current < previous);
