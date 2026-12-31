@@ -936,7 +936,7 @@ fn sync_drop_models(
         }
         let mesh = items.get(id, &mut meshes).unwrap_or_default();
         let material = if full_block(id) {
-            &mats.dropped_block
+            mats.block_item(id, false)
         } else {
             &tools.material
         };

@@ -1,8 +1,8 @@
 //! Voxel world, chunk lifecycle, 0..15 sky+block BFS lighting, and smooth+AO meshing.
 
 use crate::block_ids::{
-    block, is_floating_plant, is_leaves_block, is_log_block, is_sapling_block, is_water,
-    waterlogged,
+    block, is_floating_plant, is_glass_block, is_leaves_block, is_log_block, is_sapling_block,
+    is_water, waterlogged,
 };
 use crate::blocks::{block_def, has_support, light_emit, light_opacity};
 use crate::container::Container;
@@ -931,7 +931,7 @@ impl World {
 
     /// Searches for the nearest `(wx, wz, distance)` matching `target_region` on this planet.
     /// Mirrors web `findNearestRegion`:
-    /// - Direct lookup for waterfall micro-biomes (`山涧`, `瀑布崖`, `瀑布深潭`)
+    /// - Direct lookup for rare flower fields and waterfall micro-biomes
     /// - Stage 1: multi-step concentric rings around player
     /// - Stage 2: global latitude-band scan on spherical planets (so cross-climate-zone teleport always succeeds)
     /// - Stage 3: local refinement around the best hit
@@ -951,6 +951,29 @@ impl World {
         target_region: &str,
         excluded: &RegionMask,
     ) -> Option<(i32, i32, i32)> {
+        if target_region == "花海" {
+            // The global search grid can step over an entire meadow. Aim
+            // for a verified core and measure through the nearest chart image.
+            let size = f64::from(self.terrain.surface_size?);
+            let (sx, sz) = (f64::from(from_x), f64::from(from_z));
+            return self
+                .terrain
+                .flower_fields
+                .iter()
+                .filter(|site| !excluded.contains(site.x, site.z))
+                .map(|site| {
+                    let p = nearest_surface_point(
+                        site.x as f64 + 0.5,
+                        site.z as f64 + 0.5,
+                        sx,
+                        sz,
+                        size,
+                    );
+                    let distance = (p.x - sx).hypot(p.z - sz).round() as i32;
+                    (site.x, site.z, distance)
+                })
+                .min_by_key(|&(_, _, distance)| (distance < 32, distance));
+        }
         if self.terrain.config.generation.has_continents()
             && self.terrain.config.planet_type == crate::planets::PlanetType::Life
             && matches!(target_region, "热带海洋" | "温带海洋" | "冰封海洋")
@@ -1264,7 +1287,11 @@ impl World {
             if def.solid && !def.foliage {
                 let a1 = self.get_block_raw(wx, y + 1, wz);
                 let a2 = self.get_block_raw(wx, y + 2, wz);
-                if (a1 == block::AIR || a1 == block::SNOW_LAYER) && a2 == block::AIR {
+                if (a1 == block::AIR
+                    || a1 == block::SNOW_LAYER
+                    || crate::block_ids::is_plant_block(a1))
+                    && a2 == block::AIR
+                {
                     return (wx as f32 + 0.5, (y + 1) as f32, wz as f32 + 0.5);
                 }
             }
@@ -1471,11 +1498,28 @@ impl World {
                         let (sl, bl) = self.get_light(wx, wy, wz);
                         let light = voxel_light(sl as f32 / 15., bl as f32 / 15., def.light);
                         let col = tint(0.95, 1.0);
-                        let h = def.cross_height;
-                        let fx = wx as f32;
+                        let mut h = def.cross_height;
+                        let (mut fx, mut fz) = (wx as f32, wz as f32);
+                        // Break up rows in dense flower fields while keeping
+                        // each bloom inside the voxel that can be picked.
+                        if crate::block_ids::is_flower_block(id) {
+                            let (x, z) = self.canonical_xz(wx, wz);
+                            if self.terrain.in_flower_field(x, z) {
+                                let bits =
+                                    crate::noise::hash2_u32(x, z, self.terrain.seed ^ 0x378d);
+                                let [a, b, c, _] = bits.to_le_bytes();
+                                let offset = |n: u8| (n as f32 / 255. - 0.5) * 0.23;
+                                fx += offset(a);
+                                fz += if address.flip_z {
+                                    -offset(b)
+                                } else {
+                                    offset(b)
+                                };
+                                h += offset(c);
+                            }
+                        }
                         let floating = is_floating_plant(id);
                         let fy = wy as f32 - if floating { 0.10 } else { 0. };
-                        let fz = wz as f32;
                         let uvs = [[u0, v1], [u1, v1], [u0, v0], [u1, v0]];
                         let inset = if is_sapling_block(id) { 0.04 } else { 0.12 };
                         let far = 1.0 - inset;
@@ -1643,7 +1687,10 @@ impl World {
                                 leaf_exposed = true;
                             }
                         } else if def.transparent {
-                            if nb == id || (is_water && waterlogged(nb)) {
+                            if nb == id
+                                || (is_water && waterlogged(nb))
+                                || (is_glass_block(id) && is_glass_block(nb))
+                            {
                                 continue;
                             }
                             // Beyond the full-mesh boundary, the distant mesh

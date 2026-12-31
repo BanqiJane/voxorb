@@ -1,4 +1,4 @@
-//! The 16×16 block sheet uses the block ID for side faces. Alternate faces start at tile 180.
+//! The 16×16 block sheet uses the block ID for side faces. Tiles 180..=209 are alternate faces and details.
 use crate::block_ids::block;
 use crate::shapes::{ChestPair, FACING_DIRS};
 

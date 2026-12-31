@@ -5,6 +5,8 @@ mod aquatic;
 pub use aquatic::{WaterBody, DEEP_OCEAN_DEPTH};
 mod continents;
 use continents::Continents;
+mod flower_fields;
+use flower_fields::FlowerField;
 mod surface_noise;
 use surface_noise::NoisePoint;
 mod trees;
@@ -432,6 +434,7 @@ pub fn regions_for_planet_type(ptype: PlanetType) -> &'static [RegionGroup] {
                     "白桦林",
                     "杨树林",
                     "温带草原",
+                    "花海",
                     "温带荒原",
                     "温带沼泽",
                     "温带海洋",
@@ -507,7 +510,7 @@ pub fn life_region_band(region: &str) -> Option<(f64, f64)> {
         "热带雨林" | "热带季雨林" | "热带草原" | "热带沼泽" | "热带沙漠" | "热带红漠"
         | "热带海洋" => Some((0.0, 0.34)),
         "温带阔叶林" | "黑森林" | "白桦林" | "杨树林" | "温带草原" | "温带荒原" | "温带沼泽"
-        | "温带海洋" => Some((0.28, 0.70)),
+        | "温带海洋" | "花海" => Some((0.28, 0.70)),
         "针叶林" | "寒带草原" | "寒带苔原" | "冻土层" => Some((0.66, 0.96)),
         "雪原" => Some((0.84, 1.0)),
         "冰封海洋" | "冰封河道" => Some((0.65, 1.0)),
@@ -757,6 +760,7 @@ pub struct PlanetTerrain {
     pub desert_has_life: bool,
     pub has_aquatic_life: bool,
     pub waterfalls: Vec<WaterfallSite>,
+    pub(crate) flower_fields: Vec<FlowerField>,
     pub(crate) forest: trees::ForestProgress,
 }
 
@@ -802,6 +806,7 @@ impl PlanetTerrain {
             desert_has_life,
             has_aquatic_life,
             waterfalls: Vec::new(),
+            flower_fields: Vec::new(),
             forest: Default::default(),
         };
         if !config.generation.has_spherical_poles() {
@@ -809,6 +814,7 @@ impl PlanetTerrain {
         }
         if config.planet_type == PlanetType::Life {
             t.init_waterfalls();
+            t.init_flower_fields();
         }
         t
     }
@@ -1908,6 +1914,8 @@ impl PlanetTerrain {
                     ClimateZone::Temperate => {
                         if moisture < 0.21 {
                             ("温带荒原", block::GRASS, block::DIRT, 3)
+                        } else if height > sea && self.in_flower_field(x, z) {
+                            ("花海", block::GRASS, block::DIRT, 4)
                         } else if moisture < 0.45 {
                             ("温带草原", block::GRASS, block::DIRT, 4)
                         } else if variant >= 0.76 {
@@ -2140,8 +2148,17 @@ impl PlanetTerrain {
     }
 
     fn plant_at(&self, x: i32, z: i32, col: &ColumnSample) -> (u8, i32) {
+        if col.biome_name == "花海" {
+            let plant = self.meadow_plant(x, z);
+            return (plant, i32::from(plant != block::AIR));
+        }
         let r = hash2(x, z, self.seed ^ 0xc057) / self.config.richness.plant_density();
         let kind = hash2(x, z, self.seed ^ 0x895b);
+        let flower = || {
+            let flowers = &crate::dyes::FLOWERS;
+            let roll = crate::noise::hash2_u32(x, z, self.seed ^ 0x9f64);
+            flowers[roll as usize % flowers.len()].0
+        };
         let id = match col.biome_name {
             "热带沙漠" | "热带红漠" if r < 0.08 => {
                 return (block::CACTUS, 2 + (kind * 2.0) as i32)
@@ -2157,10 +2174,8 @@ impl PlanetTerrain {
                 }
             }
             "热带雨林" | "热带季雨林" if r < 1.45 => {
-                if kind >= 0.94 {
-                    block::FLOWER_RED
-                } else if kind >= 0.86 {
-                    block::FLOWER_YELLOW
+                if kind >= 0.86 {
+                    flower()
                 } else if kind >= 0.46 {
                     block::TALL_GRASS
                 } else {
@@ -2205,10 +2220,8 @@ impl PlanetTerrain {
             }
             "温带荒原" | "寒带草原" => return (block::AIR, 0),
             _ if col.surface_block == block::GRASS && r < 1.0 => {
-                if kind >= 0.96 {
-                    block::FLOWER_RED
-                } else if kind >= 0.88 {
-                    block::FLOWER_YELLOW
+                if kind >= 0.88 {
+                    flower()
                 } else if col.biome_name == "黑森林" && kind < 0.35 {
                     block::FERN
                 } else {

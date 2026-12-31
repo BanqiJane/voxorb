@@ -410,7 +410,7 @@ fn update_hand(
                 items.get(id, &mut meshes).map(|mesh| {
                     let (material, pose) = if full_block(id) {
                         (
-                            mats.held.clone(),
+                            mats.block_item(id, true).clone(),
                             Transform::from_xyz(0., 0.115, -0.06)
                                 .with_rotation(Quat::from_rotation_x(0.58)),
                         )

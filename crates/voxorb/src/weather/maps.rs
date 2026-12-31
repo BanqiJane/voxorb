@@ -210,7 +210,16 @@ pub(crate) fn terrain_chart_image(
             let n = chart.normal(basis, uv);
             let pos = chart.position(n, uv);
             let column = terrain.column_at(pos.x, pos.y);
-            let rgb = column_rgb(terrain, &column);
+            let mut rgb = column_rgb(terrain, &column);
+            if column.biome_name == "花海" {
+                let plant = terrain.meadow_plant(pos.x, pos.y);
+                if plant != voxorb_core::block_ids::block::AIR {
+                    let color = voxorb_core::blocks::block_def(plant).top_color;
+                    for (ground, petal) in rgb.iter_mut().zip(color) {
+                        *ground = *ground * 0.45 + f64::from(petal) * 0.55;
+                    }
+                }
+            }
             image.pixels[row * width + col] = egui::Color32::from_rgb(
                 rgb[0].round().clamp(0.0, 255.0) as u8,
                 rgb[1].round().clamp(0.0, 255.0) as u8,

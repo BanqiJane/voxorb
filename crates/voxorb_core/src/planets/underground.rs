@@ -207,6 +207,15 @@ impl PlanetTerrain {
             -7.0,
             self.seed ^ 0x5f2b,
         );
+        // Broad, shallow sedimentary beds. Only replace ordinary stone, after
+        // cave carving, ore selection and the transition to deepslate.
+        let mut limestone = ColumnNoise3D::new(
+            x as f64 * 0.065,
+            z as f64 * 0.065,
+            0.21,
+            0.0,
+            self.seed ^ 0x73ac,
+        );
         data[column] = block::BEDROCK;
         for y in 1..=top {
             let i = column + y as usize * 256;
@@ -244,6 +253,10 @@ impl PlanetTerrain {
                 block::GRAVEL
             } else if deep {
                 block::DEEPSLATE
+            } else if matches!(ty, PlanetType::Life | PlanetType::Mineral)
+                && limestone.sample(y as f64) > 0.72
+            {
+                block::LIMESTONE
             } else {
                 block::STONE
             };

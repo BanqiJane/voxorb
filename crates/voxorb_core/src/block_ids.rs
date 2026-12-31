@@ -127,6 +127,25 @@ pub mod block {
     pub const LOTUS_ROOT: u8 = 177;
     pub const LOTUS_LEAF: u8 = 178;
     pub const LOTUS_FLOWER: u8 = 179;
+
+    // Atlas slots 180..=209 are alternate faces and lotus details.
+    pub const LIMESTONE: u8 = 210;
+    pub const CEMENT: u8 = 211;
+    pub const FLOWER_WHITE: u8 = 212;
+    pub const FLOWER_ORANGE: u8 = 213;
+    pub const FLOWER_MAGENTA: u8 = 214;
+    pub const FLOWER_LIGHT_BLUE: u8 = 215;
+    pub const FLOWER_LIME: u8 = 216;
+    pub const FLOWER_PINK: u8 = 217;
+    pub const FLOWER_CYAN: u8 = 218;
+    pub const FLOWER_PURPLE: u8 = 219;
+    pub const FLOWER_BLUE: u8 = 220;
+
+    // One atlas row per material, in Dye order.
+    pub const STAINED_GLASS_FIRST: u8 = 224;
+    pub const STAINED_GLASS_LAST: u8 = 239;
+    pub const DYED_CEMENT_FIRST: u8 = 240;
+    pub const DYED_CEMENT_LAST: u8 = 255;
 }
 
 pub mod item {
@@ -205,13 +224,16 @@ pub mod item {
     pub const FISH: u16 = 261;
     pub const FISH_BUCKET_FIRST: u16 = 262;
     pub const FISH_BUCKET_LAST: u16 = 273;
+    pub const INK_SAC: u16 = 274;
+    pub const DYE_FIRST: u16 = 275;
+    pub const DYE_LAST: u16 = 290;
 
     pub fn is_tablet(id: u16) -> bool {
         matches!(id, TERRAIN_SCANNER | WEATHER_FORECASTER)
     }
 }
 
-pub const MAX_ITEM_ID: u16 = item::FISH_BUCKET_LAST;
+pub const MAX_ITEM_ID: u16 = item::DYE_LAST;
 
 pub const LOG_BLOCKS: [u8; 9] = [
     block::LOG,
@@ -251,10 +273,19 @@ pub const SAPLING_BLOCKS: [u8; 9] = [
     block::PINE_SAPLING,
 ];
 
-pub const PLANT_BLOCKS: [u8; 6] = [
+pub const PLANT_BLOCKS: [u8; 15] = [
     block::TALL_GRASS,
     block::FLOWER_YELLOW,
     block::FLOWER_RED,
+    block::FLOWER_WHITE,
+    block::FLOWER_ORANGE,
+    block::FLOWER_MAGENTA,
+    block::FLOWER_LIGHT_BLUE,
+    block::FLOWER_LIME,
+    block::FLOWER_PINK,
+    block::FLOWER_CYAN,
+    block::FLOWER_PURPLE,
+    block::FLOWER_BLUE,
     block::FERN,
     block::DEAD_BUSH,
     block::REED,
@@ -294,16 +325,21 @@ pub fn is_sapling_block(id: u8) -> bool {
 }
 
 #[inline]
-pub fn is_plant_block(id: u8) -> bool {
+pub fn is_glass_block(id: u8) -> bool {
+    id == block::GLASS || (block::STAINED_GLASS_FIRST..=block::STAINED_GLASS_LAST).contains(&id)
+}
+
+#[inline]
+pub fn is_flower_block(id: u8) -> bool {
     matches!(
         id,
-        block::TALL_GRASS
-            | block::FLOWER_YELLOW
-            | block::FLOWER_RED
-            | block::FERN
-            | block::DEAD_BUSH
-            | block::REED
+        block::FLOWER_YELLOW | block::FLOWER_RED | block::FLOWER_WHITE..=block::FLOWER_BLUE
     )
+}
+
+#[inline]
+pub fn is_plant_block(id: u8) -> bool {
+    PLANT_BLOCKS.contains(&id)
 }
 
 #[inline]
@@ -376,7 +412,10 @@ pub fn leaves_to_sapling(id: u8) -> Option<u8> {
 
 #[inline]
 pub fn is_block_id(id: u16) -> bool {
-    id <= 97 || (164..=block::LOTUS_FLOWER as u16).contains(&id)
+    id <= 97
+        || (164..=block::LOTUS_FLOWER as u16).contains(&id)
+        || (block::LIMESTONE as u16..=block::FLOWER_BLUE as u16).contains(&id)
+        || (block::STAINED_GLASS_FIRST as u16..=block::DYED_CEMENT_LAST as u16).contains(&id)
 }
 
 #[inline]

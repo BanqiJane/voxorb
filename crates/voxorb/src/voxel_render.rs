@@ -42,12 +42,26 @@ use voxorb_core::world::{ChunkKey, ChunkMeshData, MeshBuffer};
 #[cfg_attr(test, derive(Default))]
 #[derive(Resource)]
 pub struct VoxelMaterials {
-    pub held: Handle<StandardMaterial>,
-    pub dropped_block: Handle<StandardMaterial>,
+    held: Handle<StandardMaterial>,
+    dropped_block: Handle<StandardMaterial>,
+    stained_glass: Handle<StandardMaterial>,
     pub opaque: Handle<TerrainMaterial>,
     pub transparent: Handle<TerrainMaterial>,
     pub cutout: Handle<TerrainMaterial>,
     pub leaves: Handle<TerrainMaterial>,
+}
+
+impl VoxelMaterials {
+    pub fn block_item(&self, id: u16, held: bool) -> &Handle<StandardMaterial> {
+        use voxorb_core::block_ids::block;
+        if (block::STAINED_GLASS_FIRST as u16..=block::STAINED_GLASS_LAST as u16).contains(&id) {
+            &self.stained_glass
+        } else if held {
+            &self.held
+        } else {
+            &self.dropped_block
+        }
+    }
 }
 
 // Keep the surface meshes resident when diving so resurfacing needs no rebuild.
@@ -205,6 +219,13 @@ fn setup_scene_and_materials(
         reflectance: 0.05,
         ..default()
     });
+    // A cutout would turn the tinted panes into fully opaque faces.
+    let stained_glass = materials.add(StandardMaterial {
+        base_color_texture: Some(atlas_handle.clone()),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        ..default()
+    });
     let cracks = images.add(crate::terrain_material::crack_atlas());
     let mut add_terrain = |base| {
         terrain.add(TerrainMaterial {
@@ -246,6 +267,7 @@ fn setup_scene_and_materials(
     commands.insert_resource(VoxelMaterials {
         held,
         dropped_block,
+        stained_glass,
         opaque,
         transparent,
         cutout,

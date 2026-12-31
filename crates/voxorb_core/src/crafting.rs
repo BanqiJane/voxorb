@@ -2,12 +2,15 @@
 
 use crate::block_ids::{block, item, LOG_BLOCKS};
 use crate::blocks::{max_stack_size, ItemStack};
+use crate::dyes::{Dye, FLOWERS};
 use crate::inventory::Inventory;
 use crate::shapes::BlockAccess;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-pub const RECIPE_CATEGORIES: [&str; 7] = ["全部", "建筑", "工具", "装备", "食物", "材料", "熔炼"];
+pub const RECIPE_CATEGORIES: [&str; 8] = [
+    "全部", "建筑", "工具", "装备", "食物", "材料", "熔炼", "染色",
+];
 
 #[derive(Debug, Clone)]
 pub enum RecipeKind {
@@ -166,10 +169,64 @@ fn build_smelt(input_id: u16, output_id: u16, categories: &[&'static str]) -> Re
     }
 }
 
+fn add_dye_recipes(recipes: &mut Vec<Recipe>) {
+    use Dye::*;
+    let materials = &["材料", "染色"];
+    let building = &["建筑", "染色"];
+    recipes.push(build_shapeless(
+        &[(block::LIMESTONE.into(), 1), (block::CLAY.into(), 1)],
+        block::CEMENT.into(),
+        2,
+        building,
+    ));
+
+    let sources = FLOWERS.into_iter().map(|(id, _, dye)| (u16::from(id), dye));
+    for (source, dye) in sources.chain([
+        (item::INK_SAC, Black),
+        (block::CACTUS.into(), Green),
+        (item::BONE_MEAL, White),
+        (item::LEATHER, Brown),
+        (block::LOTUS_FLOWER.into(), Pink),
+        (block::WATER_HYACINTH.into(), Purple),
+        (block::CORAL.into(), Red),
+        (block::FAN_CORAL.into(), Magenta),
+    ]) {
+        recipes.push(build_shapeless(&[(source, 1)], dye.item(), 1, materials));
+    }
+    for (a, b, result) in [
+        (Black, White, Gray),
+        (Gray, White, LightGray),
+        (Red, Yellow, Orange),
+        (Red, White, Pink),
+        (Blue, White, LightBlue),
+        (Green, White, Lime),
+        (Blue, Green, Cyan),
+        (Blue, Red, Purple),
+        (Pink, Purple, Magenta),
+    ] {
+        recipes.push(build_shapeless(
+            &[(a.item(), 1), (b.item(), 1)],
+            result.item(),
+            2,
+            materials,
+        ));
+    }
+    for dye in Dye::ALL {
+        for (base, result) in [(block::GLASS, dye.glass()), (block::CEMENT, dye.cement())] {
+            recipes.push(build_shapeless(
+                &[(base.into(), 1), (dye.item(), 1)],
+                result.into(),
+                1,
+                building,
+            ));
+        }
+    }
+}
+
 pub fn all_recipes() -> &'static [Recipe] {
     static RECIPES: OnceLock<Vec<Recipe>> = OnceLock::new();
     RECIPES.get_or_init(|| {
-        let mut r = Vec::with_capacity(80);
+        let mut r = Vec::with_capacity(144);
 
         // Shapeless
         for log in LOG_BLOCKS {
@@ -602,6 +659,7 @@ pub fn all_recipes() -> &'static [Recipe] {
             &["食物", "熔炼"],
         ));
 
+        add_dye_recipes(&mut r);
         r
     })
 }

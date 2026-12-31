@@ -54,19 +54,9 @@ fn fluid_cell<W: BlockAccess + ?Sized>(world: &W, x: i32, y: i32, z: i32) -> u8 
 pub fn is_water_replaceable(id: u8) -> bool {
     matches!(
         id,
-        block::AIR
-            | block::SNOW_LAYER
-            | block::CROP1
-            | block::CROP2
-            | block::CROP3
-            | block::TALL_GRASS
-            | block::FLOWER_YELLOW
-            | block::FLOWER_RED
-            | block::FERN
-            | block::DEAD_BUSH
-            | block::REED
-            | block::TORCH
+        block::AIR | block::SNOW_LAYER | block::CROP1 | block::CROP2 | block::CROP3 | block::TORCH
     ) || is_sapling_block(id)
+        || crate::block_ids::is_plant_block(id)
         || crate::block_ids::is_floating_plant(id)
 }
 

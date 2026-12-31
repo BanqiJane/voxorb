@@ -115,10 +115,10 @@ pub(super) fn spec(kind: MobKind) -> MobSpec {
         bird: false,
         hostile: false,
         egg_item: None,
-        drops: if matches!(kind, Fish(_)) {
-            &[(item::FISH, 1, 1)]
-        } else {
-            &[]
+        drops: match kind {
+            Fish(_) => &[(item::FISH, 1, 1)],
+            Squid => &[(item::INK_SAC, 1, 3)],
+            _ => &[],
         },
     }
 }

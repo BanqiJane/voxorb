@@ -19,6 +19,13 @@ struct Entry {
 impl Entry {
     fn new(id: u16) -> Self {
         let mut alias = terms::aliases(id).to_string();
+        if let Some((_, _, dye)) = crate::dyes::FLOWERS
+            .iter()
+            .find(|(bid, _, _)| u16::from(*bid) == id)
+        {
+            alias.push_str(dye.swatch().color_name);
+            alias.push_str("花 野花 花朵 鲜花");
+        }
         let category = match item_def(id) {
             None => 1,
             Some(_) if item::is_tablet(id) => 2,
@@ -168,7 +175,11 @@ mod tests {
 
     #[test]
     fn searches_match_materials_aliases_and_sparse_ids() {
-        assert_eq!(search(0, "").len(), 193);
+        assert_eq!(search(0, "").len(), 253);
+        assert_eq!(search(5, "染色剂").len(), 16);
+        assert_eq!(search(1, "彩色玻璃").len(), 16);
+        assert_eq!(search(1, "彩色水泥").len(), 16);
+        assert_eq!(search(1, "蓝色花")[0], block::FLOWER_BLUE as u16);
         assert_eq!(search(1, "荷叶")[0], block::LOTUS_LEAF as u16);
         assert_eq!(search(2, "平板")[0], item::TERRAIN_SCANNER);
         assert!(search(2, "平板").contains(&item::WEATHER_FORECASTER));

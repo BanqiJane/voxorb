@@ -434,6 +434,33 @@ impl Tile {
                 }
                 let c = start + p + self.step / 2;
                 let col = terrain.column_at(c.x, c.y);
+                // Sample one bloom per distant terrain cell up to the tree
+                // horizon. Reuse the edit mask so picked flowers stay absent.
+                if self.trees && col.biome_name == "花海" {
+                    let site = voxorb_core::surface_topology::surface_block(
+                        c.x,
+                        c.y,
+                        terrain.surface_size.unwrap_or_default(),
+                    );
+                    let id = terrain.meadow_plant(site.x, site.z);
+                    if voxorb_core::block_ids::is_flower_block(id)
+                        && !edited.contains(&(site.x, col.height + 1, site.z))
+                    {
+                        let center = Vec3::new(c.x as f32, col.height as f32 + 0.96, c.y as f32);
+                        let span = (self.step as f32 * 0.55).min(1.6);
+                        for right in [Vec3::X + Vec3::Z, Vec3::X - Vec3::Z] {
+                            face(
+                                &mut data.cutout,
+                                center - right * span * 0.5,
+                                right * span,
+                                Vec3::Y,
+                                tile_uv(id),
+                                [1.; 4],
+                                id,
+                            );
+                        }
+                    }
+                }
                 samples[(z * n + x) as usize] =
                     Some((col.height, col.surface_block, col.fluid_level(sea)));
             }
@@ -628,6 +655,44 @@ mod tests {
                 "wall reaches y=0"
             );
         }
+    }
+
+    #[test]
+    fn distant_flower_fields_follow_natural_blooms_and_harvests() {
+        use voxorb_core::{galaxy::Galaxy, world::World};
+        let galaxy = Galaxy::new(12345);
+        let body = galaxy.home_system().find_body("p2").unwrap();
+        let world = World::new(PlanetTerrain::new(
+            body.seed,
+            body.config,
+            Some(body.size_blocks),
+        ));
+        let (x, z, _) = world.find_nearest_region(8., 8., "花海").unwrap();
+        let origin = IVec2::new(x.div_euclid(CHUNK), z.div_euclid(CHUNK));
+        let tile = Tile {
+            origin,
+            mask: 1,
+            step: 2,
+            trees: true,
+            edges: [[2; SIDE as usize]; 4],
+        };
+        let terrain = &world.terrain;
+        let mut harvested = HashSet::new();
+        let data = terrain.generate_chunk(origin.x, origin.y);
+        for z in (1..CHUNK).step_by(2) {
+            for x in (1..CHUNK).step_by(2) {
+                let pos = origin * CHUNK + IVec2::new(x, z);
+                let y = terrain.height_at(pos.x, pos.y) + 1;
+                let id = data[(x + z * CHUNK + y * CHUNK * CHUNK) as usize];
+                if voxorb_core::block_ids::is_flower_block(id) {
+                    harvested.insert((pos.x, y, pos.y));
+                }
+            }
+        }
+        assert!(!harvested.is_empty());
+        let flowers = tile.build(terrain, &HashSet::new()).cutout;
+        assert_eq!(flowers.positions.len(), harvested.len() * 8);
+        assert!(tile.build(terrain, &harvested).cutout.is_empty());
     }
 
     #[test]

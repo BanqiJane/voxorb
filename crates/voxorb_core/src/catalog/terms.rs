@@ -7,6 +7,18 @@ pub(super) fn aliases(id: u16) -> &'static str {
         n if n == block::DIRT as u16 => "土 泥",
         n if n == block::ROOTED_DIRT as u16 => "树根 根系 泥土",
         n if n == block::STONE as u16 => "石头 岩石",
+        n if n == block::LIMESTONE as u16 => "石灰石 岩石 水泥原料",
+        n if n == block::CEMENT as u16 => "混凝土 建材",
+        n if (block::STAINED_GLASS_FIRST as u16..=block::STAINED_GLASS_LAST as u16)
+            .contains(&n) =>
+        {
+            "彩色玻璃 染色玻璃 彩玻"
+        }
+        n if (block::DYED_CEMENT_FIRST as u16..=block::DYED_CEMENT_LAST as u16).contains(&n) => {
+            "彩色水泥 染色水泥 混凝土"
+        }
+        item::INK_SAC => "乌贼 鱿鱼 墨汁",
+        item::DYE_FIRST..=item::DYE_LAST => "染料 颜料",
         n if n == block::COBBLE as u16 => "石头 圆石",
         n if n == block::LOG as u16 => "木头 树干 原木",
         n if n == block::PLANKS as u16 => "木板 木材 板",
@@ -32,8 +44,6 @@ pub(super) fn aliases(id: u16) -> &'static str {
         n if n == block::SPRUCE_SAPLING as u16 => "云杉树苗 云杉树 树苗 树种 种树 巨树 寒带",
         n if n == block::PINE_SAPLING as u16 => "松树树苗 松树 树苗 树种 种树 巨树 寒带",
         n if n == block::TALL_GRASS as u16 => "杂草 草丛 野草 草",
-        n if n == block::FLOWER_YELLOW as u16 => "花朵 蒲公英 黄花 花",
-        n if n == block::FLOWER_RED as u16 => "花朵 虞美人 红花 花",
         n if n == block::TORCH as u16 => "火把 照明 火光 灯",
         n if n == block::STONE_BRICKS as u16 => "石砖 砖块 圆石砖 建材",
         n if n == block::IRON_BLOCK as u16 => "铁块 铁 金属 铁砖",

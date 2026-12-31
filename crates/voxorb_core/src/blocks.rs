@@ -4,6 +4,7 @@ use crate::block_ids::{
     block, is_leaves_block, is_log_block, is_plant_block, is_sapling_block, is_tree_soil_block,
     item,
 };
+use crate::dyes::{Dye, FLOWERS};
 use serde::{Deserialize, Serialize};
 
 pub const TOOL_DURABILITY: [u32; 5] = [0, 59, 131, 250, 1561];
@@ -265,11 +266,37 @@ pub fn block_def(id: u8) -> BlockDef {
             mat: Some(Wood),
             ..BlockDef::full(id, "橡木木板", 3.0, [176, 140, 88])
         },
-        block::GLASS => BlockDef {
-            transparent: true,
-            opacity: 0,
-            ..BlockDef::full(id, "玻璃", 0.5, [202, 232, 245])
+        block::LIMESTONE => BlockDef {
+            mat: Some(Stone),
+            min_tier: 1,
+            ..BlockDef::full(id, "石灰岩", 2.5, [218, 207, 177])
         },
+        block::CEMENT | block::DYED_CEMENT_FIRST..=block::DYED_CEMENT_LAST => {
+            let (name, color) = if id == block::CEMENT {
+                ("水泥", [150, 149, 143])
+            } else {
+                let swatch = Dye::ALL[(id - block::DYED_CEMENT_FIRST) as usize].swatch();
+                (swatch.cement, swatch.rgb)
+            };
+            BlockDef {
+                mat: Some(Stone),
+                min_tier: 1,
+                ..BlockDef::full(id, name, 3.5, color)
+            }
+        }
+        block::GLASS | block::STAINED_GLASS_FIRST..=block::STAINED_GLASS_LAST => {
+            let (name, color) = if id == block::GLASS {
+                ("玻璃", [202, 232, 245])
+            } else {
+                let swatch = Dye::ALL[(id - block::STAINED_GLASS_FIRST) as usize].swatch();
+                (swatch.glass, swatch.rgb)
+            };
+            BlockDef {
+                transparent: true,
+                opacity: 0,
+                ..BlockDef::full(id, name, 0.5, color)
+            }
+        }
         block::WATER => BlockDef {
             solid: false,
             transparent: true,
@@ -376,22 +403,17 @@ pub fn block_def(id: u8) -> BlockDef {
             opacity: 0,
             ..BlockDef::full(id, "杂草", 0.02, [84, 152, 58])
         },
-        block::FLOWER_YELLOW => BlockDef {
-            solid: false,
-            transparent: true,
-            cross: true,
-            cross_height: 0.75,
-            opacity: 0,
-            ..BlockDef::full(id, "蒲公英", 0.02, [238, 212, 52])
-        },
-        block::FLOWER_RED => BlockDef {
-            solid: false,
-            transparent: true,
-            cross: true,
-            cross_height: 0.75,
-            opacity: 0,
-            ..BlockDef::full(id, "虞美人", 0.02, [218, 56, 52])
-        },
+        _ if crate::block_ids::is_flower_block(id) => {
+            let &(_, name, dye) = FLOWERS.iter().find(|&&(bid, _, _)| bid == id).unwrap();
+            BlockDef {
+                solid: false,
+                transparent: true,
+                cross: true,
+                cross_height: 0.75,
+                opacity: 0,
+                ..BlockDef::full(id, name, 0.02, dye.swatch().rgb)
+            }
+        }
         block::TORCH => BlockDef {
             solid: false,
             transparent: true,
@@ -1066,6 +1088,11 @@ pub fn item_def(id: u16) -> Option<ItemDef> {
         item::FLINT => ItemDef::simple(id, "燧石", [66, 66, 72]),
 
         // Misc & Buckets
+        item::INK_SAC => ItemDef::simple(id, "墨囊", [45, 37, 66]),
+        item::DYE_FIRST..=item::DYE_LAST => {
+            let swatch = Dye::from_item(id)?.swatch();
+            ItemDef::simple(id, swatch.dye, swatch.rgb)
+        }
         item::BONE => ItemDef::simple(id, "骨头", [232, 228, 214]),
         item::BONE_MEAL => ItemDef::simple(id, "骨粉", [244, 244, 240]),
         item::LEATHER => ItemDef::simple(id, "皮革", [158, 92, 52]),

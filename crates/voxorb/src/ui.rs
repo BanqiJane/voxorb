@@ -1158,6 +1158,9 @@ fn draw_recipe_book(
         }
     }
     let cat = RECIPE_CATEGORIES[ui.recipe_category];
+    if cat == "染色" {
+        u.label("手持染色剂右键点击玻璃或水泥，也能直接换色。");
+    }
     egui::ScrollArea::vertical()
         .id_salt(("recipe_book", ui.recipe_category, ui.recipe_filter))
         .max_height(310.0)
@@ -1170,8 +1173,8 @@ fn draw_recipe_book(
                     continue;
                 }
                 let inv = &mut session.player.inventory;
-                let ingredients = recipe
-                    .ingredients()
+                let inputs = recipe.ingredients();
+                let ingredients = inputs
                     .iter()
                     .map(|&(id, n)| format!("{}×{n}", display_name(id)))
                     .collect::<Vec<_>>()
@@ -1200,6 +1203,15 @@ fn draw_recipe_book(
                         .add_enabled(ready.is_ok(), egui::Button::new(label))
                         .on_disabled_hover_text(&tip)
                         .on_hover_text(&tip);
+                    if cat == "染色" {
+                        u.label("←");
+                        for &(id, _) in &inputs {
+                            let (rect, response) = u
+                                .allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
+                            draw_icon(u.painter(), id, rect);
+                            response.on_hover_text(display_name(id));
+                        }
+                    }
                     if btn.clicked() {
                         let message = if ui.held_cursor.is_some() {
                             "请先放下手中的物品".into()

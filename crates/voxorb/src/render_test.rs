@@ -12,6 +12,7 @@ use voxorb_core::{player::GameMode, voyage::GraphicsQuality};
 
 mod aquatic;
 mod clouds;
+mod dyes;
 mod sprint;
 mod trees;
 mod vacuum;

@@ -249,6 +249,25 @@ mod tests {
     }
 
     #[test]
+    fn dyed_glass_transmits_light_and_cement_is_opaque() {
+        let pixels = block_pixels();
+        for dye in voxorb_core::dyes::Dye::ALL {
+            let alpha = |id: u8, x: usize, y: usize| {
+                let col = id as usize % ATLAS_TILES_X * TILE_PX + x;
+                let row = id as usize / ATLAS_TILES_X * TILE_PX + y;
+                pixels[(row * ATLAS_WIDTH + col) * 4 + 3]
+            };
+            let pane = alpha(dye.glass(), 8, 8);
+            assert!(pane > 0 && pane < alpha(dye.glass(), 0, 8));
+            for y in 0..TILE_PX {
+                for x in 0..TILE_PX {
+                    assert_eq!(alpha(dye.cement(), x, y), 255);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hand_silhouettes_and_block_textures_are_nonempty() {
         let icons = hand_pixels();
         let blocks = block_pixels();

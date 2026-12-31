@@ -944,6 +944,17 @@ impl PlayerState {
             return false;
         };
 
+        if let Some(dye) = crate::dyes::Dye::from_item(held_id) {
+            let Some(dyed) = dye.apply(target_id) else {
+                return false;
+            };
+            world.set_block(hit.bx, hit.by, hit.bz, dyed, 0);
+            if self.mode == GameMode::Survival {
+                self.consume_one_held();
+            }
+            return true;
+        }
+
         // Eating food
         if let Some(idef) = item_def(held_id) {
             if idef.food > 0 {
