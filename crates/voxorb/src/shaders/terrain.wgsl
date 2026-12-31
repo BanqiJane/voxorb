@@ -191,8 +191,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     pbr.material.base_color = alpha_discard(pbr.material, pbr.material.base_color);
     var pool = 0.0;
     var ripple = vec3<f32>(0.0);
-    if terrain.wetness.x > 0.0 && in.world_normal.y > 0.0 && in.uv_b.y <= 1.0 {
-        // A purely visual film on sky-exposed surfaces. No block edits.
+    if terrain.wetness.x > 0.0 && terrain.wetness.y == 0.0 && in.world_normal.y > 0.0 && in.uv_b.y <= 1.0 {
+        // Only rain uses a surface film. Snow has its own voxel geometry.
         var wet = terrain.wetness.x * smoothstep(0.76, 1.0, in.uv_b.x)
             * (1.0 - smoothstep(terrain.wetness.z, terrain.wetness.z + 6.0, in.world_position.y));
         if wet > 0.0 && terrain.rain_map.w > 0.0 && in.world_normal.y > 0.99 {
@@ -218,12 +218,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
             }
         }
         let dry = pbr.material.base_color;
-        let film = mix(dry.rgb * 0.72, vec3<f32>(0.79, 0.86, 0.94), terrain.wetness.y);
-        let damp = mix(dry.rgb, film, wet * dry.a);
+        let damp = mix(dry.rgb, dry.rgb * 0.72, wet * dry.a);
         pbr.material.base_color = vec4<f32>(damp * (1.0 - 0.30 * pool * (2.0 - pool)), dry.a);
         // Wind-rippled water scatters the sun's reflection during a downpour.
         let roughness = 0.28 + 0.38 * terrain.wetness.w * (1.0 - dry.a);
-        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, roughness, wet * (1.0 - terrain.wetness.y));
+        pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, roughness, wet);
         pbr.material.perceptual_roughness = mix(pbr.material.perceptual_roughness, 0.23 + 0.09 * terrain.wetness.w, pool);
         pbr.material.reflectance = mix(pbr.material.reflectance, 0.35, pool);
     }

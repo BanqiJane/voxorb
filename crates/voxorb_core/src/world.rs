@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 mod lotus;
 mod regions;
+mod snow;
 use regions::RegionMask;
 pub use regions::{RegionLanding, RegionVisits};
 
@@ -346,15 +347,19 @@ impl World {
             });
         }
         self.apply_chunk_edits(key, &mut data);
+        let mut torches = Vec::new();
         // An edit always supersedes the procedural owner, even when it
         // replaces a log with a log of exactly the same species.
         if let Some(edits) = self.edits.get(&key) {
-            for &(x, y, z) in edits.keys() {
+            for (&(x, y, z), &id) in edits {
                 let i = Chunk::idx(x as usize, y as usize, z as usize);
                 if x >= CHUNK as u8 || z >= CHUNK as u8 || i >= CHUNK_VOLUME {
                     continue;
                 }
                 let pos = (cx * CHUNK + x as i32, y as i32, cz * CHUNK + z as i32);
+                if id == block::TORCH {
+                    torches.push(pos);
+                }
                 trees.remove(&(i as u16));
                 if let Some(part) = self.planted.get(&pos) {
                     trees.insert(i as u16, *part);
@@ -384,6 +389,11 @@ impl World {
         }
         self.map_columns.insert(key, chunk.snapshot_map_column());
         self.chunks.insert(key, chunk);
+        // Old saves allowed torches to stand on partial blocks. Wait for both
+        // terrain and edits (including tree geometry) before checking the floor.
+        for (x, y, z) in torches {
+            self.check_support_above((x, y - 1, z));
+        }
         self.init_chunk_light(key);
         self.seed_cross_chunk_light(key);
         // Mark already-meshed cardinal neighbors dirty so chunk-edge AO & face culling stay seamless
@@ -465,6 +475,25 @@ impl World {
         self.change_block((wx, wy, wz), id, meta_val, false);
     }
 
+    pub(crate) fn has_support_at(&self, id: u8, (x, y, z): BlockPos) -> bool {
+        let below = self.get_block_raw(x, y - 1, z);
+        if id == block::TORCH {
+            match below {
+                block::OAK_SLAB => return self.get_meta(x, y - 1, z) & 8 != 0,
+                block::OAK_TRAPDOOR | block::IRON_TRAPDOOR => {
+                    // Only the closed, upper panel reaches the foot of the torch.
+                    return self.get_meta(x, y - 1, z) & (8 | 4) == 8;
+                }
+                _ => {}
+            }
+        }
+        // Tapered trunks and branches share their block ID with full, placed logs.
+        has_support(id, below)
+            && !(matches!(id, block::TORCH | block::SNOW_LAYER)
+                && is_log_block(below)
+                && self.tree_part((x, y - 1, z)).is_some())
+    }
+
     pub(crate) fn change_block(
         &mut self,
         (wx, wy, wz): BlockPos,
@@ -476,13 +505,20 @@ impl World {
             return;
         }
         let old = self.write_block(wx, wy, wz, id, meta_val, wild_growth);
-        if old == id || old == block::AIR {
+        // Opening a trapdoor can remove support without changing its ID.
+        let movable_top = matches!(
+            id,
+            block::OAK_SLAB | block::OAK_TRAPDOOR | block::IRON_TRAPDOOR
+        );
+        if old == block::AIR || (old == id && !movable_top) {
             return;
         }
+        self.check_support_above((wx, wy, wz));
+    }
 
+    pub(crate) fn check_support_above(&mut self, (wx, wy, wz): BlockPos) {
         // All current attachments stand on the block below. Walk just the affected
         // column, including plants on falling sand and both halves of a door.
-        let mut below = id;
         for y in wy + 1..HEIGHT {
             let above = self.get_block_raw(wx, y, wz);
             if above == block::AIR {
@@ -491,17 +527,17 @@ impl World {
             let meta = self.get_meta(wx, y, wz);
             let supported = if matches!(above, block::OAK_DOOR | block::IRON_DOOR) && meta & 8 != 0
             {
-                below == above
+                self.get_block_raw(wx, y - 1, wz) == above
             } else if block_def(above).falling {
-                below != block::AIR
+                self.get_block_raw(wx, y - 1, wz) != block::AIR
             } else {
-                has_support(above, below)
+                self.has_support_at(above, (wx, y, wz))
             };
             if supported {
                 break;
             }
             self.detached.push(((wx, y, wz), above, meta));
-            below = if waterlogged(above) {
+            let below = if waterlogged(above) {
                 block::WATER
             } else {
                 block::AIR

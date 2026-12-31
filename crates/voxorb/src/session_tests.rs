@@ -57,6 +57,58 @@ fn weather_follows_climate_and_respects_orbit() {
 }
 
 #[test]
+fn only_snowfall_builds_persistent_layers_around_the_player() {
+    use crate::weather::{accumulate_snow, CloudKind, WeatherMode};
+    let file = Scratch::new("snowfall");
+    let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
+    game.player.x = 8.5;
+    game.player.y = 201.;
+    game.player.z = 8.5;
+    for x in 0..16 {
+        for z in 0..16 {
+            game.world.set_block(x, 200, z, block::STONE, 0);
+        }
+    }
+    let count = |game: &GameSession, id| {
+        (0..256)
+            .filter(|i| game.world.get_block(i % 16, 201, i / 16) == id)
+            .count()
+    };
+    for mode in [
+        WeatherMode::Clear,
+        WeatherMode::Cloud(CloudKind::Nimbostratus),
+    ] {
+        game.weather_mode = mode;
+        accumulate_snow(&mut game, (0, 0), 0);
+        assert_eq!(count(&game, block::AIR), 256);
+    }
+    game.weather_mode = WeatherMode::Snow;
+    // At the manual snowfall rate, about 39% of the floor has snow after a minute.
+    let minute = 60 * 4;
+    for batch in 0..minute {
+        accumulate_snow(&mut game, (0, 0), batch);
+    }
+    let covered = count(&game, block::SNOW_LAYER);
+    assert!(
+        (70..130).contains(&covered),
+        "snow on {covered} of 256 cells"
+    );
+    assert_eq!(count(&game, block::SNOW), 0);
+    for batch in minute..9_000 {
+        accumulate_snow(&mut game, (0, 0), batch);
+    }
+    assert!(count(&game, block::SNOW) > 200);
+    assert_eq!(game.world.get_block(8, 201, 8), block::AIR);
+    assert_eq!(game.world.get_block(8, 202, 8), block::AIR);
+    let snow = count(&game, block::SNOW);
+    game.save(&settings, &UiState::default()).unwrap();
+    drop(game);
+    let (loaded, _) = GameSession::bootstrap(&file.options()).unwrap();
+    assert_eq!(count(&loaded, block::SNOW), snow);
+    assert_eq!(loaded.weather_mode, WeatherMode::Auto);
+}
+
+#[test]
 fn forecast_matches_local_weather_through_the_end_of_a_solar_month() {
     use crate::weather::{
         forecast::{glance, Forecast, DAYS, PER_DAY, PER_HOUR},

@@ -7,6 +7,8 @@ use voxorb_core::{
     noise::hash3,
     planet_frame::{smooth_band, surface_frame},
     planets::{ClimateZone, ColumnSample, PlanetType},
+    terrain_common::CHUNK,
+    world::ChunkKey,
 };
 
 pub mod cyclones;
@@ -486,6 +488,27 @@ fn update_weather(mut s: ResMut<GameSession>) {
 
 pub(crate) fn local_conditions(s: &GameSession) -> Conditions {
     LocalWeather::new(s).at(s.simulation_seconds)
+}
+
+/// Visit one of the nearest nine chunks every quarter second. Batching the
+/// edits keeps a snowy frame from rebuilding meshes across the whole view.
+pub(crate) fn accumulate_snow(s: &mut GameSession, center: ChunkKey, batch: u64) {
+    let weather = local_conditions(s);
+    if !weather.snow || weather.precipitation <= 0.04 {
+        return;
+    }
+    let slot = ((batch + 4) % 9) as i32;
+    let x0 = (center.0 + slot % 3 - 1) * CHUNK;
+    let z0 = (center.1 + slot / 3 - 1) * CHUNK;
+    // Each column is visited every 2.25 s. At full intensity a layer takes 90 s on average.
+    let chance = 0.025 * weather.precipitation as f64;
+    for z in z0..z0 + CHUNK {
+        for x in x0..x0 + CHUNK {
+            if hash3(x, batch as i32, z, s.world.terrain.seed) < chance {
+                s.world.accumulate_snow(x, z, &s.player);
+            }
+        }
+    }
 }
 
 // A forecast samples thousands of instants at the same point. Look up the

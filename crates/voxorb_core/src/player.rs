@@ -1,16 +1,14 @@
 //! Player physics, game modes, mining, block placement, raycasting, health, armor, oxygen, and fire.
 
 use crate::block_ids::{block, is_grass_like_block, is_leaves_block};
-use crate::blocks::{
-    block_def, has_support, item_def, MaterialKind, ShapeKind, ToolKind, TOOL_SPEED,
-};
+use crate::blocks::{block_def, item_def, MaterialKind, ShapeKind, ToolKind, TOOL_SPEED};
 use crate::inventory::Inventory;
 use crate::perspective::look_vector;
 use crate::planet_frame::{
     surface_flight_speed_factor, ATMOSPHERIC_CLIMB_SPEED, ATMOSPHERIC_FLIGHT_SPEED,
     HANDOFF_ALTITUDE, SURFACE_EYE,
 };
-use crate::shapes::{aabb_blocked, snow_layer_count, BlockAccess};
+use crate::shapes::{aabb_blocked, snow_collision_height, BlockAccess};
 use crate::terrain_common::HEIGHT;
 use crate::water::{fluid_current, is_water_replaceable};
 use crate::world::World;
@@ -434,6 +432,12 @@ impl PlayerState {
             self.restore_stance(Stance::Standing);
             return false;
         }
+        // An old save or a respawn can start with snow already around the feet.
+        if self.mode != GameMode::Spectator {
+            if let Some(y) = self.snow_step(world, self.x, self.z, 1.) {
+                self.y = y;
+            }
+        }
         if self.flying || self.mode == GameMode::Spectator {
             self.prone_requested = false;
         } else if input.toggle_prone
@@ -778,24 +782,55 @@ impl PlayerState {
         false
     }
 
+    /// Follow shallow differences in snow depth without walking through a low ceiling.
+    fn snow_step(&self, world: &World, x: f32, z: f32, max_rise: f32) -> Option<f32> {
+        let y = self.y.floor() as i32;
+        let mut top = self.y;
+        let cells = |v: f32| (v - HALF_W).floor() as i32..(v + HALF_W).ceil() as i32;
+        for bz in cells(z) {
+            for bx in cells(x) {
+                let height = match world.get_block(bx, y, bz) {
+                    block::SNOW_LAYER => snow_collision_height(world.get_meta(bx, y, bz)),
+                    block::SNOW => 1.,
+                    _ => continue,
+                };
+                top = top.max(y as f32 + height);
+            }
+        }
+        let rise = top - self.y;
+        (rise > 0.
+            && rise <= max_rise
+            && !Self::blocked_at(world, self.x, self.y + self.height, self.z, rise)
+            && !Self::blocked_at(world, x, top, z, self.height))
+        .then_some(top)
+    }
+
     fn move_and_collide(&mut self, world: &World, dt: f32, guard_edge: bool) -> bool {
         // Holding Shift lets builders back up to an edge and still slide along it.
-        let can_move = |p: &Self, x, z| {
-            !Self::blocked_at(world, x, p.y, z, p.height)
-                && (!guard_edge || Self::blocked_at(world, x, p.y - 0.6, z, 0.6))
+        let landing = |p: &Self, x, z| {
+            if Self::blocked_at(world, x, p.y, z, p.height) {
+                return if p.on_ground && !p.flying {
+                    p.snow_step(world, x, z, 0.5)
+                } else {
+                    None
+                };
+            }
+            (!guard_edge || Self::blocked_at(world, x, p.y - 0.6, z, 0.6)).then_some(p.y)
         };
         let mut hit_wall = false;
         let nx = self.x + self.vx * dt;
-        if can_move(self, nx, self.z) {
+        if let Some(y) = landing(self, nx, self.z) {
             self.x = nx;
+            self.y = y;
         } else {
             self.vx = 0.0;
             hit_wall = true;
         }
 
         let nz = self.z + self.vz * dt;
-        if can_move(self, self.x, nz) {
+        if let Some(y) = landing(self, self.x, nz) {
             self.z = nz;
+            self.y = y;
         } else {
             self.vz = 0.0;
             hit_wall = true;
@@ -1056,17 +1091,19 @@ impl PlayerState {
             return false;
         }
 
-        // Snow layer stacking
-        if bid == block::SNOW_LAYER && target_id == block::SNOW_LAYER {
-            let cur = snow_layer_count(world.get_meta(hit.bx, hit.by, hit.bz));
-            if cur >= 7 {
-                world.set_block(hit.bx, hit.by, hit.bz, block::SNOW, 0);
+        if bid == block::SNOW_LAYER {
+            let pos = if target_id == block::SNOW_LAYER {
+                (hit.bx, hit.by, hit.bz)
             } else {
-                world.set_block(hit.bx, hit.by, hit.bz, block::SNOW_LAYER, cur);
+                (px, py, pz)
+            };
+            if !world.add_snow_layer(pos, self) {
+                return false;
             }
             if self.mode == GameMode::Survival {
                 self.consume_one_held();
             }
+            self.swing_timer = 1.0;
             return true;
         }
 
@@ -1087,7 +1124,7 @@ impl PlayerState {
         if bdef.solid && self.block_intersects_player(px, py, pz) {
             return false;
         }
-        if !has_support(bid, world.get_block(px, py - 1, pz)) {
+        if !world.has_support_at(bid, (px, py, pz)) {
             return false;
         }
 

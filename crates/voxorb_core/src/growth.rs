@@ -521,6 +521,10 @@ impl World {
                 .unwrap()
                 .trees
                 .insert(index as u16, part);
+            // A branch may have replaced a leaf cube under an attachment.
+            if is_log_block(c.id) {
+                self.check_support_above((xx, c.y, zz));
+            }
         }
         if tree.wild {
             self.terrain.forest.record(base, tree.stage);

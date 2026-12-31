@@ -1,8 +1,11 @@
 use voxorb_core::{
     block_ids::block,
+    blocks::ItemStack,
     planets::{create_planet, PlanetTerrain, PlanetType, Richness},
-    shapes::BlockAccess,
-    terrain_common::CHUNK_VOLUME,
+    player::{MoveInput, PlayerState, RayHit},
+    shapes::{snow_layer_count, BlockAccess},
+    terrain_common::{CHUNK_VOLUME, HEIGHT},
+    voyage::SurfaceSave,
     world::{Chunk, World},
 };
 
@@ -16,6 +19,7 @@ fn generated_chunks_apply_pending_edits_once_and_expose_evicted_edges() {
     world.ensure_chunk(0, 0);
     let key = (1, 0);
     let terrain = world.terrain.generate_chunk(key.0, key.1);
+    world.set_block(16, 219, 3, block::STONE, 0);
     world.set_block(16, 220, 3, block::TORCH, 0);
     assert!(world.insert_generated_chunk(key, terrain.clone()));
     assert_eq!(world.get_block(16, 220, 3), block::TORCH);
@@ -106,12 +110,182 @@ fn grass_world(data: Vec<u8>) -> World {
     w
 }
 
+fn top_hit(id: u8, y: i32) -> RayHit {
+    RayHit {
+        bx: 6,
+        by: y,
+        bz: 4,
+        nx: 0,
+        ny: 1,
+        nz: 0,
+        block_id: id,
+    }
+}
+
+#[test]
+fn snowfall_stops_at_one_block_and_only_uses_exposed_full_cubes() {
+    let mut w = grass_world(vec![block::AIR; CHUNK_VOLUME]);
+    let p = PlayerState::new([3.5, 10., 3.5]);
+    w.set_block(6, 5, 4, block::DIRT, 0);
+    w.set_block(6, 10, 4, block::GLASS, 0);
+    for n in 1..=7 {
+        assert!(w.accumulate_snow(6, 4, &p));
+        assert_eq!(w.get_block(6, 11, 4), block::SNOW_LAYER);
+        assert_eq!(snow_layer_count(w.get_meta(6, 11, 4)), n);
+        assert_eq!(w.get_block(6, 6, 4), block::AIR);
+    }
+    assert!(w.accumulate_snow(6, 4, &p));
+    assert_eq!(w.get_block(6, 11, 4), block::SNOW);
+    assert_eq!(w.get_meta(6, 11, 4), 0);
+    assert!(!w.accumulate_snow(6, 4, &p));
+    assert_eq!(w.get_block(6, 12, 4), block::AIR);
+
+    for id in [
+        block::SNOW,
+        block::ICE,
+        block::WATER,
+        block::LAVA,
+        block::KELP,
+        block::OAK_SLAB,
+        block::TALL_GRASS,
+        block::TORCH,
+        block::CACTUS,
+        block::CHEST,
+    ] {
+        w.set_block(5, 9, 4, block::STONE, 0);
+        w.set_block(5, 10, 4, id, 0);
+        assert!(!w.accumulate_snow(5, 4, &p), "support {id}");
+        assert_eq!(w.get_block(5, 10, 4), id);
+        assert_eq!(w.get_block(5, 11, 4), block::AIR);
+    }
+    w.set_block(5, HEIGHT - 1, 4, block::STONE, 0);
+    assert!(!w.accumulate_snow(5, 4, &p));
+    w.set_block(7, 10, 4, block::ICE, 0);
+    w.set_block(7, 11, 4, block::SNOW_LAYER, 2);
+    assert!(!w.accumulate_snow(7, 4, &p));
+    assert_eq!(w.get_meta(7, 11, 4), 2);
+    w.set_block(8, 10, 4, block::STONE, 0);
+    w.evict_far_chunks(2, 2, 0);
+    assert!(!w.accumulate_snow(8, 4, &p));
+}
+
+#[test]
+fn placing_and_accumulating_snow_never_trap_the_player_or_spend_a_rejected_layer() {
+    let mut w = grass_world(vec![block::AIR; CHUNK_VOLUME]);
+    let mut p = PlayerState::new([6.5, 11., 4.5]);
+    p.inventory.slots[0] = Some(ItemStack::new(block::SNOW_LAYER as u16, 8, None));
+    w.set_block(6, 10, 4, block::STONE, 0);
+    let floor = top_hit(block::STONE, 10);
+    let snow = top_hit(block::SNOW_LAYER, 11);
+    assert!(!p.interact_or_place(&mut w, floor, false));
+    assert!(!w.accumulate_snow(6, 4, &p));
+    p.x = 5.5;
+    assert!(p.interact_or_place(&mut w, floor, false));
+    for meta in 0..7 {
+        p.x = 5.9; // Only the edge of the player's footprint overlaps.
+        p.y = 11. + meta as f32 / 8.;
+        assert!(!p.interact_or_place(&mut w, snow, false));
+        assert!(!w.accumulate_snow(6, 4, &p));
+        assert_eq!(w.get_meta(6, 11, 4), meta);
+        assert_eq!(
+            p.inventory.count_of(block::SNOW_LAYER as u16),
+            7 - meta as u32
+        );
+        p.on_ground = true;
+        p.step_physics(
+            &w,
+            MoveInput {
+                jump: true,
+                ..Default::default()
+            },
+            0.05,
+        );
+        assert!(p.vy > 0.);
+        p.x = 5.5;
+        assert!(p.interact_or_place(&mut w, snow, false));
+    }
+    assert_eq!(w.get_block(6, 11, 4), block::SNOW);
+    assert!(p.inventory.slots[0].is_none());
+}
+
+#[test]
+fn torches_need_a_full_support_on_placement_replacement_and_reload() {
+    let mut w = grass_world(vec![block::AIR; CHUNK_VOLUME]);
+    let mut p = PlayerState::new([3.5, 10., 3.5]);
+    p.inventory.slots[0] = Some(ItemStack::new(block::TORCH as u16, 4, None));
+    w.set_block(6, 9, 4, block::STONE, 0);
+    for id in [
+        block::SNOW_LAYER,
+        block::OAK_SLAB,
+        block::OAK_STAIRS,
+        block::OAK_FENCE,
+        block::OAK_FENCE_GATE,
+        block::OAK_TRAPDOOR,
+        block::IRON_DOOR,
+        block::CACTUS,
+        block::CHEST,
+    ] {
+        w.set_block(6, 10, 4, id, 0);
+        assert!(
+            !p.interact_or_place(&mut w, top_hit(id, 10), true),
+            "support {id}"
+        );
+        assert_eq!(w.get_block(6, 11, 4), block::AIR);
+    }
+    assert_eq!(p.inventory.count_of(block::TORCH as u16), 4);
+    for id in [block::SNOW, block::GLASS, block::LOG, block::STONE] {
+        w.set_block(6, 10, 4, id, 0);
+        assert!(p.interact_or_place(&mut w, top_hit(id, 10), false));
+        w.set_block(6, 10, 4, block::SNOW_LAYER, 6);
+        assert_eq!(w.get_block(6, 11, 4), block::AIR);
+        assert_eq!(w.take_detached(), [((6, 11, 4), block::TORCH, 0)]);
+    }
+    // Simulate an old save with a torch on seven layers and one on a full block.
+    w.set_block(6, 11, 4, block::TORCH, 0);
+    w.set_block(7, 10, 4, block::STONE, 0);
+    w.set_block(7, 11, 4, block::TORCH, 0);
+    let saved = SurfaceSave::capture(&w, &[], &p, 0.);
+    let mut loaded = World::new(w.terrain.clone());
+    saved.restore_world(&mut loaded);
+    loaded.insert_generated_chunk((0, 0), vec![block::AIR; CHUNK_VOLUME]);
+    assert_eq!(loaded.take_detached(), [((6, 11, 4), block::TORCH, 0)]);
+    assert_eq!(loaded.get_block(6, 11, 4), block::AIR);
+    assert_eq!(loaded.get_block(7, 11, 4), block::TORCH);
+    loaded.evict_far_chunks(2, 2, 0);
+    loaded.insert_generated_chunk((0, 0), vec![block::AIR; CHUNK_VOLUME]);
+    assert!(loaded.take_detached().is_empty());
+}
+
+#[test]
+fn torches_keep_flush_supports_and_drop_when_the_panel_opens() {
+    let mut w = grass_world(vec![block::AIR; CHUNK_VOLUME]);
+    let mut p = PlayerState::new([3.5, 10., 3.5]);
+    p.inventory.slots[0] = Some(ItemStack::new(block::TORCH as u16, 5, None));
+    for (id, meta) in [
+        (block::OAK_SLAB, 8),
+        (block::BARREL, 0),
+        (block::IRON_BARS, 0),
+        (block::OAK_TRAPDOOR, 8),
+        (block::IRON_TRAPDOOR, 9),
+    ] {
+        w.set_block(6, 10, 4, id, meta);
+        let hit = top_hit(id, 10);
+        assert!(p.interact_or_place(&mut w, hit, true));
+        assert_eq!(w.get_block(6, 11, 4), block::TORCH);
+        match id {
+            block::OAK_SLAB => w.set_block(6, 10, 4, id, 0),
+            block::OAK_TRAPDOOR | block::IRON_TRAPDOOR => {
+                assert!(p.interact_or_place(&mut w, hit, false));
+            }
+            _ => w.set_block(6, 10, 4, block::AIR, 0),
+        }
+        assert_eq!(w.get_block(6, 11, 4), block::AIR);
+        assert_eq!(w.take_detached(), [((6, 11, 4), block::TORCH, 0)]);
+    }
+}
+
 #[test]
 fn unsupported_placement_keeps_stack_and_water_preserves_detached_metadata() {
-    use voxorb_core::{
-        blocks::ItemStack,
-        player::{PlayerState, RayHit},
-    };
     let mut w = grass_world(vec![block::AIR; CHUNK_VOLUME]);
     let mut player = PlayerState::new([3.5, 10., 3.5]);
     w.set_block(6, 10, 4, block::DIRT, 0);

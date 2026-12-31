@@ -85,6 +85,11 @@ pub fn snow_layer_count(meta: u8) -> u8 {
     ((meta & 7) + 1).min(8)
 }
 
+/// Feet sink into the uppermost layer.
+pub(crate) fn snow_collision_height(meta: u8) -> f32 {
+    (snow_layer_count(meta) - 1) as f32 / 8.0
+}
+
 #[inline]
 pub fn rot_xz(x: f32, z: f32, rot: u8) -> (f32, f32) {
     match rot & 3 {
@@ -425,18 +430,11 @@ pub fn get_collision_boxes<W: BlockAccess + ?Sized>(
         Some(ShapeKind::Door | ShapeKind::Trapdoor) if (meta & 4) != 0 => Vec::new(),
         Some(ShapeKind::Sign) => Vec::new(),
         Some(ShapeKind::SnowLayer) => {
-            let layers = snow_layer_count(meta);
-            if layers <= 1 {
+            let height = snow_collision_height(meta);
+            if height == 0.0 {
                 Vec::new()
             } else {
-                vec![ShapeBox::new(
-                    0.0,
-                    0.0,
-                    0.0,
-                    1.0,
-                    (layers - 1) as f32 / 8.0,
-                    1.0,
-                )]
+                vec![ShapeBox::new(0.0, 0.0, 0.0, 1.0, height, 1.0)]
             }
         }
         Some(ShapeKind::Fence) => {

@@ -557,6 +557,9 @@ pub(crate) fn step_simulation_and_interactions(
     }
     let center = voxorb_core::world::World::chunk_of(pc.0, pc.1).0;
     let current_tick = session.sim_ms / 50;
+    if current_tick / 5 != previous_tick / 5 {
+        crate::weather::accumulate_snow(&mut session, center, previous_tick / 5);
+    }
     for tick in previous_tick.max(current_tick.saturating_sub(4))..current_tick {
         for ((x, y, z), id) in session.world.random_tick(tick, center) {
             session

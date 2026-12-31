@@ -77,6 +77,11 @@ pub struct BlockDef {
 }
 
 impl BlockDef {
+    /// Glass and leaf cubes have a full top face. Crossed quads (even solid cacti) do not.
+    pub fn is_full_cube(&self) -> bool {
+        self.solid && !self.partial && !self.liquid && !self.cross && self.shape.is_none()
+    }
+
     const fn full(id: u8, name: &'static str, hard: f32, color: [u8; 3]) -> Self {
         Self {
             id,
@@ -202,9 +207,10 @@ pub fn has_support(id: u8, below: u8) -> bool {
         _ if crate::block_ids::waterlogged(id) => block_def(below).solid,
         block::REED if below == block::REED => true,
         _ if is_sapling_block(id) => is_tree_soil_block(below),
-        block::TORCH | block::SNOW_LAYER | block::SIGN | block::OAK_DOOR | block::IRON_DOOR => {
-            block_def(below).solid
-        }
+        // These two shapes reach the top of the cell under the entire torch stem.
+        block::TORCH if matches!(below, block::BARREL | block::IRON_BARS) => true,
+        block::TORCH | block::SNOW_LAYER => block_def(below).is_full_cube(),
+        block::SIGN | block::OAK_DOOR | block::IRON_DOOR => block_def(below).solid,
         _ if is_plant_block(id) => block_def(below).solid,
         _ => true,
     }

@@ -273,7 +273,7 @@ fn weather_menu(u: &mut egui::Ui, session: &mut GameSession) {
                         }
                     })
                     .response
-                    .on_hover_text("手动选择只在本次运行生效。选择自动天气可恢复自然变化。");
+                    .on_hover_text("手动选择只在本次运行生效，地面积雪会保存在存档中。选择自动天气可恢复自然变化。");
                 if available {
                     match mode {
                         WeatherMode::Cloud(kind) => {
@@ -282,7 +282,10 @@ fn weather_menu(u: &mut egui::Ui, session: &mut GameSession) {
                         WeatherMode::Auto => {
                             u.weak("随时间、地区和气候变化");
                         }
-                        _ => {
+                        WeatherMode::Snow => {
+                            u.weak("积雪会随世界保存");
+                        }
+                        WeatherMode::Clear => {
                             u.weak("本次运行有效");
                         }
                     }

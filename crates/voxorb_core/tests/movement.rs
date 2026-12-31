@@ -56,6 +56,29 @@ fn sprint_requires_forward_motion_and_normalizes_diagonals() {
 }
 
 #[test]
+fn snow_steps_preserve_headroom_and_free_feet_embedded_in_an_old_save() {
+    let (mut world, p) = track();
+    let walk = MoveInput {
+        forward: 1.,
+        ..Default::default()
+    };
+    for (z, meta) in [(11, 1), (10, 3), (9, 5), (8, 6)] {
+        world.set_block(8, 200, z, block::SNOW_LAYER, meta);
+    }
+    world.set_block(8, 200, 7, block::SNOW, 0);
+    let (end, peak) = advance(&world, p.clone(), walk, 60);
+    assert!(end.z < 7. && peak == 201., "{end:?}");
+
+    world.set_block(8, 202, 10, block::STONE, 0);
+    let (end, peak) = advance(&world, p.clone(), walk, 60);
+    assert!(end.z >= 11. + HALF_W && peak == 200.125);
+    world.set_block(8, 200, 12, block::SNOW_LAYER, 5);
+    let (end, _) = advance(&world, p, MoveInput::default(), 60);
+    assert_eq!(end.y, 200.625);
+    assert!(end.on_ground);
+}
+
+#[test]
 fn auto_jump_uses_normal_jump_arc_and_checks_clearance() {
     let (mut world, p) = track();
     for z in 0..=8 {
