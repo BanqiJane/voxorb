@@ -252,12 +252,14 @@ fn resize(images: &mut Assets<Image>, handle: &Handle<Image>, size: UVec2) -> bo
 fn update_cloud_view(
     session: Res<GameSession>,
     settings: Res<GameSettings>,
-    window: Single<&Window, With<PrimaryWindow>>,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
     main: Single<(&MainCamera, &Transform), Without<CloudCamera>>,
     mut cameras: Query<(&CloudCamera, &mut Camera, &mut Transform, &mut Projection)>,
     (mut target, orbit): (ResMut<SkyTargets>, Res<clouds::OrbitalClouds>),
     (mut images, mut mats): (ResMut<Assets<Image>>, ResMut<Assets<CloudLayer>>),
 ) {
+    // Bevy can remove the primary window before the last Update finishes.
+    let Some(window) = window else { return };
     let (view, transform) = *main;
     let p = &session.player;
     let surface = session.scene == SceneMode::Surface;

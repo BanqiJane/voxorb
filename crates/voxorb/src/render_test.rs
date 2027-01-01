@@ -14,6 +14,7 @@ mod aquatic;
 mod clouds;
 mod dyes;
 mod sprint;
+mod stations;
 mod trees;
 mod vacuum;
 mod wardrobe;
@@ -172,7 +173,7 @@ fn desktop_tools() {
     };
     let empty = read("empty");
     for name in [
-        "pick", "axe", "sword", "spade", "hoe", "pail", "lava", "wood", "swing",
+        "pick", "axe", "sword", "spade", "hoe", "pail", "lava", "flint", "swing",
     ] {
         let frame = read(name);
         let changed = (290..575)
@@ -294,7 +295,7 @@ fn tool_frames(
             IRON_SHOVEL,
             STONE_HOE,
             IRON_BUCKET_WATER,
-            WOOD_PICKAXE,
+            FLINT_PICKAXE,
             IRON_BUCKET_LAVA,
         ];
         for (i, id) in ids.into_iter().enumerate() {
@@ -316,7 +317,7 @@ fn tool_frames(
             if n % 24 == 23 {
                 capture(
                     [
-                        "pick", "axe", "sword", "spade", "hoe", "pail", "wood", "lava",
+                        "pick", "axe", "sword", "spade", "hoe", "pail", "flint", "lava",
                     ][n / 24],
                 );
             }
@@ -338,7 +339,9 @@ fn tool_frames(
         }
         341 => capture("drop"),
         350 => {
-            ui.modal = ActiveModal::Inventory { workbench: false };
+            ui.modal = ActiveModal::Inventory {
+                station: voxorb_core::crafting::Station::Pocket,
+            };
             ui.show_item_library = true;
             ui.library_category = 2;
         }
@@ -521,7 +524,9 @@ fn visit_scenes(
         }
         48 => capture("surface"),
         53 => {
-            ui.modal = ActiveModal::Inventory { workbench: false };
+            ui.modal = ActiveModal::Inventory {
+                station: voxorb_core::crafting::Station::Pocket,
+            };
             ui.show_item_library = true;
             session.player.inventory.add(256, 4, None);
         }

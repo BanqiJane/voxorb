@@ -6,6 +6,7 @@ use crate::block_ids::{
 };
 use crate::blocks::{block_def, has_support, light_emit, light_opacity};
 use crate::container::Container;
+use crate::dyes::concrete_for_cement;
 use crate::leaf_textures::{leaf_cube_uv, leaf_frond_uv, leaf_slot_for_block};
 use crate::planets::{
     life_region_band, regions_for_planet_type, PlanetTerrain, RegionGroup, DEEP_OCEAN_DEPTH,
@@ -23,6 +24,7 @@ use crate::water::{
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
+mod cement;
 mod lotus;
 mod regions;
 mod snow;
@@ -36,6 +38,8 @@ pub struct Chunk {
     pub cx: i32,
     pub cz: i32,
     pub data: Vec<u8>,
+    /// Only uncured blocks need to be revisited when it rains or a neighbor loads.
+    cement: HashSet<BlockPos>,
     pub(crate) trees: HashMap<u16, TreePart>,
     pub(crate) wild_roots: HashMap<u16, crate::growth::GrowingTree>,
     pub sky_light: Vec<u8>,
@@ -59,12 +63,22 @@ impl Chunk {
             }
         }
         let mut tick_counts = [0; HEIGHT_USIZE.div_ceil(16)];
+        let mut cement = HashSet::new();
         for (i, &id) in data.iter().enumerate().take((max_y as usize + 1) * 256) {
             if World::receives_random_ticks(id) {
                 tick_counts[i / 4096] += 1;
             }
+            if concrete_for_cement(id).is_some() {
+                let i = i as i32;
+                cement.insert((
+                    cx * CHUNK + i % CHUNK,
+                    i / 256,
+                    cz * CHUNK + i / CHUNK % CHUNK,
+                ));
+            }
         }
         Self {
+            cement,
             tick_counts,
             cx,
             cz,
@@ -389,6 +403,7 @@ impl World {
         }
         self.map_columns.insert(key, chunk.snapshot_map_column());
         self.chunks.insert(key, chunk);
+        self.harden_wet_cement(key);
         // Old saves allowed torches to stand on partial blocks. Wait for both
         // terrain and edits (including tree geometry) before checking the floor.
         for (x, y, z) in torches {
@@ -399,6 +414,7 @@ impl World {
         // Mark already-meshed cardinal neighbors dirty so chunk-edge AO & face culling stay seamless
         for (dcx, dcz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
             let neighbor = self.chunk_key(cx + dcx, cz + dcz);
+            self.harden_wet_cement(neighbor);
             if let Some(n) = self.chunks.get_mut(&neighbor) {
                 if n.mesh_revision > 0 {
                     n.mesh_dirty = true;
@@ -496,7 +512,7 @@ impl World {
 
     pub(crate) fn change_block(
         &mut self,
-        (wx, wy, wz): BlockPos,
+        pos @ (wx, wy, wz): BlockPos,
         id: u8,
         meta_val: u8,
         wild_growth: bool,
@@ -504,7 +520,19 @@ impl World {
         if !(0..HEIGHT).contains(&wy) {
             return;
         }
+        // Placing into even a lone cell of flowing water displaces the water.
+        let (id, meta_val) = match concrete_for_cement(id) {
+            Some(concrete)
+                if is_water(self.get_block_raw(wx, wy, wz)) || self.touches_water(pos) =>
+            {
+                (concrete, 0)
+            }
+            _ => (id, meta_val),
+        };
         let old = self.write_block(wx, wy, wz, id, meta_val, wild_growth);
+        if is_water(id) && !is_water(old) {
+            self.harden_around_water(pos);
+        }
         // Opening a trapdoor can remove support without changing its ID.
         let movable_top = matches!(
             id,
@@ -513,7 +541,7 @@ impl World {
         if old == block::AIR || (old == id && !movable_top) {
             return;
         }
-        self.check_support_above((wx, wy, wz));
+        self.check_support_above(pos);
     }
 
     pub(crate) fn check_support_above(&mut self, (wx, wy, wz): BlockPos) {
@@ -621,6 +649,11 @@ impl World {
             }
             c.trees.remove(&(index as u16));
             c.data[index] = id;
+            if concrete_for_cement(id).is_some() {
+                c.cement.insert(cell);
+            } else if concrete_for_cement(old_id).is_some() {
+                c.cement.remove(&cell);
+            }
             if id != block::AIR && wy > c.max_y {
                 c.max_y = wy;
             }

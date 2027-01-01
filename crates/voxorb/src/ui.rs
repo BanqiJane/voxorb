@@ -26,7 +26,7 @@ use bevy_egui::{egui, EguiContexts};
 use voxorb_core::blocks::{display_color, display_name, ItemStack};
 use voxorb_core::catalog;
 use voxorb_core::crafting::{
-    all_recipes, find_matching_recipe, near_furnace, take_result, RECIPE_CATEGORIES,
+    all_recipes, match_at, near_furnace, take_at, RecipeKind, Station, RECIPE_CATEGORIES,
 };
 use voxorb_core::mobs::mob_spec;
 use voxorb_core::player::{GameMode, Stance};
@@ -132,7 +132,9 @@ fn render_game_ui(
 ) {
     let (stats, scanner, forecast, world_map) = &mut *local;
     stats.record(time.delta_secs());
-    let ctx = contexts.ctx_mut();
+    let Some(ctx) = contexts.try_ctx_mut() else {
+        return;
+    };
     ui.editing_search = false;
 
     // HUD when playing
@@ -194,8 +196,8 @@ fn render_game_ui(
                 primary_win.as_deref_mut(),
             );
         }
-        ActiveModal::Inventory { workbench } => {
-            draw_inventory_modal(ctx, &mut session, &mut ui, workbench)
+        ActiveModal::Inventory { station } => {
+            draw_inventory_modal(ctx, &mut session, &mut ui, station)
         }
         ActiveModal::Container {
             primary,
@@ -468,12 +470,24 @@ fn draw_hud(
         let dir = [look.x as f32, look.y as f32, look.z as f32];
         if let Some((i, distance)) = session.mobs.raycast_distance(p.eye_pos(), dir, 7.) {
             let kind = session.mobs.mobs[i].kind;
-            if kind.is_aquatic()
+            if (kind.is_aquatic() || kind == voxorb_core::mobs::MobKind::Sheep)
                 && voxorb_core::player::raycast_block(&session.world, p.eye_pos(), dir, distance)
                     .is_none()
             {
+                let name = if let Some(ready) = session.mobs.mobs[i].wool_ready_at {
+                    let day = voxorb_core::orbits::solar_day_period(
+                        &session.current_system,
+                        &session.current_body,
+                    );
+                    let remaining = (ready - session.simulation_seconds) / day;
+                    format!("羊 · 距羊毛长回还有 {:.2} 天", remaining.max(0.01))
+                } else if kind == voxorb_core::mobs::MobKind::Sheep {
+                    "羊 · 手持剪刀右键剪毛".to_string()
+                } else {
+                    mob_spec(kind).name.to_string()
+                };
                 let label = painter.layout_no_wrap(
-                    mob_spec(kind).name.into(),
+                    name,
                     egui::FontId::proportional(14.),
                     egui::Color32::WHITE,
                 );
@@ -829,14 +843,16 @@ fn draw_inventory_modal(
     ctx: &egui::Context,
     session: &mut GameSession,
     ui: &mut UiState,
-    workbench: bool,
+    station: Station,
 ) {
-    let title = if workbench {
-        "工作台 (3×3 合成)"
-    } else {
-        "物品栏 (2×2 合成)"
+    let pocket = station == Station::Pocket;
+    let title = match station {
+        Station::Pocket => "物品栏 (2×2 合成)",
+        Station::Workbench => "工作台 (3×3 合成)",
+        Station::Cutter => "切割机 · 木材与石材",
+        Station::Mill => "作物碾磨机 · 麦种与树苗",
     };
-    let grid_n = if workbench { 3 } else { 2 };
+    let grid_n = station.grid_size();
     let shift = ctx.input(|i| i.modifiers.shift);
     let player = &session.player;
     let furnace = near_furnace(&session.world, player.x, player.y, player.z);
@@ -866,7 +882,7 @@ fn draw_inventory_modal(
                     |u| {
                         u.set_max_width(left_w);
                         u.horizontal_top(|u| {
-                            if !workbench {
+                            if pocket {
                                 // Armor slots column
                                 u.allocate_ui_with_layout(
                                     egui::vec2(96.0, 174.0),
@@ -895,7 +911,17 @@ fn draw_inventory_modal(
 
                             // Crafting grid + output arrow + output slot
                             u.vertical(|u| {
-                                u.small(format!("{grid_n}×{grid_n} 合成栏"));
+                                if station == Station::Mill {
+                                    u.label("放入杂草、蕨或树叶，点击右侧图标碾磨。");
+                                    u.small("每次消耗一份原料，成功后产物进入背包。");
+                                    u.small(
+                                        "成功率见配方。按住 Shift 可连续碾磨背包中的同种原料。",
+                                    );
+                                } else if station == Station::Cutter {
+                                    u.small("3×3 切割台 · 点击右侧配方自动摆放原料");
+                                } else {
+                                    u.small(format!("{grid_n}×{grid_n} 合成栏"));
+                                }
                                 u.horizontal(|u| {
                                     u.vertical(|u| {
                                         for r in 0..grid_n {
@@ -916,7 +942,7 @@ fn draw_inventory_modal(
                                     u.add_space(8.0);
                                     u.label(egui::RichText::new("➡").size(20.0));
                                     u.add_space(8.0);
-                                    let matched = find_matching_recipe(&ui.craft_grid, grid_n);
+                                    let matched = match_at(&ui.craft_grid, station);
                                     let out_stack = matched
                                         .map(|r| ItemStack::new(r.output_id, r.output_count, None));
                                     let resp = draw_item_badge(
@@ -926,21 +952,38 @@ fn draw_inventory_modal(
                                         44.0,
                                     );
                                     if let Some(recipe) = matched {
-                                        resp.clone().on_hover_text(format!(
-                                            "{} ×{}（左键取出，Shift 批量合成）",
-                                            display_name(recipe.output_id),
-                                            recipe.output_count
-                                        ));
+                                        let name = display_name(recipe.output_id);
+                                        if matches!(recipe.kind, RecipeKind::SplitLog) {
+                                            resp.clone().on_hover_text("每根原木产出 4 块木板，消耗斧头 1 点耐久。Shift 批量加工同种原木，斧头损坏时停止。");
+                                        } else if let Some(chance) = recipe.mill_chance() {
+                                            resp.clone().on_hover_text(format!(
+                                                "{name} · 成功率 {chance}%（Shift 批量碾磨）"
+                                            ));
+                                        } else {
+                                            resp.clone().on_hover_text(format!(
+                                                "{name} ×{}（左键取出，Shift 批量合成）",
+                                                recipe.output_count
+                                            ));
+                                        }
                                         if resp.clicked() {
-                                            match take_result(
+                                            match take_at(
                                                 &mut session.player.inventory,
                                                 &mut ui.craft_grid,
-                                                grid_n,
+                                                station,
                                                 &mut ui.held_cursor,
                                                 shift,
+                                                session.sim_ms,
                                             ) {
                                                 Err(reason) => {
                                                     ui.status_toast = Some((reason.into(), 2.0))
+                                                }
+                                                Ok(count) if station == Station::Mill => {
+                                                    let msg = if count == 0 {
+                                                        "本次碾磨未获得种子".into()
+                                                    } else {
+                                                        format!("碾磨获得 {name} ×{count}")
+                                                    };
+                                                    ui.status_toast = Some((msg, 1.8));
                                                 }
                                                 Ok(count) if shift => {
                                                     ui.status_toast = Some((
@@ -956,6 +999,9 @@ fn draw_inventory_modal(
                                         }
                                     }
                                 });
+                                if pocket {
+                                    u.small("斧头 + 原木 → 4 块木板，每次消耗 1 点耐久");
+                                }
                             });
                         });
 
@@ -992,7 +1038,7 @@ fn draw_inventory_modal(
                     |u| {
                         u.set_max_width(right_w);
                         u.horizontal(|u| {
-                            if !workbench && u.button("装扮 C").clicked() {
+                            if pocket && u.button("装扮 C").clicked() {
                                 dress = true;
                             }
                             if u.selectable_label(!ui.show_item_library, "📖 配方书")
@@ -1015,7 +1061,7 @@ fn draw_inventory_modal(
                         if ui.show_item_library {
                             draw_catalog(u, session, ui);
                         } else {
-                            draw_recipe_book(u, session, ui, grid_n, furnace, shift);
+                            draw_recipe_book(u, session, ui, station, furnace, shift);
                         }
                     },
                 );
@@ -1070,7 +1116,14 @@ fn draw_catalog(u: &mut egui::Ui, session: &mut GameSession, ui: &mut UiState) {
                 // Only reorder the unfiltered grid. Keep exact matches first when searching.
                 let grouped = ui.library_search.trim().is_empty();
                 if grouped {
-                    ids.sort_by_key(|&id| crate::atlas::tool_index(id));
+                    // Place shears with the instruments so the last fish row stays uniform.
+                    ids.sort_by_key(|&id| {
+                        if id == voxorb_core::block_ids::item::SHEARS {
+                            Some(26)
+                        } else {
+                            crate::atlas::tool_index(id)
+                        }
+                    });
                 }
                 let equipped = session.player.inventory.slots[session.player.selected_slot]
                     .as_ref()
@@ -1138,18 +1191,23 @@ fn draw_recipe_book(
     u: &mut egui::Ui,
     session: &mut GameSession,
     ui: &mut UiState,
-    grid_n: usize,
+    station: Station,
     furnace: bool,
     shift: bool,
 ) {
-    u.horizontal_wrapped(|u| {
-        for (i, &cat) in RECIPE_CATEGORIES.iter().enumerate() {
-            if u.selectable_label(ui.recipe_category == i, cat).clicked() {
-                ui.recipe_category = i;
-                ui.recipe_filter = None;
+    let machine = matches!(station, Station::Cutter | Station::Mill);
+    if !machine {
+        u.horizontal_wrapped(|u| {
+            for (i, &cat) in RECIPE_CATEGORIES.iter().enumerate() {
+                if u.selectable_label(ui.recipe_category == i, cat).clicked() {
+                    ui.recipe_category = i;
+                    ui.recipe_filter = None;
+                }
             }
-        }
-    });
+        });
+    } else {
+        u.small(format!("{}配方 · 点击放入材料", station.name()));
+    }
     if let Some(id) = ui.recipe_filter {
         if u.button(format!("仅显示 {}  ×", display_name(id)))
             .clicked()
@@ -1159,57 +1217,94 @@ fn draw_recipe_book(
     }
     let cat = RECIPE_CATEGORIES[ui.recipe_category];
     if cat == "染色" {
-        u.label("手持染色剂右键点击玻璃或水泥，也能直接换色。");
+        u.label("手持染色剂右键点击玻璃或水泥可换色。水泥遇水或淋雨会凝固成同色混凝土。");
     }
     egui::ScrollArea::vertical()
-        .id_salt(("recipe_book", ui.recipe_category, ui.recipe_filter))
-        .max_height(310.0)
+        .id_salt((
+            "recipe_book",
+            station.name(),
+            ui.recipe_category,
+            ui.recipe_filter,
+        ))
+        .max_height(if machine { 384.0 } else { 310.0 })
         .auto_shrink([false, false])
         .show(u, |u| {
+            let inv = &mut session.player.inventory;
+            let mut rows = Vec::new();
             for recipe in all_recipes() {
-                if (ui.recipe_category != 0 && !recipe.categories.contains(&cat))
+                if (machine && !recipe.fits(station) && ui.recipe_filter.is_none())
+                    || (!machine && ui.recipe_category != 0 && !recipe.categories.contains(&cat))
                     || ui.recipe_filter.is_some_and(|id| recipe.output_id != id)
                 {
                     continue;
                 }
-                let inv = &mut session.player.inventory;
-                let inputs = recipe.ingredients();
+                let ready = recipe.available(inv, &ui.craft_grid, station, furnace);
+                rows.push((recipe, ready));
+            }
+            if machine {
+                rows.sort_by_key(|(_, ready)| ready.is_err());
+            }
+            for (recipe, ready) in rows {
+                let inputs = recipe.ingredients_for(inv, &ui.craft_grid);
                 let ingredients = inputs
                     .iter()
                     .map(|&(id, n)| format!("{}×{n}", display_name(id)))
                     .collect::<Vec<_>>()
                     .join(" + ");
-                let ready = recipe.available(inv, &ui.craft_grid, grid_n, furnace);
                 let name = display_name(recipe.output_id);
                 let tag = if recipe.is_smelt() {
                     "熔炼 · "
-                } else if !recipe.fits_grid(2) {
-                    "3×3 · "
+                } else if !recipe.fits(station) {
+                    match recipe.station {
+                        Station::Mill => "碾磨 · ",
+                        Station::Cutter => "切割 · ",
+                        Station::Workbench => "工作台 · ",
+                        Station::Pocket => "随身 · ",
+                    }
                 } else {
                     ""
                 };
                 let action = if recipe.is_smelt() {
                     "点击熔炼，Shift 批量熔炼。也可用一桶岩浆作燃料。"
+                } else if station == Station::Mill {
+                    "点击放入原料，随后点击产物图标碾磨"
                 } else {
                     "点击放入合成栏"
                 };
-                let tip = format!("{ingredients}\n{}", ready.err().unwrap_or(action));
+                let split = matches!(recipe.kind, RecipeKind::SplitLog);
+                let tip = if split {
+                    format!(
+                        "任意斧头 + 任意原木 ×1\n每次取出消耗 1 点耐久\n{}",
+                        ready.err().unwrap_or(action)
+                    )
+                } else {
+                    format!("{ingredients}\n{}", ready.err().unwrap_or(action))
+                };
                 u.horizontal(|u| {
                     let (rect, _) =
                         u.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::hover());
                     draw_icon(u.painter(), recipe.output_id, rect);
-                    let label = format!("{tag}{name} ×{}", recipe.output_count);
+                    let label = if split {
+                        format!("斧劈 · {name} ×{}", recipe.output_count)
+                    } else if let Some(chance) = recipe.mill_chance() {
+                        format!("{tag}{name} · {chance}%")
+                    } else {
+                        format!("{tag}{name} ×{}", recipe.output_count)
+                    };
                     let btn = u
                         .add_enabled(ready.is_ok(), egui::Button::new(label))
                         .on_disabled_hover_text(&tip)
                         .on_hover_text(&tip);
-                    if cat == "染色" {
+                    if machine || cat == "染色" || inputs.len() <= 2 {
                         u.label("←");
-                        for &(id, _) in &inputs {
+                        for &(id, n) in &inputs {
                             let (rect, response) = u
                                 .allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
                             draw_icon(u.painter(), id, rect);
                             response.on_hover_text(display_name(id));
+                            if n > 1 {
+                                u.small(format!("×{n}"));
+                            }
                         }
                     }
                     if btn.clicked() {
@@ -1222,7 +1317,7 @@ fn draw_recipe_book(
                                 .unwrap_or_else(String::from)
                         } else {
                             recipe
-                                .fill_grid(inv, &mut ui.craft_grid, grid_n)
+                                .fill_grid(inv, &mut ui.craft_grid, station)
                                 .map(|_| "已放入合成栏".into())
                                 .unwrap_or_else(String::from)
                         };

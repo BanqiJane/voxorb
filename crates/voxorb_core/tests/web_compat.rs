@@ -4,7 +4,7 @@ use serde_json::json;
 use voxorb_core::{
     block_ids::{block, is_block_id, is_item_id, item},
     blocks::{block_def, item_def, ItemStack},
-    crafting::{all_recipes, find_matching_recipe, near_furnace, take_result, RecipeKind},
+    crafting::{all_recipes, match_at, near_furnace, take_at, RecipeKind, Station},
     inventory::Inventory,
     planets::{create_planet, PlanetTerrain, PlanetType, Richness},
     player::{GameMode, PlayerState},
@@ -27,6 +27,7 @@ fn sparse_ids_and_all_web_recipes() {
     assert_eq!(all_recipes().len(), expected.len());
     for r in all_recipes() {
         let (kind, layout) = match &r.kind {
+            RecipeKind::SplitLog => ("split-log", json!(r.ingredients())),
             RecipeKind::Smelt { .. } => ("smelt", json!(r.ingredients())),
             RecipeKind::Shapeless { .. } => ("shapeless", json!(r.ingredients())),
             RecipeKind::Shaped { pattern, .. } => (
@@ -37,6 +38,17 @@ fn sparse_ids_and_all_web_recipes() {
                     .collect::<Vec<_>>()),
             ),
         };
+        let kind = match r.station {
+            Station::Cutter => {
+                if kind == "shaped" {
+                    "cut-shaped"
+                } else {
+                    "cut"
+                }
+            }
+            Station::Mill => "mill",
+            _ => kind,
+        };
         let row = json!([kind, [r.output_id, r.output_count], layout, r.categories]);
         let i = expected
             .iter()
@@ -46,28 +58,45 @@ fn sparse_ids_and_all_web_recipes() {
         if r.is_smelt() {
             continue;
         }
-        for size in [2, 3] {
+        for station in [
+            Station::Pocket,
+            Station::Workbench,
+            Station::Cutter,
+            Station::Mill,
+        ] {
             let mut inventory = Inventory::new();
             for (id, n) in r.ingredients() {
                 assert_eq!(inventory.add(id, n, None), 0);
             }
             let mut grid = Default::default();
-            let result = r.fill_grid(&mut inventory, &mut grid, size);
-            assert_eq!(result.is_ok(), r.fits_grid(size));
+            let result = r.fill_grid(&mut inventory, &mut grid, station);
+            assert_eq!(result.is_ok(), r.fits(station));
             if result.is_err() {
                 continue;
             }
-            let matched = find_matching_recipe(&grid, size).unwrap();
+            let matched = match_at(&grid, station).unwrap();
             assert!(std::ptr::eq(r, matched), "{r:?} matched {matched:?}");
+            if station == Station::Mill {
+                assert!(r.mill_chance().is_some());
+                continue;
+            }
             let mut cursor = None;
             assert_eq!(
-                take_result(&mut inventory, &mut grid, size, &mut cursor, false),
+                take_at(&mut inventory, &mut grid, station, &mut cursor, false, 0),
                 Ok(r.output_count)
             );
             assert_eq!(
                 cursor,
                 Some(ItemStack::new(r.output_id, r.output_count, None))
             );
+            if matches!(r.kind, RecipeKind::SplitLog) {
+                let axe = grid[0].take().unwrap();
+                assert_eq!(axe.id, item::FLINT_AXE);
+                assert_eq!(
+                    axe.dur,
+                    Some(voxorb_core::blocks::tool_durability(axe.id) - 1)
+                );
+            }
             assert!(grid.iter().all(Option::is_none));
         }
     }
@@ -96,7 +125,7 @@ fn smelting_checks_range_and_returns_bucket_after_coal() {
         .find(|r| r.is_smelt() && r.output_id == item::COPPER_INGOT)
         .unwrap();
     let mut inv = Inventory::new();
-    inv.add(block::COPPER_ORE.into(), 12, None);
+    inv.add(item::RAW_COPPER, 12, None);
     inv.add(item::IRON_BUCKET_LAVA, 1, None);
     inv.add(item::COAL, 1, None);
     assert!(r.smelt(&mut inv, false, true).is_err());
@@ -105,7 +134,7 @@ fn smelting_checks_range_and_returns_bucket_after_coal() {
     assert_eq!(r.smelt(&mut inv, true, true), Ok(4));
     assert_eq!(inv.count_of(item::IRON_BUCKET), 1);
     assert_eq!(inv.count_of(item::COPPER_INGOT), 8);
-    assert_eq!(inv.count_of(block::COPPER_ORE.into()), 4);
+    assert_eq!(inv.count_of(item::RAW_COPPER), 4);
 }
 
 #[test]
@@ -120,12 +149,15 @@ fn full_inventory_never_duplicates_partial_crafts_and_shift_moves_preserve_durab
     inv.add(block::DIRT.into(), 64 * 34, None);
     let mut grid: [Option<ItemStack>; 9] = Default::default();
     grid[0] = Some(ItemStack::new(block::LOG.into(), 1, None));
-    assert!(take_result(&mut inv, &mut grid, 2, &mut None, true).is_err());
+    assert!(take_at(&mut inv, &mut grid, Station::Cutter, &mut None, true, 0).is_err());
     assert_eq!(inv.count_of(block::PLANKS.into()), 63);
     assert_eq!(grid[0].as_ref().unwrap().count, 1);
     inv.clear();
     inv.add(block::LOG.into(), 4, None);
-    assert_eq!(take_result(&mut inv, &mut grid, 2, &mut None, true), Ok(20));
+    assert_eq!(
+        take_at(&mut inv, &mut grid, Station::Cutter, &mut None, true, 0),
+        Ok(20)
+    );
     assert_eq!(inv.count_of(block::PLANKS.into()), 20);
 }
 

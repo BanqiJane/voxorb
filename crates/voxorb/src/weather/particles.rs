@@ -144,7 +144,7 @@ pub(super) fn render(
     let (mesh, visibility) = &mut *effect;
     let weather = s.weather;
     let eye = tf.translation;
-    let ceiling = weather.regime.deck().x + 4.;
+    let ceiling = weather.precipitation_ceiling();
     let Some(roof) = map.roofs(&images) else {
         **visibility = Visibility::Hidden;
         return;

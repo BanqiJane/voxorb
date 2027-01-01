@@ -57,8 +57,45 @@ fn weather_follows_climate_and_respects_orbit() {
 }
 
 #[test]
+fn rain_hardens_only_exposed_cement_below_the_clouds() {
+    use crate::weather::{apply_precipitation, CloudKind, WeatherMode};
+    use voxorb_core::dyes::Dye;
+    let file = Scratch::new("rain-cement");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    (game.player.x, game.player.z) = (8.5, 8.5);
+    game.world.ensure_chunk(1, 0);
+    let dye = Dye::Orange;
+    for x in [5, 6, 7, 8, 16] {
+        game.world.set_block(x, 150, 8, dye.cement(), 0);
+    }
+    game.world.set_block(5, 154, 8, block::GLASS, 0);
+    game.world.set_block(6, 154, 8, block::LEAVES, 0);
+    game.world.set_block(7, 151, 8, block::CEMENT, 0);
+    game.world.set_block(8, 151, 8, block::TORCH, 0);
+    game.world.set_block(9, 220, 8, block::CEMENT, 0);
+    for mode in [WeatherMode::Clear, WeatherMode::Snow] {
+        game.weather_mode = mode;
+        apply_precipitation(&mut game, (0, 0), 1);
+        assert_eq!(game.world.get_block(8, 150, 8), dye.cement());
+    }
+    game.weather_mode = WeatherMode::Cloud(CloudKind::Nimbostratus);
+    apply_precipitation(&mut game, (0, 0), 2);
+    for x in [5, 6, 7] {
+        assert_eq!(game.world.get_block(x, 150, 8), dye.cement());
+    }
+    assert_eq!(game.world.get_block(7, 151, 8), block::CONCRETE);
+    assert_eq!(game.world.get_block(8, 150, 8), dye.concrete());
+    assert_eq!(game.world.get_block(8, 151, 8), block::TORCH);
+    assert_eq!(game.world.get_block(9, 220, 8), block::CEMENT);
+    assert_eq!(game.world.get_block(16, 150, 8), dye.concrete());
+    game.world.set_block(5, 154, 8, block::AIR, 0);
+    apply_precipitation(&mut game, (0, 0), 3);
+    assert_eq!(game.world.get_block(5, 150, 8), dye.concrete());
+}
+
+#[test]
 fn only_snowfall_builds_persistent_layers_around_the_player() {
-    use crate::weather::{accumulate_snow, CloudKind, WeatherMode};
+    use crate::weather::{apply_precipitation, CloudKind, WeatherMode};
     let file = Scratch::new("snowfall");
     let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
     game.player.x = 8.5;
@@ -79,14 +116,14 @@ fn only_snowfall_builds_persistent_layers_around_the_player() {
         WeatherMode::Cloud(CloudKind::Nimbostratus),
     ] {
         game.weather_mode = mode;
-        accumulate_snow(&mut game, (0, 0), 0);
+        apply_precipitation(&mut game, (0, 0), 0);
         assert_eq!(count(&game, block::AIR), 256);
     }
     game.weather_mode = WeatherMode::Snow;
     // At the manual snowfall rate, about 39% of the floor has snow after a minute.
     let minute = 60 * 4;
     for batch in 0..minute {
-        accumulate_snow(&mut game, (0, 0), batch);
+        apply_precipitation(&mut game, (0, 0), batch);
     }
     let covered = count(&game, block::SNOW_LAYER);
     assert!(
@@ -95,7 +132,7 @@ fn only_snowfall_builds_persistent_layers_around_the_player() {
     );
     assert_eq!(count(&game, block::SNOW), 0);
     for batch in minute..9_000 {
-        accumulate_snow(&mut game, (0, 0), batch);
+        apply_precipitation(&mut game, (0, 0), batch);
     }
     assert!(count(&game, block::SNOW) > 200);
     assert_eq!(game.world.get_block(8, 201, 8), block::AIR);
@@ -1004,8 +1041,9 @@ fn q_tosses_one_selected_item_and_preserves_tool_wear() {
     assert!(game.player.inventory.slots[4].is_none());
     assert_eq!(game.drops.drops.len(), 2);
     game.player.inventory.slots[4] = Some(ItemStack::new(item::IRON_PICKAXE, 1, Some(37)));
-    app.world_mut().resource_mut::<UiState>().modal =
-        crate::state::ActiveModal::Inventory { workbench: false };
+    app.world_mut().resource_mut::<UiState>().modal = crate::state::ActiveModal::Inventory {
+        station: voxorb_core::crafting::Station::Pocket,
+    };
     press_q(&mut app);
     assert_eq!(app.world().resource::<GameSession>().drops.drops.len(), 2);
     app.world_mut().resource_mut::<UiState>().modal = crate::state::ActiveModal::None;
@@ -1042,7 +1080,6 @@ fn break_support_uses_normal_loot_even_without_harvesting_the_base() {
         assert_eq!(game.world.get_block(x, 201, 8), block::AIR);
         let loot: Vec<_> = game.drops.drops.iter().map(|d| (d.id, d.count)).collect();
         match id {
-            block::TALL_GRASS => assert_eq!(loot, [(item::SEEDS, 1)]),
             block::CROP3 => assert_eq!(loot, [(item::WHEAT, 1), (item::SEEDS, 2)]),
             block::SNOW_LAYER => assert_eq!(loot, [(id as u16, 6)]),
             _ => assert_eq!(loot, [(id as u16, 1)]),
@@ -1316,7 +1353,7 @@ fn only_the_trunk_base_starts_a_fall_and_landing_pays_once() {
 }
 
 #[test]
-fn harvesting_a_sapling_or_a_young_tree_only_gives_sticks() {
+fn harvesting_returns_the_sapling_and_young_trees_give_sticks_and_leaves() {
     use crate::{felling::advance, input_sim::break_block};
     let file = Scratch::new("cut-sapling");
     let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
@@ -1327,13 +1364,66 @@ fn harvesting_a_sapling_or_a_young_tree_only_gives_sticks() {
         break_block(&mut game, 8, 200, 8, true);
         assert_eq!(game.drops.drops.len(), 1);
         let drop = game.drops.drops.pop().unwrap();
-        assert_eq!((drop.id, drop.count), (item::STICK, 1));
+        assert_eq!((drop.id, drop.count), (u16::from(id), 1));
     }
     game.world.set_block(8, 200, 8, block::ACACIA_SAPLING, 0);
     assert!(game.world.grow_sapling((8, 200, 8), 35));
     break_block(&mut game, 8, 200, 8, true);
     assert!(game.drops.drops.is_empty());
     advance(&mut game, 3.);
-    assert_eq!(game.drops.drops.len(), 1);
+    assert_eq!(game.drops.drops.len(), 2);
     assert_eq!(game.drops.drops[0].id, item::STICK);
+    assert_eq!(game.drops.drops[1].id, u16::from(block::ACACIA_LEAVES));
+}
+
+#[test]
+fn shearing_requires_line_of_sight_and_regrows_after_three_local_days_across_saves() {
+    use crate::input_sim::shear_sheep;
+    use voxorb_core::{mobs::MobKind, orbits::solar_day_period};
+    let file = Scratch::new("shearing");
+    let opts = file.options();
+    let (mut game, mut settings) = GameSession::bootstrap(&opts).unwrap();
+    settings.spawn_passive = false;
+    game.mobs.mobs.clear();
+    game.world.ensure_chunk(0, 0);
+    game.mobs.spawn_mob(MobKind::Sheep, 8.5, 200., 8.5);
+    game.player.set_mode(GameMode::Survival);
+    game.player.selected_slot = 0;
+    game.player.inventory.slots[0] = Some(ItemStack::new(item::SHEARS, 1, Some(2)));
+    let eye = [8.5, 200.5, 11.5];
+    let dir = [0., 0., -1.];
+    game.world.set_block(8, 200, 10, block::STONE, 0);
+    assert!(!shear_sheep(&mut game, eye, dir));
+    game.world.set_block(8, 200, 10, block::AIR, 0);
+    assert!(shear_sheep(&mut game, eye, dir));
+    assert!(!shear_sheep(&mut game, eye, dir));
+    assert_eq!(game.drops.drops.len(), 1);
+    let wool = &game.drops.drops[0];
+    assert_eq!(wool.id, u16::from(block::WOOL));
+    assert!((2..=5).contains(&wool.count));
+    assert_eq!(
+        game.player.inventory.slots[0].as_ref().unwrap().dur,
+        Some(1)
+    );
+    let ready =
+        game.simulation_seconds + 3. * solar_day_period(&game.current_system, &game.current_body);
+    game.save(&settings, &UiState::default()).unwrap();
+    drop(game);
+    let (mut game, _) = GameSession::bootstrap(&opts).unwrap();
+    game.world.ensure_chunk(0, 0);
+    assert_eq!(game.mobs.shorn_sheep().len(), 1);
+    game.simulation_seconds = ready - 0.01;
+    game.mobs.regrow_wool(game.simulation_seconds);
+    assert!(!shear_sheep(&mut game, eye, dir));
+    game.simulation_seconds = ready;
+    game.mobs.regrow_wool(ready);
+    assert!(game.mobs.shorn_sheep().is_empty());
+    assert!(shear_sheep(&mut game, eye, dir));
+    assert!(game.player.inventory.slots[0].is_none());
+    game.mobs.mobs[0].hp = 0;
+    game.player.x = 8.;
+    game.player.z = 8.;
+    let loot = game.mobs.update(&game.world, &mut game.player, false, 0.);
+    assert!(loot.iter().any(|d| d.3 == item::MUTTON));
+    assert!(!loot.iter().any(|d| d.3 == u16::from(block::WOOL)));
 }

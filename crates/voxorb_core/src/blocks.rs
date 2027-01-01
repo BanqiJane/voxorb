@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 pub const TOOL_DURABILITY: [u32; 5] = [0, 59, 131, 250, 1561];
 pub const TOOL_SPEED: [f32; 5] = [1.0, 2.0, 4.0, 6.0, 8.0];
-pub const ORE_DROP_BONUS: [(u32, f64); 4] = [(2, 0.10), (3, 0.05), (4, 0.01), (5, 0.001)];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaterialKind {
@@ -40,6 +39,7 @@ pub enum ToolKind {
     Shovel,
     Sword,
     Hoe,
+    Shears,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,8 +64,6 @@ pub struct BlockDef {
     pub shape: Option<ShapeKind>,
     pub hard: f32,
     pub drop: Option<u16>, // None => drops self; Some(0) => drops nothing
-    pub ore_bonus: bool,
-    pub drop_alt: Option<(u16, f64)>,
     pub mat: Option<MaterialKind>,
     pub min_tier: u8,
     pub falling: bool,
@@ -77,6 +75,11 @@ pub struct BlockDef {
 }
 
 impl BlockDef {
+    /// Glass and tree canopies shelter the column even when skylight passes through.
+    pub fn blocks_precipitation(&self) -> bool {
+        self.solid || self.liquid || self.foliage
+    }
+
     /// Glass and leaf cubes have a full top face. Crossed quads (even solid cacti) do not.
     pub fn is_full_cube(&self) -> bool {
         self.solid && !self.partial && !self.liquid && !self.cross && self.shape.is_none()
@@ -96,8 +99,6 @@ impl BlockDef {
             shape: None,
             hard,
             drop: None,
-            ore_bonus: false,
-            drop_alt: None,
             mat: None,
             min_tier: 0,
             falling: false,
@@ -229,7 +230,6 @@ pub fn block_def(id: u8) -> BlockDef {
             ..BlockDef::full(id, "空气", f32::INFINITY, [0, 0, 0])
         },
         block::GRASS => BlockDef {
-            drop: Some(block::DIRT as u16),
             mat: Some(Dirt),
             top_color: [98, 168, 72],
             side_color: [122, 92, 62],
@@ -241,7 +241,6 @@ pub fn block_def(id: u8) -> BlockDef {
             ..BlockDef::full(id, "泥土", 0.75, [134, 96, 67])
         },
         block::STONE => BlockDef {
-            drop: Some(block::COBBLE as u16),
             mat: Some(Stone),
             min_tier: 1,
             ..BlockDef::full(id, "石头", 3.0, [132, 134, 138])
@@ -277,12 +276,21 @@ pub fn block_def(id: u8) -> BlockDef {
             min_tier: 1,
             ..BlockDef::full(id, "石灰岩", 2.5, [218, 207, 177])
         },
-        block::CEMENT | block::DYED_CEMENT_FIRST..=block::DYED_CEMENT_LAST => {
-            let (name, color) = if id == block::CEMENT {
-                ("水泥", [150, 149, 143])
-            } else {
-                let swatch = Dye::ALL[(id - block::DYED_CEMENT_FIRST) as usize].swatch();
-                (swatch.cement, swatch.rgb)
+        block::CEMENT
+        | block::DYED_CEMENT_FIRST..=block::DYED_CEMENT_LAST
+        | block::CONCRETE
+        | block::DYED_CONCRETE_FIRST..=block::DYED_CONCRETE_LAST => {
+            let (name, color) = match id {
+                block::CEMENT => ("水泥", [150, 149, 143]),
+                block::CONCRETE => ("混凝土", [150, 149, 143]),
+                block::DYED_CEMENT_FIRST..=block::DYED_CEMENT_LAST => {
+                    let swatch = Dye::ALL[(id - block::DYED_CEMENT_FIRST) as usize].swatch();
+                    (swatch.cement, swatch.rgb)
+                }
+                _ => {
+                    let swatch = Dye::ALL[(id - block::DYED_CONCRETE_FIRST) as usize].swatch();
+                    (swatch.concrete, swatch.rgb)
+                }
             };
             BlockDef {
                 mat: Some(Stone),
@@ -315,26 +323,24 @@ pub fn block_def(id: u8) -> BlockDef {
         block::BEDROCK => BlockDef::full(id, "基岩", f32::INFINITY, [48, 48, 52]),
         block::COAL_ORE => BlockDef {
             drop: Some(item::COAL),
-            ore_bonus: true,
             mat: Some(Stone),
             min_tier: 1,
             ..BlockDef::full(id, "煤矿石", 4.0, [88, 90, 94])
         },
         block::IRON_ORE => BlockDef {
-            ore_bonus: true,
+            drop: Some(item::RAW_IRON),
             mat: Some(Stone),
             min_tier: 2,
             ..BlockDef::full(id, "铁矿石", 4.5, [156, 136, 122])
         },
         block::GOLD_ORE => BlockDef {
-            ore_bonus: true,
+            drop: Some(item::RAW_GOLD),
             mat: Some(Stone),
             min_tier: 2,
             ..BlockDef::full(id, "金矿石", 4.5, [186, 168, 92])
         },
         block::DIAMOND_ORE => BlockDef {
             drop: Some(item::DIAMOND),
-            ore_bonus: true,
             mat: Some(Stone),
             min_tier: 3,
             ..BlockDef::full(id, "钻石矿石", 5.0, [94, 186, 198])
@@ -385,6 +391,15 @@ pub fn block_def(id: u8) -> BlockDef {
             opacity: 0,
             ..BlockDef::full(id, "仙人掌", 0.4, [66, 136, 56])
         },
+        block::CUTTER => BlockDef {
+            mat: Some(Wood),
+            ..BlockDef::full(id, "切割机", 2.5, [151, 104, 61])
+        },
+        block::CROP_MILL => BlockDef {
+            mat: Some(Stone),
+            min_tier: 1,
+            ..BlockDef::full(id, "作物碾磨机", 3.0, [142, 134, 104])
+        },
         block::CRAFTING_TABLE => BlockDef {
             mat: Some(Wood),
             top_color: [164, 116, 68],
@@ -393,7 +408,6 @@ pub fn block_def(id: u8) -> BlockDef {
             ..BlockDef::full(id, "工作台", 2.5, [156, 110, 62])
         },
         block::FARMLAND => BlockDef {
-            drop: Some(block::DIRT as u16),
             mat: Some(Dirt),
             top_color: [96, 64, 38],
             side_color: [134, 96, 67],
@@ -405,7 +419,6 @@ pub fn block_def(id: u8) -> BlockDef {
             transparent: true,
             cross: true,
             cross_height: 0.7,
-            drop: Some(0),
             opacity: 0,
             ..BlockDef::full(id, "杂草", 0.02, [84, 152, 58])
         },
@@ -571,28 +584,24 @@ pub fn block_def(id: u8) -> BlockDef {
         },
         block::DEEPSLATE_COAL_ORE => BlockDef {
             drop: Some(item::COAL),
-            ore_bonus: true,
             mat: Some(Stone),
             min_tier: 1,
             ..BlockDef::full(id, "深层煤矿石", 4.5, [58, 60, 66])
         },
         block::DEEPSLATE_IRON_ORE => BlockDef {
-            drop: Some(block::IRON_ORE as u16),
-            ore_bonus: true,
+            drop: Some(item::RAW_IRON),
             mat: Some(Stone),
             min_tier: 2,
             ..BlockDef::full(id, "深层铁矿石", 5.0, [118, 104, 96])
         },
         block::DEEPSLATE_GOLD_ORE => BlockDef {
-            drop: Some(block::GOLD_ORE as u16),
-            ore_bonus: true,
+            drop: Some(item::RAW_GOLD),
             mat: Some(Stone),
             min_tier: 2,
             ..BlockDef::full(id, "深层金矿石", 5.0, [154, 136, 74])
         },
         block::DEEPSLATE_DIAMOND_ORE => BlockDef {
             drop: Some(item::DIAMOND),
-            ore_bonus: true,
             mat: Some(Stone),
             min_tier: 3,
             ..BlockDef::full(id, "深层钻石矿石", 5.5, [72, 152, 168])
@@ -613,7 +622,6 @@ pub fn block_def(id: u8) -> BlockDef {
         block::GRAVEL => BlockDef {
             mat: Some(Dirt),
             falling: true,
-            drop_alt: Some((item::FLINT, 0.1)),
             ..BlockDef::full(id, "沙砾", 0.6, [136, 132, 128])
         },
         block::BLACKSTONE => BlockDef {
@@ -637,7 +645,6 @@ pub fn block_def(id: u8) -> BlockDef {
         },
         block::ROOTED_DIRT => BlockDef {
             mat: Some(Dirt),
-            drop: Some(block::DIRT as u16),
             ..BlockDef::full(id, "缠根泥土", 0.9, [123, 86, 54])
         },
         block::SILT => BlockDef {
@@ -691,7 +698,6 @@ pub fn block_def(id: u8) -> BlockDef {
             ..BlockDef::full(id, "红沙", 0.75, [196, 110, 62])
         },
         block::SAVANNA_GRASS => BlockDef {
-            drop: Some(block::DIRT as u16),
             mat: Some(Dirt),
             top_color: [152, 146, 72],
             side_color: [134, 108, 66],
@@ -699,7 +705,6 @@ pub fn block_def(id: u8) -> BlockDef {
             ..BlockDef::full(id, "热带草原草方块", 0.9, [152, 146, 72])
         },
         block::PODZOL => BlockDef {
-            drop: Some(block::DIRT as u16),
             mat: Some(Dirt),
             top_color: [122, 86, 48],
             side_color: [128, 92, 58],
@@ -711,7 +716,6 @@ pub fn block_def(id: u8) -> BlockDef {
             ..BlockDef::full(id, "冻土", 1.4, [118, 128, 134])
         },
         block::TUNDRA_MOSS => BlockDef {
-            drop: Some(block::PERMAFROST as u16),
             mat: Some(Dirt),
             top_color: [112, 128, 86],
             side_color: [116, 126, 112],
@@ -723,7 +727,6 @@ pub fn block_def(id: u8) -> BlockDef {
             transparent: true,
             cross: true,
             cross_height: 0.75,
-            drop: Some(0),
             opacity: 0,
             ..BlockDef::full(id, "蕨", 0.02, [68, 132, 54])
         },
@@ -732,7 +735,6 @@ pub fn block_def(id: u8) -> BlockDef {
             transparent: true,
             cross: true,
             cross_height: 0.7,
-            drop: Some(0),
             opacity: 0,
             ..BlockDef::full(id, "枯萎的灌木", 0.02, [132, 102, 58])
         },
@@ -745,27 +747,25 @@ pub fn block_def(id: u8) -> BlockDef {
             ..BlockDef::full(id, "芦苇", 0.05, [122, 158, 72])
         },
         block::COPPER_ORE => BlockDef {
-            ore_bonus: true,
+            drop: Some(item::RAW_COPPER),
             mat: Some(Stone),
             min_tier: 2,
             ..BlockDef::full(id, "铜矿石", 4.2, [164, 120, 96])
         },
         block::ALUMINUM_ORE => BlockDef {
-            ore_bonus: true,
+            drop: Some(item::RAW_ALUMINUM),
             mat: Some(Stone),
             min_tier: 2,
             ..BlockDef::full(id, "铝矿石", 4.5, [162, 168, 178])
         },
         block::DEEPSLATE_COPPER_ORE => BlockDef {
-            drop: Some(block::COPPER_ORE as u16),
-            ore_bonus: true,
+            drop: Some(item::RAW_COPPER),
             mat: Some(Stone),
             min_tier: 2,
             ..BlockDef::full(id, "深层铜矿石", 4.8, [124, 92, 78])
         },
         block::DEEPSLATE_ALUMINUM_ORE => BlockDef {
-            drop: Some(block::ALUMINUM_ORE as u16),
-            ore_bonus: true,
+            drop: Some(item::RAW_ALUMINUM),
             mat: Some(Stone),
             min_tier: 2,
             ..BlockDef::full(id, "深层铝矿石", 5.0, [122, 128, 138])
@@ -861,6 +861,16 @@ pub fn item_def(id: u16) -> Option<ItemDef> {
             food: 2,
             ..ItemDef::simple(id, "腐肉", [122, 92, 56])
         },
+        item::RAW_IRON => ItemDef::simple(id, "粗铁", [201, 152, 118]),
+        item::RAW_GOLD => ItemDef::simple(id, "粗金", [247, 188, 58]),
+        item::RAW_COPPER => ItemDef::simple(id, "粗铜", [196, 107, 75]),
+        item::RAW_ALUMINUM => ItemDef::simple(id, "粗铝", [172, 177, 198]),
+        item::SHEARS => ItemDef {
+            tool: Some(Shears),
+            tier: 3,
+            durability: 238,
+            ..ItemDef::simple(id, "剪刀", [189, 211, 225])
+        },
         item::COAL => ItemDef::simple(id, "煤", [44, 44, 48]),
         item::IRON_INGOT => ItemDef::simple(id, "铁锭", [214, 218, 222]),
         item::GOLD_INGOT => ItemDef::simple(id, "金锭", [244, 206, 72]),
@@ -872,11 +882,11 @@ pub fn item_def(id: u16) -> Option<ItemDef> {
         item::WEATHER_FORECASTER => ItemDef::simple(id, "天气预报仪", [110, 190, 255]),
 
         // Pickaxes
-        item::WOOD_PICKAXE => ItemDef {
+        item::FLINT_PICKAXE => ItemDef {
             tool: Some(Pickaxe),
             tier: 1,
             durability: 59,
-            ..ItemDef::simple(id, "木镐", [164, 126, 74])
+            ..ItemDef::simple(id, "燧石镐", [82, 96, 108])
         },
         item::STONE_PICKAXE => ItemDef {
             tool: Some(Pickaxe),
@@ -897,11 +907,11 @@ pub fn item_def(id: u16) -> Option<ItemDef> {
             ..ItemDef::simple(id, "钻石镐", [82, 220, 228])
         },
         // Axes
-        item::WOOD_AXE => ItemDef {
+        item::FLINT_AXE => ItemDef {
             tool: Some(Axe),
             tier: 1,
             durability: 59,
-            ..ItemDef::simple(id, "木斧", [164, 126, 74])
+            ..ItemDef::simple(id, "燧石斧", [82, 96, 108])
         },
         item::STONE_AXE => ItemDef {
             tool: Some(Axe),
@@ -922,11 +932,11 @@ pub fn item_def(id: u16) -> Option<ItemDef> {
             ..ItemDef::simple(id, "钻石斧", [82, 220, 228])
         },
         // Shovels
-        item::WOOD_SHOVEL => ItemDef {
+        item::FLINT_SHOVEL => ItemDef {
             tool: Some(Shovel),
             tier: 1,
             durability: 59,
-            ..ItemDef::simple(id, "木铲", [164, 126, 74])
+            ..ItemDef::simple(id, "燧石铲", [82, 96, 108])
         },
         item::STONE_SHOVEL => ItemDef {
             tool: Some(Shovel),
@@ -947,12 +957,12 @@ pub fn item_def(id: u16) -> Option<ItemDef> {
             ..ItemDef::simple(id, "钻石铲", [82, 220, 228])
         },
         // Swords
-        item::WOOD_SWORD => ItemDef {
+        item::FLINT_SWORD => ItemDef {
             tool: Some(Sword),
             tier: 1,
             durability: 59,
             damage: 4,
-            ..ItemDef::simple(id, "木剑", [164, 126, 74])
+            ..ItemDef::simple(id, "燧石剑", [82, 96, 108])
         },
         item::STONE_SWORD => ItemDef {
             tool: Some(Sword),
@@ -976,11 +986,11 @@ pub fn item_def(id: u16) -> Option<ItemDef> {
             ..ItemDef::simple(id, "钻石剑", [82, 220, 228])
         },
         // Hoes
-        item::WOOD_HOE => ItemDef {
+        item::FLINT_HOE => ItemDef {
             tool: Some(Hoe),
             tier: 1,
             durability: 59,
-            ..ItemDef::simple(id, "木锄", [164, 126, 74])
+            ..ItemDef::simple(id, "燧石锄", [82, 96, 108])
         },
         item::STONE_HOE => ItemDef {
             tool: Some(Hoe),

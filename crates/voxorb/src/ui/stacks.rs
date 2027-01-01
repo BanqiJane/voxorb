@@ -383,7 +383,9 @@ mod tests {
         let file = Scratch::new("stack-dialog");
         let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
         let mut ui = UiState {
-            modal: ActiveModal::Inventory { workbench: false },
+            modal: ActiveModal::Inventory {
+                station: voxorb_core::crafting::Station::Pocket,
+            },
             ..Default::default()
         };
         let stack = |n| Some(ItemStack::new(block::ACACIA_LOG as u16, n, None));

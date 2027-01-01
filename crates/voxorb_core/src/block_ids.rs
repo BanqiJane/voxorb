@@ -109,6 +109,9 @@ pub mod block {
 
     pub const ROOTED_DIRT: u8 = 97;
 
+    pub const CUTTER: u8 = 98;
+    pub const CROP_MILL: u8 = 99;
+
     // Extended ores & metal blocks
     pub const COPPER_ORE: u8 = 164;
     pub const ALUMINUM_ORE: u8 = 165;
@@ -128,7 +131,11 @@ pub mod block {
     pub const LOTUS_LEAF: u8 = 178;
     pub const LOTUS_FLOWER: u8 = 179;
 
-    // Atlas slots 180..=209 are alternate faces and lotus details.
+    pub const CONCRETE: u8 = 180;
+    pub const DYED_CONCRETE_FIRST: u8 = 181;
+    pub const DYED_CONCRETE_LAST: u8 = 196;
+
+    // Atlas slots 197..=209 are alternate faces and lotus details.
     pub const LIMESTONE: u8 = 210;
     pub const CEMENT: u8 = 211;
     pub const FLOWER_WHITE: u8 = 212;
@@ -158,13 +165,13 @@ pub mod item {
     pub const DIAMOND: u16 = 107;
     pub const STICK: u16 = 108;
 
-    pub const WOOD_PICKAXE: u16 = 110;
+    pub const FLINT_PICKAXE: u16 = 110;
     pub const STONE_PICKAXE: u16 = 111;
     pub const IRON_PICKAXE: u16 = 112;
     pub const DIAMOND_PICKAXE: u16 = 113;
-    pub const WOOD_AXE: u16 = 114;
+    pub const FLINT_AXE: u16 = 114;
     pub const STONE_AXE: u16 = 115;
-    pub const WOOD_SHOVEL: u16 = 116;
+    pub const FLINT_SHOVEL: u16 = 116;
     pub const STONE_SHOVEL: u16 = 117;
     pub const IRON_AXE: u16 = 118;
     pub const IRON_SHOVEL: u16 = 119;
@@ -177,11 +184,11 @@ pub mod item {
     pub const STEAK: u16 = 126;
     pub const MUTTON: u16 = 127;
     pub const COOKED_MUTTON: u16 = 128;
-    pub const WOOD_SWORD: u16 = 129;
+    pub const FLINT_SWORD: u16 = 129;
     pub const STONE_SWORD: u16 = 130;
     pub const IRON_SWORD: u16 = 131;
     pub const DIAMOND_SWORD: u16 = 132;
-    pub const WOOD_HOE: u16 = 133;
+    pub const FLINT_HOE: u16 = 133;
     pub const STONE_HOE: u16 = 134;
     pub const IRON_HOE: u16 = 135;
     pub const DIAMOND_HOE: u16 = 136;
@@ -228,12 +235,18 @@ pub mod item {
     pub const DYE_FIRST: u16 = 275;
     pub const DYE_LAST: u16 = 290;
 
+    pub const RAW_IRON: u16 = 291;
+    pub const RAW_GOLD: u16 = 292;
+    pub const RAW_COPPER: u16 = 293;
+    pub const RAW_ALUMINUM: u16 = 294;
+    pub const SHEARS: u16 = 295;
+
     pub fn is_tablet(id: u16) -> bool {
         matches!(id, TERRAIN_SCANNER | WEATHER_FORECASTER)
     }
 }
 
-pub const MAX_ITEM_ID: u16 = item::DYE_LAST;
+pub const MAX_ITEM_ID: u16 = item::SHEARS;
 
 pub const LOG_BLOCKS: [u8; 9] = [
     block::LOG,
@@ -302,6 +315,16 @@ pub enum TreeSpeciesId {
     Birch,
     Spruce,
     Pine,
+}
+
+#[inline]
+pub fn is_ore_block(id: u8) -> bool {
+    matches!(
+        id,
+        block::COAL_ORE..=block::DIAMOND_ORE
+            | block::DEEPSLATE_COAL_ORE..=block::DEEPSLATE_DIAMOND_ORE
+            | block::COPPER_ORE..=block::DEEPSLATE_ALUMINUM_ORE
+    )
 }
 
 #[inline]
@@ -412,8 +435,8 @@ pub fn leaves_to_sapling(id: u8) -> Option<u8> {
 
 #[inline]
 pub fn is_block_id(id: u16) -> bool {
-    id <= 97
-        || (164..=block::LOTUS_FLOWER as u16).contains(&id)
+    id <= block::CROP_MILL as u16
+        || (164..=block::DYED_CONCRETE_LAST as u16).contains(&id)
         || (block::LIMESTONE as u16..=block::FLOWER_BLUE as u16).contains(&id)
         || (block::STAINED_GLASS_FIRST as u16..=block::DYED_CEMENT_LAST as u16).contains(&id)
 }

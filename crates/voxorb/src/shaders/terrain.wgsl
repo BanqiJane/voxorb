@@ -120,7 +120,7 @@ fn puddle_mask(p: vec3<f32>, uv: vec2<f32>, wet: f32) -> f32 {
     let tile = floor(uv * 16.0);
     let id = tile.x + tile.y * 16.0;
     let sand = id == 5.0 || id == 79.0 || id == 57.0;
-    let soil = id == 2.0 || id == 180.0 || id == 184.0 || (id >= 197.0 && id <= 199.0);
+    let soil = id == 2.0 || id == 100.0 || id == 104.0 || (id >= 197.0 && id <= 199.0);
     let drain = select(0.0, 0.038, sand || soil);
     let q = vec3<f32>(floor(p.xz * 16.0) / 16.0, p.y);
     let basin = textureSampleLevel(noise, noise_sampler, q * 0.16, 0.0).r;

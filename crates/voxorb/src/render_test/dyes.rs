@@ -114,16 +114,23 @@ fn desktop_dyes() {
         }
         if (-1..=16).contains(&x) {
             game.world.set_block(x, 155, 3, block::LIMESTONE, 0);
-            game.world.set_block(x, 151, 3, block::LIMESTONE, 0);
-            for y in 152..155 {
+            for y in 151..155 {
                 let id = match colors.get(x as usize) {
                     None => block::LIMESTONE,
-                    Some(dye) if y == 152 => dye.cement(),
+                    Some(dye) if y <= 152 => dye.cement(),
                     Some(dye) => dye.glass(),
                 };
                 game.world.set_block(x, y, 3, id, 0);
             }
         }
+    }
+    // Wet only the bottom row, then drain the water before taking the picture.
+    for (x, dye) in colors.into_iter().enumerate() {
+        let x = x as i32;
+        game.world.set_block(x, 151, 4, block::WATER, 0);
+        game.world.set_block(x, 151, 4, block::AIR, 0);
+        assert_eq!(game.world.get_block_raw(x, 151, 3), dye.concrete());
+        assert_eq!(game.world.get_block_raw(x, 152, 3), dye.cement());
     }
     for (i, (id, _, _)) in FLOWERS.into_iter().enumerate() {
         game.world.set_block(i as i32 + 2, 151, 7, id, 0);
@@ -159,7 +166,9 @@ fn desktop_dyes() {
             ui.modal = if *frame < 150 {
                 ActiveModal::None
             } else {
-                ActiveModal::Inventory { workbench: false }
+                ActiveModal::Inventory {
+                    station: voxorb_core::crafting::Station::Pocket,
+                }
             };
             let name = match *frame {
                 72 => "palette",
@@ -193,7 +202,7 @@ fn desktop_dyes() {
             .unwrap()
             .into_rgb8()
     };
-    // The red cement face, the pane above the wrist, and the red powder in
+    // Both red blocks, the pane above the wrist, and the red powder in
     // the bag should each be visible in their respective part of the frame.
     let palette = read("palette");
     let glass = read("glass");
@@ -205,7 +214,8 @@ fn desktop_dyes() {
             .filter(|p| p[0].saturating_sub(p[1]) > 80)
             .count()
     };
-    assert!(red(&palette, 140, 330, 135, 90) > 1000);
+    assert!(red(&palette, 190, 347, 50, 48) > 1000);
+    assert!(red(&palette, 190, 413, 50, 48) > 1000);
     assert!(red(&recipes, 280, 390, 390, 125) > 300);
     let tinted = (485..560)
         .flat_map(|y| (890..1040).map(move |x| (x, y)))

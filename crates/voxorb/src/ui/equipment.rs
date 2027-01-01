@@ -146,12 +146,12 @@ pub(super) fn draw_item_badge(
 pub(super) fn tool_row_label(u: &mut Ui, id: u16) {
     let (label, color) = match crate::atlas::tool_index(id).unwrap() / 5 {
         _ if voxorb_core::mobs::FishSpecies::from_bucket(id).is_some() => ("鱼桶", MINT),
-        0 => ("木制", GOLD),
+        0 => ("燧石", Color32::from_rgb(159, 193, 203)),
         1 => ("石制", Color32::from_rgb(186, 184, 209)),
         2 => ("铁制", Color32::from_rgb(192, 219, 245)),
         3 => ("钻石", Color32::from_rgb(71, 231, 226)),
         4 => ("桶", MUTED),
-        _ => ("仪器", Color32::from_rgb(99, 220, 204)),
+        _ => ("其他", Color32::from_rgb(99, 220, 204)),
     };
     let (rect, _) = u.allocate_exact_size(vec2(26., 53.), Sense::hover());
     u.painter().text(
@@ -188,8 +188,9 @@ fn tool_action(id: u16) -> Option<String> {
     let action = match def.tool {
         Some(ToolKind::Pickaxe) => "采石",
         Some(ToolKind::Axe) => "伐木",
-        Some(ToolKind::Shovel) => "掘土",
+        Some(ToolKind::Shovel) => "完整采集沙砾 · 掘土",
         Some(ToolKind::Sword) => return Some(format!("攻击力  {}", def.damage)),
+        Some(ToolKind::Shears) => return Some("对准羊右键剪毛".into()),
         Some(ToolKind::Hoe) => return Some("右键翻耕土地".into()),
         None if id == voxorb_core::block_ids::item::TERRAIN_SCANNER => {
             return Some("右键查看地形剖面".into())

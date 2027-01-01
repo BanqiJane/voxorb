@@ -287,6 +287,7 @@ fn spawn_mob_rig(
     assets: &mut EntityRenderAssets,
     materials: &mut Assets<StandardMaterial>,
     kind: MobKind,
+    shorn: bool,
     pos: Vec3,
     yaw: f32,
 ) -> MobRig {
@@ -590,7 +591,7 @@ fn spawn_mob_rig(
         }
         MobKind::Chicken | MobKind::Pig | MobKind::Sheep | MobKind::Cow => {
             let (_, model) = assets.farm.iter().find(|(k, _)| *k == kind).unwrap();
-            return model.spawn(commands, root, &assets.cloth);
+            return model.spawn(commands, root, &assets.cloth, shorn);
         }
     }
 
@@ -634,11 +635,13 @@ fn sync_mob_models(
         }
         alive_ids.insert(m.id);
         // A planet change starts a new ID sequence.
-        if store
-            .rigs
-            .get(&m.id)
-            .is_some_and(|(kind, _)| *kind != m.kind)
-        {
+        if store.rigs.get(&m.id).is_some_and(|(kind, rig)| {
+            *kind != m.kind
+                || rig
+                    .farm
+                    .as_ref()
+                    .is_some_and(|joints| joints.shorn != m.wool_ready_at.is_some())
+        }) {
             let (_, old) = store.rigs.remove(&m.id).unwrap();
             commands.entity(old.root).despawn_recursive();
         }
@@ -650,6 +653,7 @@ fn sync_mob_models(
                     &mut assets,
                     &mut materials,
                     m.kind,
+                    m.wool_ready_at.is_some(),
                     Vec3::new(m.x, m.y, m.z),
                     m.yaw,
                 ),
@@ -809,10 +813,22 @@ fn spawn_passenger(
             );
             (sailor.root, Some(sailor.head))
         }
-        Passenger::Animal { kind, .. } => {
+        Passenger::Animal {
+            kind,
+            wool_ready_at,
+            ..
+        } => {
             let pos = Vec3::new(0., 0.097, PASSENGER_Z);
             // Face the stern to leave the rower's shoulders clear.
-            let rig = spawn_mob_rig(commands, assets, materials, kind, pos, std::f32::consts::PI);
+            let rig = spawn_mob_rig(
+                commands,
+                assets,
+                materials,
+                kind,
+                wool_ready_at.is_some(),
+                pos,
+                std::f32::consts::PI,
+            );
             if !mob_spec(kind).bird {
                 // A removable board widens the rear bench for four feet.
                 let wood = assets.color_mat(materials, hex_rgb(0xad703e));

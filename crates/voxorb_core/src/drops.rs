@@ -1,7 +1,7 @@
 //! Dropped item entities (gravity, water floating, lava burn, magnetic pickup) & falling blocks.
 
-use crate::block_ids::{block, is_leaves_block, item, leaves_to_sapling};
-use crate::blocks::{block_def, ItemStack, ORE_DROP_BONUS};
+use crate::block_ids::{block, is_ore_block, item};
+use crate::blocks::{block_def, ItemStack, ToolKind};
 use crate::perspective::look_vector;
 use crate::player::{GameMode, PlayerState};
 use crate::shapes::{snow_layer_count, BlockAccess};
@@ -115,57 +115,56 @@ impl DropManager {
         });
     }
 
-    /// Mining, loss of support and flowing water all use the same loot rules.
-    pub fn block_loot(&mut self, (x, y, z): BlockPos, id: u8, meta: u8, sim_ms: u64) {
-        let roll = crate::noise::hash3(x, y, z, sim_ms as i32);
+    pub fn block_loot(&mut self, pos: BlockPos, id: u8, meta: u8, sim_ms: u64) {
+        self.harvest(pos, id, meta, sim_ms, None);
+    }
+
+    pub fn harvest(
+        &mut self,
+        (x, y, z): BlockPos,
+        id: u8,
+        meta: u8,
+        sim_ms: u64,
+        tool: Option<ToolKind>,
+    ) {
         let mut emit = |item, count| {
             self.spawn_drop(x as f32 + 0.5, y as f32 + 0.3, z as f32 + 0.5, item, count);
         };
         match id {
-            block::CROP1 | block::CROP2 => return emit(item::SEEDS, 1),
+            block::CROP1 | block::CROP2 => emit(item::SEEDS, 1),
             block::CROP3 => {
+                let roll = crate::noise::hash3(x, y, z, sim_ms as i32);
                 emit(item::WHEAT, 1);
-                return emit(item::SEEDS, if roll < 0.5 { 2 } else { 1 });
+                emit(item::SEEDS, if roll < 0.5 { 2 } else { 1 });
             }
-            block::GRASS if roll < 0.2 => emit(item::SEEDS, 1),
-            block::TALL_GRASS | block::FERN => {
-                if roll < 0.60 {
-                    emit(item::SEEDS, 1);
+            block::SNOW_LAYER => emit(id.into(), snow_layer_count(meta) as u32),
+            block::GRAVEL if tool != Some(ToolKind::Shovel) => {
+                let roll = crate::noise::hash3(x, y, z, sim_ms as i32);
+                const FLINT_CHANCE: f64 = 0.25;
+                if roll < FLINT_CHANCE {
+                    emit(item::FLINT, 1 + (roll / FLINT_CHANCE * 5.) as u32);
+                } else {
+                    emit(id.into(), 1);
                 }
-                return;
             }
-            block::DEAD_BUSH => return emit(item::STICK, (roll * 3.0) as u32),
-            _ if is_leaves_block(id) => {
-                if roll < 0.15 {
-                    if let Some(sapling) = leaves_to_sapling(id) {
-                        emit(sapling as u16, 1);
-                    }
-                }
-                return;
+            _ if is_ore_block(id) => {
+                // Extra yields keep the original 10%, 5%, 1%, 0.1% distribution.
+                let roll = crate::noise::hash3(x, y, z, sim_ms as i32);
+                let count = if roll < 0.10 {
+                    2
+                } else if roll < 0.15 {
+                    3
+                } else if roll < 0.16 {
+                    4
+                } else if roll < 0.161 {
+                    5
+                } else {
+                    1
+                };
+                emit(block_def(id).drop.expect("ore must drop a resource"), count);
             }
-            _ => {}
+            _ => emit(block_def(id).drop.unwrap_or(id.into()), 1),
         }
-        let def = block_def(id);
-        let drop_id = def
-            .drop_alt
-            .filter(|&(_, chance)| roll < chance)
-            .map(|(alt, _)| alt)
-            .or(def.drop)
-            .unwrap_or(id as u16);
-        let mut count = 1;
-        if id == block::SNOW_LAYER {
-            count = snow_layer_count(meta) as u32;
-        } else if def.ore_bonus {
-            let mut acc = 0.0;
-            for (qty, prob) in ORE_DROP_BONUS {
-                acc += prob;
-                if roll < acc {
-                    count = qty;
-                    break;
-                }
-            }
-        }
-        emit(drop_id, count);
     }
 
     pub fn spawn_falling(&mut self, x: i32, y: i32, z: i32, block_id: u8) {

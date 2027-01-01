@@ -1,5 +1,5 @@
 use super::{TreeKind, TreePart, REACH};
-use crate::block_ids::{block, is_log_block, item, leaves_to_sapling};
+use crate::block_ids::{block, is_leaves_block, is_log_block, item};
 use crate::noise::hash3;
 use crate::surface_topology::surface_block;
 use crate::terrain_common::CHUNK;
@@ -60,8 +60,7 @@ impl World {
         let mut height = 0;
         let mut volume = 0;
         let mut limbs = 0;
-        let mut sapling = None;
-        let mut leaves = 0;
+        let mut leaves = std::collections::BTreeMap::<u8, u32>::new();
         for cz in range(z) {
             for cx in range(x) {
                 self.ensure_chunk(cx, cz);
@@ -97,12 +96,12 @@ impl World {
                             volume += i32::from(diameter).pow(2);
                         }
                         TreeKind::Leaf
-                            if !self
-                                .persistent_leaves
-                                .contains(&self.canonical_pos(wx, wy, wz)) =>
+                            if is_leaves_block(id)
+                                && !self
+                                    .persistent_leaves
+                                    .contains(&self.canonical_pos(wx, wy, wz)) =>
                         {
-                            sapling = leaves_to_sapling(id);
-                            leaves += 1;
+                            *leaves.entry(id).or_default() += 1;
                         }
                         _ => continue,
                     }
@@ -142,12 +141,9 @@ impl World {
             loot.push((log as u16, logs));
         }
         loot.push((item::STICK, sticks));
-        // A leafy mature tree can return enough saplings to replant its footprint.
-        if let Some(id) = sapling.filter(|_| mature) {
-            let chance = (leaves as f64 / 90.0 + 0.05).min(0.90);
-            if roll(0x4a53) < chance {
-                loot.push((id as u16, bases as u32));
-            }
+        // Keep actual foliage colors and never pay for leaves already picked by hand.
+        for (id, count) in leaves {
+            loot.push((id.into(), count.div_ceil(5).min(64)));
         }
         Some(FelledTree {
             mesh,

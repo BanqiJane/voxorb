@@ -1,4 +1,5 @@
-//! The 16×16 block sheet uses the block ID for side faces. Tiles 180..=209 are alternate faces and details.
+//! The 16×16 block sheet uses the block ID for side faces. Tiles 100..=116
+//! and 197..=209 hold alternate faces and details, separate from item icons.
 use crate::block_ids::block;
 use crate::shapes::{ChestPair, FACING_DIRS};
 
@@ -36,18 +37,21 @@ pub fn block_tile_index(id: u8, role: FaceRole) -> u8 {
     match (id, role) {
         (block::WATER_HYACINTH, Top) => 206,
         (block::LOTUS_FLOWER, Top) => block::LOTUS_LEAF,
-        (block::GRASS, Top) => 180,
+        (block::GRASS, Top) => 100,
         (block::GRASS | block::SAVANNA_GRASS | block::PODZOL, Bottom) => block::DIRT,
-        (block::LOG, Top | Bottom) => 181,
-        (block::FURNACE, Top | Bottom) => 182,
-        (block::CRAFTING_TABLE, Top) => 183,
+        (block::LOG, Top | Bottom) => 101,
+        (block::FURNACE, Top | Bottom) => 102,
+        (block::CRAFTING_TABLE, Top) => 103,
+        (block::CUTTER, Top) => 117,
+        (block::CROP_MILL, Top) => 118,
+        (block::CUTTER | block::CROP_MILL, Bottom) => block::PLANKS,
         (block::CRAFTING_TABLE | block::SIGN | block::BOOKSHELF, Bottom)
         | (block::SIGN | block::BOOKSHELF, Top) => block::PLANKS,
-        (block::FARMLAND, Top) => 184,
-        (block::CHEST, Top | Bottom) => 185,
-        (block::BARREL, Top | Bottom) => 187,
-        (block::BASALT, Top | Bottom) => 188,
-        (block::JUNGLE_LOG..=block::PINE_LOG, Top | Bottom) => 189 + (id - block::JUNGLE_LOG),
+        (block::FARMLAND, Top) => 104,
+        (block::CHEST, Top | Bottom) => 105,
+        (block::BARREL, Top | Bottom) => 107,
+        (block::BASALT, Top | Bottom) => 108,
+        (block::JUNGLE_LOG..=block::PINE_LOG, Top | Bottom) => 109 + (id - block::JUNGLE_LOG),
         (block::SAVANNA_GRASS, Top) => 197,
         (block::PODZOL, Top) => 198,
         (block::TUNDRA_MOSS, Top) => 199,
@@ -68,9 +72,9 @@ pub fn chest_tile(meta: u8, [x, y, z]: [i32; 3], pair: Option<ChestPair>) -> u8 
             _ => block::CHEST,
         }
     } else if facing == 1 {
-        186
+        106
     } else if y != 0 {
-        185
+        105
     } else {
         block::CHEST
     }

@@ -149,6 +149,7 @@ pub fn tool_index(id: u16) -> Option<usize> {
         Some(ToolKind::Shovel) => 2,
         Some(ToolKind::Sword) => 3,
         Some(ToolKind::Hoe) => 4,
+        Some(ToolKind::Shears) => return Some(39),
         None => {
             return [
                 item::WOOD_BUCKET,
@@ -181,7 +182,7 @@ mod tests {
     #[test]
     fn tool_sheet_covers_the_entire_tool_catalog() {
         let pixels = decode(TOOLS, TOOL_WIDTH, TOOL_HEIGHT);
-        let mut seen = [false; 27 + voxorb_core::mobs::FishSpecies::ALL.len()];
+        let mut seen = [false; 28 + voxorb_core::mobs::FishSpecies::ALL.len()];
         for id in voxorb_core::catalog::search(2, "") {
             let tile = tool_index(id).unwrap();
             assert!(!seen[tile], "duplicate icon {id}");
@@ -262,6 +263,25 @@ mod tests {
             for y in 0..TILE_PX {
                 for x in 0..TILE_PX {
                     assert_eq!(alpha(dye.cement(), x, y), 255);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn concrete_faces_are_solid_colors_matching_the_dry_blocks() {
+        use voxorb_core::{block_ids::block, blocks::block_def, dyes::Dye};
+        let pixels = block_pixels();
+        for (cement, concrete) in std::iter::once((block::CEMENT, block::CONCRETE))
+            .chain(Dye::ALL.map(|dye| (dye.cement(), dye.concrete())))
+        {
+            let [r, g, b] = block_def(cement).top_color;
+            let x = concrete as usize % ATLAS_TILES_X * TILE_PX;
+            let y = concrete as usize / ATLAS_TILES_X * TILE_PX;
+            for row in y..y + TILE_PX {
+                let start = (row * ATLAS_WIDTH + x) * 4;
+                for &texel in pixels[start..start + TILE_PX * 4].as_chunks::<4>().0 {
+                    assert_eq!(texel, [r, g, b, 255], "concrete {concrete}");
                 }
             }
         }

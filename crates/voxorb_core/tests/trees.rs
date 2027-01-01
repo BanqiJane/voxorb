@@ -1,5 +1,7 @@
 use voxorb_core::{
-    block_ids::{block, item, sapling_to_species, SAPLING_BLOCKS},
+    block_ids::{
+        block, is_leaves_block, item, leaves_to_sapling, sapling_to_species, SAPLING_BLOCKS,
+    },
     growth::TreeStage,
     planets::{create_planet, PlanetTerrain, PlanetType, Richness},
     player::PlayerState,
@@ -156,6 +158,10 @@ fn each_species_has_a_cut_layer_and_tapering_branches_and_rewards_its_own_wood()
             );
             assert_eq!(tree.loot[0].0, spec.log as u16);
             assert_eq!(tree.loot[1].0, item::STICK);
+            assert!(tree.loot.len() >= 3);
+            assert!(tree.loot[2..]
+                .iter()
+                .all(|&(id, _)| leaves_to_sapling(id as u8) == Some(sapling)));
             assert!(tree.loot.iter().all(|&(_, n)| n > 0));
             assert!(tree
                 .removed
@@ -562,7 +568,7 @@ fn giant_chooses_a_clear_corner_and_preserves_adjacent_buildings() {
 }
 
 #[test]
-fn immature_trees_only_drop_sticks_even_after_reload() {
+fn immature_trees_drop_sticks_and_leaves_even_after_reload() {
     let seed = (0..100_000)
         .find(|s| voxorb_core::noise::hash3(8, 190, 8, s ^ 0x4a53) < 0.01)
         .unwrap();
@@ -576,22 +582,19 @@ fn immature_trees_only_drop_sticks_even_after_reload() {
         restored.insert_generated_chunk((0, 0), vec![block::AIR; CHUNK_VOLUME]);
         assert_eq!(restored.tree_growth(base).unwrap().stage, stage);
         let tree = restored.fell_tree(base, seed).unwrap();
-        assert!(matches!(tree.loot.as_slice(), [(item::STICK, 1..)]));
+        assert!(
+            matches!(tree.loot.as_slice(), [(item::STICK, 1..), (id, 1..)] if is_leaves_block(*id as u8))
+        );
     }
 }
 
 #[test]
-fn mature_giant_sapling_bonus_uses_the_new_ninety_percent_cap() {
-    for (low, high, expected) in [(0.85, 0.90, true), (0.90, 1.0, false)] {
-        let mut w = empty();
-        plant(&mut w, (8, 190, 8), block::SAPLING, true);
-        let seed = (0..10000)
-            .find(|s| (low..high).contains(&voxorb_core::noise::hash3(8, 190, 8, s ^ 0x4a53)))
-            .unwrap();
-        let tree = w.fell_tree((9, 190, 9), seed).unwrap();
-        assert!(tree.loot.iter().any(|&(id, _)| id == block::LOG as u16));
-        assert_eq!(tree.loot.contains(&(block::SAPLING as u16, 4)), expected);
-    }
+fn giant_trees_return_leaves_instead_of_saplings() {
+    let mut w = empty();
+    plant(&mut w, (8, 190, 8), block::SAPLING, true);
+    let tree = w.fell_tree((9, 190, 9), 4).unwrap();
+    assert_eq!(tree.loot.len(), 3);
+    assert_eq!(tree.loot[2].0, u16::from(block::LEAVES));
 }
 
 #[test]
@@ -826,7 +829,7 @@ fn blocked_plantings_do_not_starve_wild_random_ticks() {
 }
 
 #[test]
-fn wild_cut_only_pays_sticks_and_never_respawns_on_a_chunk_seam() {
+fn wild_cut_pays_sticks_and_leaves_and_never_respawns_on_a_chunk_seam() {
     let mut w = forest_world();
     let root = (-415..=-407)
         .flat_map(|x| (1451..=1459).map(move |z| (x, z)))
@@ -837,7 +840,9 @@ fn wild_cut_only_pays_sticks_and_never_respawns_on_a_chunk_seam() {
     let k = World::chunk_of(x, z).0;
     w.ensure_chunk(k.0, k.1);
     let cut = w.fell_tree(root.base, 3).unwrap();
-    assert!(matches!(cut.loot.as_slice(), [(item::STICK, 1..)]));
+    assert!(
+        matches!(cut.loot.as_slice(), [(item::STICK, 1..), (id, 1..)] if is_leaves_block(*id as u8))
+    );
     w.evict_far_chunks(0, 0, 0);
     w.ensure_chunk(k.0, k.1);
     w.chunks.get_mut(&k).unwrap().mesh_revision = 1;

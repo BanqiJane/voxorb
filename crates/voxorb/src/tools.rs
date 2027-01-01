@@ -58,7 +58,8 @@ struct Finish {
 
 fn finish(tier: u8) -> Finish {
     let (edge, body, spine) = match tier {
-        1 => (0xffcf72, 0xd47e30, 0x864425),
+        0 => (0xffcf72, 0xd47e30, 0x864425),
+        1 => (0xb6d6dc, 0x495966, 0x202832),
         2 => (0xc4c5cd, 0x777895, 0x494b62),
         3 => (0xf4fcff, 0x99badb, 0x405778),
         _ => (0x76ffff, 0x00c9c5, 0x005879),
@@ -241,8 +242,30 @@ fn model(def: ItemDef) -> Option<MeshBuffer> {
         ToolKind::Shovel => 24.,
         _ => 31.,
     };
-    m.handle(neck, &f);
+    if kind != ToolKind::Shears {
+        m.handle(neck, &f);
+    }
     match kind {
+        ToolKind::Shears => {
+            // Opposing forged blades, a brass pivot and two open leather finger loops.
+            for side in [-1., 1.] {
+                let blade = |y: f32, w, d| {
+                    upright(y, w, d).map(|v| v + vec3((y - 9.) * 0.29 * side, 0., 0.84 * side))
+                };
+                m.solid(blade(1., 1.1, 0.75), blade(10., 2.1, 0.82), f.spine);
+                m.solid(blade(10., 2.1, 0.82), blade(30., 0.16, 0.25), f.edge);
+                let arc = |i: usize| {
+                    let (sn, cs) = (i as f32 * std::f32::consts::TAU / 16.).sin_cos();
+                    ring(1.22, 1.45, 0.56)
+                        .map(|p| vec3(5.0 * side + cs * (3.7 + p.x), -3. + sn * (5.3 + p.x), -p.y))
+                };
+                for i in 0..16 {
+                    m.join(arc(i), arc(i + 1), if i < 8 { 0xbd4934 } else { 0x872e26 });
+                }
+            }
+            let pivot = |z| ring(1.7, 1.7, 0.41).map(|v| vec3(v.x, 9. + v.y, z));
+            m.solid(pivot(-2.5), pivot(2.5), BRASS);
+        }
         ToolKind::Pickaxe => {
             m.head(
                 [-20., 25., 0.28, 0.28],
@@ -407,7 +430,7 @@ fn tablet(m: &mut Model, id: u16) {
 
 fn bucket(m: &mut Model, def: ItemDef) {
     let wood = matches!(def.id, item::WOOD_BUCKET | item::WOOD_BUCKET_WATER);
-    let f = finish(if wood { 1 } else { 3 });
+    let f = finish(if wood { 0 } else { 3 });
     let bottom = upright(0., 8.2, 8.2);
     let rim = upright(18., 10.7, 10.7);
     let lip = upright(18., 9.6, 9.6);

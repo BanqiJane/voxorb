@@ -38,6 +38,8 @@ pub enum Passenger {
         kind: MobKind,
         hp: i32,
         egg_timer: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wool_ready_at: Option<f64>,
     },
 }
 
@@ -106,6 +108,7 @@ impl Boat {
             kind: m.kind,
             hp: m.hp,
             egg_timer: m.egg_timer,
+            wool_ready_at: m.wool_ready_at,
         });
         true
     }
@@ -159,6 +162,7 @@ impl Boat {
             kind,
             hp,
             egg_timer,
+            wool_ready_at,
         } = passenger
         {
             let Some((x, y, z)) = self.landing(world, kind) else {
@@ -168,6 +172,7 @@ impl Boat {
             let m = mobs.mobs.last_mut().unwrap();
             m.hp = hp;
             m.egg_timer = egg_timer;
+            m.wool_ready_at = wool_ready_at;
         }
         self.passenger = None;
         true
@@ -362,9 +367,11 @@ mod tests {
         mobs.mobs[1].hp = 0;
         assert!(!boat.board_animal(&world, &mut mobs, sheep));
         mobs.mobs[1].hp = 3;
+        mobs.mobs[1].wool_ready_at = Some(1200.);
         assert!(boat.board_animal(&world, &mut mobs, sheep));
         assert!(boat.disembark(&world, &mut mobs));
         assert_eq!(mobs.mobs[1].y, 101.);
+        assert_eq!(mobs.mobs[1].wool_ready_at, Some(1200.));
     }
 
     #[test]

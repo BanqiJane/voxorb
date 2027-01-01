@@ -224,7 +224,8 @@ mod tests {
         let mut grid: [Option<ItemStack>; 9] = Default::default();
         // Oak log -> 4 planks
         grid[0] = Some(ItemStack::new(block::LOG as u16, 1, None));
-        let r = crafting::find_matching_recipe(&grid, 2).unwrap();
+        assert!(crafting::find_matching_recipe(&grid, 2).is_none());
+        let r = crafting::match_at(&grid, crafting::Station::Cutter).unwrap();
         assert_eq!(r.output_id, block::PLANKS as u16);
         assert_eq!(r.output_count, 4);
 

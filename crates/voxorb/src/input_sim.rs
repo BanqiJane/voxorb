@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, PrimaryWindow, WindowCloseRequested, WindowFocused};
 use std::ops::{Add, Sub};
 use std::time::Duration;
-use voxorb_core::block_ids::{block, is_sapling_block, item};
+use voxorb_core::block_ids::{block, item};
 use voxorb_core::blocks::{block_def, item_def, ItemStack, ShapeKind};
 use voxorb_core::boats::Boat;
 use voxorb_core::eclipse::Vec3d;
@@ -108,7 +108,10 @@ fn handle_shortcuts_and_cursor(
     let editing = ui.editing_search || matches!(ui.modal, ActiveModal::Sign { .. });
     if !editing && keys.just_pressed(KeyCode::KeyC) {
         match ui.modal {
-            ActiveModal::None | ActiveModal::Inventory { workbench: false } => {
+            ActiveModal::None
+            | ActiveModal::Inventory {
+                station: voxorb_core::crafting::Station::Pocket,
+            } => {
                 return_craft_and_cursor(&mut session, &mut ui);
                 ui.open_wardrobe(&session);
             }
@@ -176,7 +179,9 @@ fn handle_shortcuts_and_cursor(
             ui.modal = ActiveModal::None;
         } else if ui.modal == ActiveModal::None {
             ui.show_item_library = session.player.mode == GameMode::Creative;
-            ui.modal = ActiveModal::Inventory { workbench: false };
+            ui.modal = ActiveModal::Inventory {
+                station: voxorb_core::crafting::Station::Pocket,
+            };
         }
     }
 
@@ -558,7 +563,7 @@ pub(crate) fn step_simulation_and_interactions(
     let center = voxorb_core::world::World::chunk_of(pc.0, pc.1).0;
     let current_tick = session.sim_ms / 50;
     if current_tick / 5 != previous_tick / 5 {
-        crate::weather::accumulate_snow(&mut session, center, previous_tick / 5);
+        crate::weather::apply_precipitation(&mut session, center, previous_tick / 5);
     }
     for tick in previous_tick.max(current_tick.saturating_sub(4))..current_tick {
         for ((x, y, z), id) in session.world.random_tick(tick, center) {
@@ -581,6 +586,16 @@ pub(crate) fn step_simulation_and_interactions(
     let is_night = session.sun_dir.y < -0.05;
     let mob_drops = {
         let s = &mut *session;
+        s.mobs.regrow_wool(s.simulation_seconds);
+        for boat in &mut s.boats {
+            if let Some(voxorb_core::boats::Passenger::Animal { wool_ready_at, .. }) =
+                &mut boat.passenger
+            {
+                if wool_ready_at.is_some_and(|end| s.simulation_seconds >= end) {
+                    *wool_ready_at = None;
+                }
+            }
+        }
         s.mobs.update(&s.world, &mut s.player, is_night, dt)
     };
     for (x, y, z, id, cnt) in mob_drops {
@@ -669,8 +684,8 @@ pub(crate) fn step_simulation_and_interactions(
                 session.player.mining_progress += dt * rate / duration;
                 if session.player.mining_progress >= 1.0 {
                     session.player.cancel_mining();
-                    session.player.consume_held_durability();
                     break_block(&mut session, hit.bx, hit.by, hit.bz, harvest);
+                    session.player.consume_held_durability();
                 }
             }
         }
@@ -689,6 +704,10 @@ pub(crate) fn step_simulation_and_interactions(
         let held = session.player.inventory.slots[session.player.selected_slot]
             .as_ref()
             .map(|s| s.id);
+        if !sneak && shear_sheep(&mut session, eye, dir) {
+            ui.status_toast = Some(("剪毛成功 · 3 个当地太阳日后长回".into(), 2.));
+            return;
+        }
         if held == Some(item::TERRAIN_SCANNER) {
             ui.modal = ActiveModal::TerrainScanner;
             return;
@@ -786,8 +805,11 @@ pub(crate) fn step_simulation_and_interactions(
         if let Some(hit) = session.ray_hit {
             let tid = hit.block_id;
             if !sneak {
-                if tid == block::CRAFTING_TABLE {
-                    ui.modal = ActiveModal::Inventory { workbench: true };
+                if let Some(station) = voxorb_core::crafting::Station::for_block(tid) {
+                    ui.show_item_library = false;
+                    ui.recipe_category = 0;
+                    ui.recipe_filter = None;
+                    ui.modal = ActiveModal::Inventory { station };
                     return;
                 }
                 if tid == block::CHEST || tid == block::BARREL {
@@ -875,6 +897,29 @@ pub(crate) fn step_simulation_and_interactions(
     }
 }
 
+pub(crate) fn shear_sheep(session: &mut GameSession, eye: [f32; 3], dir: [f32; 3]) -> bool {
+    let player = &session.player;
+    if player.mode == GameMode::Spectator
+        || !player.inventory.slots[player.selected_slot]
+            .as_ref()
+            .is_some_and(|st| st.id == item::SHEARS)
+    {
+        return false;
+    }
+    let day = solar_day_period(&session.current_system, &session.current_body);
+    let Some(([x, y, z], wool)) =
+        session
+            .mobs
+            .shear(&session.world, eye, dir, session.simulation_seconds, day)
+    else {
+        return false;
+    };
+    session.drops.spawn_drop(x, y, z, block::WOOL.into(), wool);
+    session.player.consume_held_durability();
+    session.player.swing_timer = 1.;
+    true
+}
+
 fn resolve_detached(session: &mut GameSession) {
     for (pos @ (x, y, z), id, meta) in session.world.take_detached() {
         let def = block_def(id);
@@ -930,21 +975,12 @@ pub(crate) fn break_block(session: &mut GameSession, bx: i32, by: i32, bz: i32, 
         .on_block_change(&mut session.world, bx, by, bz, session.sim_ms);
     resolve_detached(session);
     if harvest {
-        // Cutting a planted sapling yields a stick. Losing its soil or being
-        // washed away still returns the intact plant via resolve_detached.
-        if is_sapling_block(id) {
-            session.drops.spawn_drop(
-                bx as f32 + 0.5,
-                by as f32 + 0.3,
-                bz as f32 + 0.5,
-                item::STICK,
-                1,
-            );
-        } else {
-            session
-                .drops
-                .block_loot((bx, by, bz), id, meta, session.sim_ms);
-        }
+        let tool = session.player.inventory.slots[session.player.selected_slot]
+            .as_ref()
+            .and_then(|st| item_def(st.id)?.tool);
+        session
+            .drops
+            .harvest((bx, by, bz), id, meta, session.sim_ms, tool);
     }
 }
 

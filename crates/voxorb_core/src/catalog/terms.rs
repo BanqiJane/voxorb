@@ -8,14 +8,20 @@ pub(super) fn aliases(id: u16) -> &'static str {
         n if n == block::ROOTED_DIRT as u16 => "树根 根系 泥土",
         n if n == block::STONE as u16 => "石头 岩石",
         n if n == block::LIMESTONE as u16 => "石灰石 岩石 水泥原料",
-        n if n == block::CEMENT as u16 => "混凝土 建材",
+        n if n == block::CEMENT as u16 => "建材",
+        n if n == block::CONCRETE as u16 => "纯色混凝土 建材",
+        n if (block::DYED_CONCRETE_FIRST as u16..=block::DYED_CONCRETE_LAST as u16)
+            .contains(&n) =>
+        {
+            "彩色混凝土 纯色混凝土 建材"
+        }
         n if (block::STAINED_GLASS_FIRST as u16..=block::STAINED_GLASS_LAST as u16)
             .contains(&n) =>
         {
             "彩色玻璃 染色玻璃 彩玻"
         }
         n if (block::DYED_CEMENT_FIRST as u16..=block::DYED_CEMENT_LAST as u16).contains(&n) => {
-            "彩色水泥 染色水泥 混凝土"
+            "彩色水泥 染色水泥"
         }
         item::INK_SAC => "乌贼 鱿鱼 墨汁",
         item::DYE_FIRST..=item::DYE_LAST => "染料 颜料",
@@ -89,6 +95,8 @@ pub(super) fn aliases(id: u16) -> &'static str {
         n if n == block::FERN as u16 => "蕨 蕨类 植物 热带雨林",
         n if n == block::DEAD_BUSH as u16 => "枯萎灌木 灌木 沙漠 植物",
         n if n == block::REED as u16 => "芦苇 水草 沼泽 植物",
+        n if n == block::CUTTER as u16 => "锯台 石材 木材 圆石 加工",
+        n if n == block::CROP_MILL as u16 => "磨坊 磨粉机 研磨机 麦种 树种 树苗",
         item::FLINT => "燧石 火石 打火石",
         item::IRON_NUGGET => "铁粒 铁碎片 铁屑",
         item::IRON_HELMET => "铁头盔 头盔 盔甲 防具",
@@ -165,11 +173,6 @@ pub(super) const WOOD: &[u16] = &[
     block::PINE_LEAVES as u16,
     block::MANGROVE_ROOTS as u16,
     item::STICK,
-    item::WOOD_PICKAXE,
-    item::WOOD_AXE,
-    item::WOOD_SHOVEL,
-    item::WOOD_SWORD,
-    item::WOOD_HOE,
     item::BOAT,
     item::BOWL,
     item::WOOD_BUCKET,
@@ -184,6 +187,8 @@ pub(super) const IRON: &[u16] = &[
     block::IRON_TRAPDOOR as u16,
     item::IRON_INGOT,
     item::IRON_NUGGET,
+    item::RAW_IRON,
+    item::SHEARS,
     item::IRON_BUCKET,
     item::IRON_BUCKET_WATER,
     item::IRON_BUCKET_LAVA,

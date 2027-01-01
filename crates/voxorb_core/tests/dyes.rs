@@ -7,9 +7,10 @@ use voxorb_core::{
     mobs::{MobKind, MobManager},
     planets::{create_planet, PlanetTerrain, PlanetType, Richness},
     player::{GameMode, PlayerState, RayHit},
+    shapes::BlockAccess,
     terrain_common::CHUNK_VOLUME,
     voyage::{SurfaceSave, TravelerSave},
-    water::is_water_replaceable,
+    water::{is_water_replaceable, WaterSim, FLUID_FALLING, WATER_TICK_MS},
     world::World,
 };
 
@@ -56,7 +57,7 @@ fn wild_flowers_and_limestone_are_harvestable() {
     world.set_block(3, 10, 3, block::GRASS, 0);
     assert!(seen[block::LIMESTONE as usize]);
     assert!(!player.mining_rate(block::LIMESTONE).1);
-    player.inventory.add(item::WOOD_PICKAXE, 1, None);
+    player.inventory.add(item::FLINT_PICKAXE, 1, None);
     assert!(player.mining_rate(block::LIMESTONE).1);
     assert_eq!(
         craft(&[block::LIMESTONE.into(), block::CLAY.into()]),
@@ -144,6 +145,128 @@ fn all_colors_preserve_material_drops_and_survive_a_save() {
         assert_eq!(restored.get_block_raw(i as i32, 190, 5), dye.glass());
         assert_eq!(restored.get_block_raw(i as i32, 190, 6), dye.cement());
         assert_eq!(player.inventory.count_of(dye.item()), 1);
+    }
+}
+
+#[test]
+fn wet_cement_keeps_its_color_when_mined_and_saved() {
+    let mut world = World::new(terrain());
+    world.insert_generated_chunk((0, 0), vec![block::AIR; CHUNK_VOLUME]);
+    let mut player = PlayerState::new([4., 190., 4.]);
+    player.inventory.add(item::FLINT_PICKAXE, 1, None);
+    let mut drops = DropManager::new();
+    for (i, dye) in Dye::ALL.into_iter().enumerate() {
+        let x = i as i32;
+        world.set_block(x, 190, 5, block::WATER, 0);
+        world.set_block(x, 190, 6, dye.cement(), 0);
+        assert_eq!(world.get_block_raw(x, 190, 5), block::WATER);
+        world.set_block(x, 190, 5, block::AIR, 0);
+        let concrete = world.get_block_raw(x, 190, 6);
+        assert_eq!(concrete, dye.concrete());
+        let def = block_def(concrete);
+        assert!(def.is_full_cube() && !def.transparent);
+        assert_eq!(def.top_color, dye.swatch().rgb);
+        assert_eq!(def.name, dye.swatch().concrete);
+        assert!(player.mining_rate(concrete).1);
+        drops.block_loot((x, 190, 6), concrete, 0, 0);
+        assert_eq!(drops.drops.last().unwrap().id, u16::from(concrete));
+    }
+    let save = SurfaceSave::capture(&world, &[], &player, 0.);
+    let mut restored = World::new(terrain());
+    save.restore_world(&mut restored);
+    restored.ensure_chunk(0, 0);
+    for (i, dye) in Dye::ALL.into_iter().enumerate() {
+        assert_eq!(restored.get_block_raw(i as i32, 190, 6), dye.concrete());
+    }
+}
+
+#[test]
+fn water_hardens_all_six_faces_but_not_diagonals_or_dry_neighbors() {
+    let mut world = World::new(terrain());
+    world.insert_generated_chunk((0, 0), vec![block::AIR; CHUNK_VOLUME]);
+    let faces = [
+        (7, 20, 8),
+        (9, 20, 8),
+        (8, 19, 8),
+        (8, 21, 8),
+        (8, 20, 7),
+        (8, 20, 9),
+    ];
+    for (x, y, z) in faces {
+        world.set_block(x, y, z, block::CEMENT, 0);
+    }
+    world.set_block(9, 20, 9, Dye::Black.cement(), 0);
+    world.set_block(8, 20, 8, block::LAVA, 0);
+    for (x, y, z) in faces {
+        assert_eq!(world.get_block_raw(x, y, z), block::CEMENT);
+    }
+    world.set_block(8, 20, 8, block::WATER, 0);
+    for (x, y, z) in faces {
+        assert_eq!(world.get_block_raw(x, y, z), block::CONCRETE);
+    }
+    assert_eq!(world.get_block_raw(9, 20, 9), Dye::Black.cement());
+    assert!(world.take_detached().is_empty());
+}
+
+#[test]
+fn flowing_and_falling_water_harden_cement_as_they_arrive() {
+    let mut world = World::new(terrain());
+    world.insert_generated_chunk((0, 0), vec![block::AIR; CHUNK_VOLUME]);
+    world.set_block(8, 18, 8, Dye::Blue.cement(), 0);
+    world.set_block(10, 20, 8, Dye::Red.cement(), 0);
+    world.set_block(8, 20, 8, block::WATER, 0);
+    let mut sim = WaterSim::new();
+    sim.on_block_change(&mut world, 8, 20, 8, 0);
+    sim.process(&mut world, 50, false);
+    assert_eq!(world.get_block_raw(8, 18, 8), Dye::Blue.cement());
+    assert_eq!(world.get_block_raw(10, 20, 8), Dye::Red.cement());
+    sim.process(&mut world, 50 + WATER_TICK_MS, false);
+    assert_eq!(world.get_meta(8, 19, 8), FLUID_FALLING);
+    assert_eq!(world.get_meta(9, 20, 8), 1);
+    assert_eq!(world.get_block_raw(8, 18, 8), Dye::Blue.concrete());
+    assert_eq!(world.get_block_raw(10, 20, 8), Dye::Red.concrete());
+}
+
+#[test]
+fn placing_cement_into_a_single_water_cell_cures_it_immediately() {
+    let mut world = World::new(terrain());
+    world.insert_generated_chunk((0, 0), vec![block::AIR; CHUNK_VOLUME]);
+    let mut player = PlayerState::new([2., 20., 3.]);
+    player.inventory.add(Dye::Lime.cement().into(), 1, None);
+    world.set_block(4, 19, 3, block::STONE, 0);
+    world.set_block(4, 20, 3, block::WATER, 3);
+    let hit = RayHit {
+        bx: 4,
+        by: 19,
+        bz: 3,
+        nx: 0,
+        ny: 1,
+        nz: 0,
+        block_id: block::STONE,
+    };
+    assert!(player.interact_or_place(&mut world, hit, false));
+    assert_eq!(world.get_block_raw(4, 20, 3), Dye::Lime.concrete());
+    assert_eq!(world.get_meta(4, 20, 3), 0);
+    assert!(player.inventory.slots[0].is_none());
+}
+
+#[test]
+fn saved_cement_hardens_across_chunk_edges_in_either_load_order() {
+    for first in [0, 1] {
+        let mut world = World::new(terrain());
+        // A save from before concrete existed can contain an already-wet pair.
+        world.set_block(15, 190, 2, Dye::Cyan.cement(), 0);
+        world.set_block(16, 190, 2, block::WATER, 4);
+        for cx in [first, 1 - first] {
+            world.insert_generated_chunk((cx, 0), vec![block::AIR; CHUNK_VOLUME]);
+        }
+        assert_eq!(world.get_block_raw(15, 190, 2), Dye::Cyan.concrete());
+        assert_eq!(world.get_meta(16, 190, 2), 4);
+        assert_eq!(world.edits[&(0, 0)][&(15, 190, 2)], Dye::Cyan.concrete());
+        assert_eq!(
+            world.map_columns[&(0, 0)][2 * 16 + 15] as u8,
+            Dye::Cyan.concrete()
+        );
     }
 }
 

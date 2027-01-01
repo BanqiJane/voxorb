@@ -18,6 +18,8 @@ mod particles;
 mod rain_map;
 pub(crate) use rain_map::{sync_rain_map, RainMap};
 
+const VISIBLE_PRECIPITATION: f32 = 0.015;
+
 pub struct WeatherPlugin;
 impl Plugin for WeatherPlugin {
     fn build(&self, app: &mut App) {
@@ -370,6 +372,10 @@ impl Sky {
 }
 
 impl Conditions {
+    fn precipitation_ceiling(self) -> f32 {
+        self.regime.deck().x + 4.
+    }
+
     /// Extra rain curtains and haze in ocean squalls and cyclone rain bands.
     pub fn downpour(self) -> f32 {
         if self.snow {
@@ -490,11 +496,24 @@ pub(crate) fn local_conditions(s: &GameSession) -> Conditions {
     LocalWeather::new(s).at(s.simulation_seconds)
 }
 
-/// Visit one of the nearest nine chunks every quarter second. Batching the
-/// edits keeps a snowy frame from rebuilding meshes across the whole view.
-pub(crate) fn accumulate_snow(s: &mut GameSession, center: ChunkKey, batch: u64) {
+/// Apply local precipitation around the player every quarter second.
+pub(crate) fn apply_precipitation(s: &mut GameSession, center: ChunkKey, batch: u64) {
     let weather = local_conditions(s);
-    if !weather.snow || weather.precipitation <= 0.04 {
+    if weather.precipitation < VISIBLE_PRECIPITATION {
+        return;
+    }
+    if !weather.snow {
+        let ceiling = weather.precipitation_ceiling();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let key = s.world.chunk_key(center.0 + dx, center.1 + dz);
+                s.world.harden_cement_in_rain(key, ceiling);
+            }
+        }
+        return;
+    }
+    // Only snow needs to sample whole chunks. Stagger those edits across frames.
+    if weather.precipitation <= 0.04 {
         return;
     }
     let slot = ((batch + 4) % 9) as i32;

@@ -21,6 +21,7 @@ struct Parts {
 
 pub(super) struct Model {
     body: Handle<Mesh>,
+    shorn_body: Option<Handle<Mesh>>,
     head: Handle<Mesh>,
     leg: Handle<Mesh>,
     tail: Handle<Mesh>,
@@ -42,6 +43,13 @@ pub(super) fn models(meshes: &mut Assets<Mesh>) -> [(MobKind, Model); 4] {
             kind,
             Model {
                 body: meshes.add(p.body.build()),
+                shorn_body: (kind == MobKind::Sheep).then(|| {
+                    let mut body = Sculpt::default();
+                    body.bevel([0., 67., -4.], [57., 54., 91.], 8., 0xdcb097);
+                    body.bevel([0., 74., 27.], [54., 49., 37.], 7., 0xe3bda3);
+                    body.bevel([0., 71., -38.], [56., 47., 25.], 7., 0xd5a38c);
+                    meshes.add(body.build())
+                }),
                 head: meshes.add(p.head.build()),
                 leg: meshes.add(p.leg.build()),
                 tail: meshes.add(p.tail.build()),
@@ -60,6 +68,7 @@ impl Model {
         commands: &mut Commands,
         root: Entity,
         mat: &Handle<StandardMaterial>,
+        shorn: bool,
     ) -> MobRig {
         let mut parts = Vec::new();
         let mut part = |mesh: &Handle<Mesh>, pos| {
@@ -74,7 +83,12 @@ impl Model {
             parts.push((entity, mat.clone()));
             entity
         };
-        part(&self.body, Vec3::ZERO);
+        let body = if shorn {
+            self.shorn_body.as_ref().unwrap_or(&self.body)
+        } else {
+            &self.body
+        };
+        part(body, Vec3::ZERO);
         let head = part(&self.head, self.neck);
         let tail = part(&self.tail, self.rump);
         let mut legs = Vec::new();
@@ -97,6 +111,7 @@ impl Model {
             flashing: false,
             flap_phase: 0.,
             farm: Some(Joints {
+                shorn,
                 head,
                 tail,
                 neck: self.neck,
@@ -107,6 +122,7 @@ impl Model {
 }
 
 pub(super) struct Joints {
+    pub shorn: bool,
     head: Entity,
     tail: Entity,
     neck: Vec3,

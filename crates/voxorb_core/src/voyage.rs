@@ -306,6 +306,8 @@ pub struct SurfaceSave {
     pub boats: Vec<Boat>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_fish: Vec<crate::mobs::KeptFish>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shorn_sheep: Vec<crate::mobs::ShornSheep>,
     #[serde(default)]
     pub persistent_leaves: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

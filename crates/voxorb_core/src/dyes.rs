@@ -1,4 +1,4 @@
-//! Dye offsets are shared by the three saved ID ranges and both block atlas rows.
+//! Dye items, stained glass, cement and concrete share the same color order.
 use crate::block_ids::{block, item};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +28,7 @@ pub struct Swatch {
     pub dye: &'static str,
     pub glass: &'static str,
     pub cement: &'static str,
+    pub concrete: &'static str,
 }
 
 impl Dye {
@@ -59,6 +60,7 @@ impl Dye {
                     dye: concat!($name, "染色剂"),
                     glass: concat!($name, "玻璃"),
                     cement: concat!($name, "水泥"),
+                    concrete: concat!($name, "混凝土"),
                 }
             };
         }
@@ -100,6 +102,10 @@ impl Dye {
         block::DYED_CEMENT_FIRST + self as u8
     }
 
+    pub fn concrete(self) -> u8 {
+        block::DYED_CONCRETE_FIRST + self as u8
+    }
+
     /// Ignore unrelated targets and repeated clicks on the same color.
     pub fn apply(self, target: u8) -> Option<u8> {
         let result = match target {
@@ -108,6 +114,16 @@ impl Dye {
             _ => return None,
         };
         (target != result).then_some(result)
+    }
+}
+
+pub fn concrete_for_cement(id: u8) -> Option<u8> {
+    match id {
+        block::CEMENT => Some(block::CONCRETE),
+        block::DYED_CEMENT_FIRST..=block::DYED_CEMENT_LAST => {
+            Some(Dye::ALL[(id - block::DYED_CEMENT_FIRST) as usize].concrete())
+        }
+        _ => None,
     }
 }
 

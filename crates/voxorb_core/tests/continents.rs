@@ -1,5 +1,5 @@
 use voxorb_core::{
-    block_ids::{block, is_water},
+    block_ids::{block, is_ore_block, is_water},
     blocks::block_def,
     galaxy::{Galaxy, MAX_PLANET_SIZE, SIZE_STEP},
     planets::{
@@ -374,7 +374,7 @@ fn assert_ore_under_bed(world: &mut World, x0: i32, z0: i32, biome: &str) {
                 let id = world.get_block(x, y, z);
                 assert_ne!(id, block::WATER);
                 if !exposed
-                    && block_def(id).ore_bonus
+                    && is_ore_block(id)
                     && world.terrain.tunnel_metric_at(x, y, z) < TUNNEL_WALL
                 {
                     exposed = [

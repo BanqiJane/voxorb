@@ -44,9 +44,10 @@ impl Entry {
                     ToolKind::Axe => " 斧头 砍树",
                     ToolKind::Shovel => " 铲子 挖土",
                     ToolKind::Sword => " 剑 武器 打怪",
+                    ToolKind::Shears => " 剪羊毛 剪子 羊毛",
                     ToolKind::Hoe => " 锄头 犁 耕地 种田",
                 });
-                alias.push_str(["", "木", "石", "铁", "钻石"][d.tier as usize]);
+                alias.push_str(["", "燧石", "石", "铁", "钻石"][d.tier as usize]);
                 2
             }
             Some(d) if d.food > 0 => {
@@ -175,10 +176,12 @@ mod tests {
 
     #[test]
     fn searches_match_materials_aliases_and_sparse_ids() {
-        assert_eq!(search(0, "").len(), 253);
+        assert_eq!(search(0, "").len(), 277);
         assert_eq!(search(5, "染色剂").len(), 16);
         assert_eq!(search(1, "彩色玻璃").len(), 16);
         assert_eq!(search(1, "彩色水泥").len(), 16);
+        assert_eq!(search(1, "纯色混凝土").len(), 17);
+        assert_eq!(search(1, "彩色混凝土").len(), 16);
         assert_eq!(search(1, "蓝色花")[0], block::FLOWER_BLUE as u16);
         assert_eq!(search(1, "荷叶")[0], block::LOTUS_LEAF as u16);
         assert_eq!(search(2, "平板")[0], item::TERRAIN_SCANNER);
@@ -187,8 +190,9 @@ mod tests {
         assert_eq!(search(0, "259"), [item::WEATHER_FORECASTER]);
         assert_eq!(search(0, "稿").len(), 4);
         assert!(search(1, "铝土矿").contains(&(block::DEEPSLATE_ALUMINUM_ORE as u16)));
-        assert_eq!(search(6, "木 · 剑")[0], item::WOOD_SWORD);
-        assert_eq!(search(2, "129"), [item::WOOD_SWORD]);
+        assert_eq!(search(2, "燧石剑")[0], item::FLINT_SWORD);
+        assert!(!search(6, "").contains(&item::FLINT_SWORD));
+        assert_eq!(search(2, "129"), [item::FLINT_SWORD]);
         assert_eq!(search(0, "256"), [item::COPPER_INGOT]);
         assert_eq!(search(7, "挖矿")[0], item::IRON_PICKAXE);
         assert!(!is_item_id(103) && !is_item_id(109));

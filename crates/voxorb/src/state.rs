@@ -48,7 +48,7 @@ pub enum ActiveModal {
     Wardrobe,
     BoatPassenger,
     Inventory {
-        workbench: bool,
+        station: voxorb_core::crafting::Station,
     },
     Container {
         primary: BlockPos,
@@ -300,6 +300,7 @@ impl GameSession {
         mobs.spawn_hostile = settings.spawn_hostile;
         if let Some(ss) = saved {
             mobs.restore_fish(&ss.kept_fish);
+            mobs.restore_sheep(&ss.shorn_sheep, sim_secs);
         }
         if settings.spawn_passive {
             mobs.initial_spawn(&world, player.x, player.z);
@@ -812,6 +813,8 @@ impl GameSession {
         p.on_ground = false;
         if let Some(ss) = saved {
             self.mobs.restore_fish(&ss.kept_fish);
+            self.mobs
+                .restore_sheep(&ss.shorn_sheep, self.simulation_seconds);
             ss.restore_pose(p, self.current_body.size_blocks);
             if p.y as f64 >= HANDOFF_ALTITUDE {
                 p.y = (HANDOFF_ALTITUDE - 2.0) as f32;
@@ -932,6 +935,7 @@ impl GameSession {
                 self.simulation_seconds,
             );
             saved.kept_fish = self.mobs.kept_fish();
+            saved.shorn_sheep = self.mobs.shorn_sheep();
             self.store
                 .galaxies
                 .get_mut(&self.galaxy.seed.to_string())

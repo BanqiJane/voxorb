@@ -101,7 +101,7 @@ pub fn mob_spec(kind: MobKind) -> MobSpec {
             color: [242, 242, 240],
             drops: &[
                 (item::MUTTON, 1, 2),
-                (block::WOOL as u16, 1, 2),
+                (block::WOOL as u16, 2, 5),
                 (item::BONE, 1, 2),
             ],
         },
@@ -251,6 +251,7 @@ pub struct Mob {
     pub ai_walking: bool,
     pub walk_phase: f32,
     pub egg_timer: f32,
+    pub wool_ready_at: Option<f64>,
     pub burn_timer: f32,
     pub lava_timer: f32,
     swim: aquatic::Swim,
@@ -278,6 +279,7 @@ impl Mob {
             ai_timer: 1.5,
             ai_walking: false,
             walk_phase: 0.0,
+            wool_ready_at: None,
             egg_timer: EGG_CHECK_INTERVAL * 0.9,
             burn_timer: 0.0,
             lava_timer: 0.0,
@@ -323,6 +325,13 @@ impl Mob {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ShornSheep {
+    position: [f32; 3],
+    hp: i32,
+    ready_at: f64,
+}
+
 pub struct MobManager {
     pub mobs: Vec<Mob>,
     pub spawn_passive: bool,
@@ -364,6 +373,60 @@ impl MobManager {
         let yaw = self.rand_f32() * std::f32::consts::TAU;
         self.mobs.push(Mob::new(id, kind, x, y, z, yaw));
         id
+    }
+
+    pub fn shorn_sheep(&self) -> Vec<ShornSheep> {
+        self.mobs
+            .iter()
+            .filter(|m| m.kind == MobKind::Sheep && m.hp > 0)
+            .filter_map(|m| {
+                Some(ShornSheep {
+                    position: [m.x, m.y, m.z],
+                    hp: m.hp,
+                    ready_at: m.wool_ready_at?,
+                })
+            })
+            .collect()
+    }
+
+    pub fn restore_sheep(&mut self, sheep: &[ShornSheep], now: f64) {
+        for saved in sheep {
+            let [x, y, z] = saved.position;
+            self.spawn_mob(MobKind::Sheep, x, y, z);
+            let m = self.mobs.last_mut().unwrap();
+            m.hp = saved.hp;
+            m.wool_ready_at = (saved.ready_at > now).then_some(saved.ready_at);
+        }
+    }
+
+    pub fn regrow_wool(&mut self, now: f64) {
+        for m in &mut self.mobs {
+            if m.wool_ready_at.is_some_and(|end| now >= end) {
+                m.wool_ready_at = None;
+            }
+        }
+    }
+
+    pub fn shear(
+        &mut self,
+        world: &World,
+        origin: [f32; 3],
+        dir: [f32; 3],
+        now: f64,
+        day: f64,
+    ) -> Option<([f32; 3], u32)> {
+        let (index, distance) = self.raycast_distance(origin, dir, crate::player::REACH)?;
+        let m = &mut self.mobs[index];
+        if m.kind != MobKind::Sheep
+            || m.hp <= 0
+            || m.wool_ready_at.is_some_and(|end| now < end)
+            || crate::player::raycast_block(world, origin, dir, distance).is_some()
+        {
+            return None;
+        }
+        m.wool_ready_at = Some(now + 3. * day);
+        let pos = [m.x, m.y + 0.6, m.z];
+        Some((pos, 2 + (self.rand_f32() * 4.) as u32))
     }
 
     pub fn initial_spawn(&mut self, world: &World, px: f32, pz: f32) {
@@ -476,7 +539,7 @@ impl MobManager {
 
             // Despawn far mobs
             if (m.x - player.x).hypot(m.z - player.z) > 80.0 {
-                if m.swim.kept {
+                if m.swim.kept || m.wool_ready_at.is_some() {
                     i += 1;
                 } else {
                     self.mobs.swap_remove(i);
@@ -503,6 +566,9 @@ impl MobManager {
                 let dead = self.mobs.swap_remove(i);
                 if dead.hp <= 0 {
                     for &(did, min_c, max_c) in spec.drops {
+                        if did == u16::from(block::WOOL) && dead.wool_ready_at.is_some() {
+                            continue;
+                        }
                         let span = max_c - min_c + 1;
                         let cnt = min_c + (self.rand_f32() * span as f32) as u32 % span;
                         if cnt > 0 {

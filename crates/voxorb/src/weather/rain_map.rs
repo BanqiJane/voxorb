@@ -88,7 +88,7 @@ pub(crate) fn sync_rain_map(
     let (view, tf) = *camera;
     let eye = tf.translation;
     if s.scene != SceneMode::Surface
-        || s.weather.precipitation < 0.015
+        || s.weather.precipitation < super::VISIBLE_PRECIPITATION
         || view.underground >= 1.
         || s.player.eye_in_water
         || s.player.eye_in_lava
@@ -139,7 +139,7 @@ fn fill(world: &VoxelWorld, origin: IVec3, data: &mut [u8]) {
         // Skylight alone would allow rain through a glass roof.
         for y in (0..=chunk.max_y).rev() {
             let def = &defs[at(y) as usize];
-            if def.solid || def.liquid || def.foliage {
+            if def.blocks_precipitation() {
                 data[i] = (y + 1) as u8;
                 break;
             }

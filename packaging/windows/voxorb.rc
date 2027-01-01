@@ -1,0 +1,28 @@
+#define STR(x) #x
+#define VERSION_STR(x) STR(x)
+
+1 ICON "packaging\\windows\\voxorb.ico"
+
+1 VERSIONINFO
+FILEVERSION APP_VERSION,0
+PRODUCTVERSION APP_VERSION,0
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Voxorb"
+            VALUE "FileVersion", VERSION_STR(VERSION)
+            VALUE "ProductName", "Voxorb"
+            VALUE "ProductVersion", VERSION_STR(VERSION)
+            VALUE "OriginalFilename", "voxorb.exe"
+            VALUE "LegalCopyright", "Voxorb contributors (GPL-3.0-only)"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
