@@ -493,6 +493,10 @@ impl World {
 
     pub(crate) fn has_support_at(&self, id: u8, (x, y, z): BlockPos) -> bool {
         let below = self.get_block_raw(x, y - 1, z);
+        if matches!(id, block::TALL_GRASS | block::WATER_GRASS) && below == id {
+            let ground = self.get_block_raw(x, y - 2, z);
+            return ground != id && has_support(id, ground);
+        }
         if id == block::TORCH {
             match below {
                 block::OAK_SLAB => return self.get_meta(x, y - 1, z) & 8 != 0,
@@ -1563,11 +1567,33 @@ impl World {
 
                     // Cross-quad vegetation / torch
                     if def.cross {
-                        let [u0, v0, u1, v1] = tile_uv(block_tile_index(id, FaceRole::Side));
+                        let [u0, mut v0, u1, mut v1] =
+                            tile_uv(block_tile_index(id, FaceRole::Side));
                         let (sl, bl) = self.get_light(wx, wy, wz);
                         let light = voxel_light(sl as f32 / 15., bl as f32 / 15., def.light);
                         let col = tint(0.95, 1.0);
                         let mut h = def.cross_height;
+                        // Split one continuous blade across the two pickable cells.
+                        if matches!(id, block::TALL_GRASS | block::WATER_GRASS) {
+                            let lower = sample(wx, wy + 1, wz).0 == id;
+                            if lower || sample(wx, wy - 1, wz).0 == id {
+                                // The short grass sprite has seven empty rows at the top.
+                                if id == block::TALL_GRASS {
+                                    v0 += 6. / crate::textures::ATLAS_HEIGHT as f32;
+                                }
+                                let middle = (v0 + v1) * 0.5;
+                                if lower {
+                                    v0 = middle;
+                                } else {
+                                    v1 = middle;
+                                }
+                                h = if !lower && id == block::WATER_GRASS {
+                                    0.88
+                                } else {
+                                    1.
+                                };
+                            }
+                        }
                         let (mut fx, mut fz) = (wx as f32, wz as f32);
                         // Break up rows in dense flower fields while keeping
                         // each bloom inside the voxel that can be picked.

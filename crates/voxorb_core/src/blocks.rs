@@ -204,6 +204,7 @@ pub fn has_support(id: u8, below: u8) -> bool {
         block::WATER_HYACINTH => crate::block_ids::is_water(below),
         block::LOTUS_LEAF | block::LOTUS_FLOWER => below == block::LOTUS_ROOT,
         block::LOTUS_ROOT => matches!(below, block::MUD | block::SILT | block::CLAY | block::DIRT),
+        block::TALL_GRASS | block::WATER_GRASS if below == id => true,
         block::KELP if below == block::KELP => true,
         _ if crate::block_ids::waterlogged(id) => block_def(below).solid,
         block::REED if below == block::REED => true,

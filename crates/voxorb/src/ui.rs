@@ -322,6 +322,99 @@ fn draw_boat_passenger(ctx: &egui::Context, game: &mut GameSession, ui: &mut UiS
     }
 }
 
+fn growth_caption(session: &GameSession) -> Option<String> {
+    use voxorb_core::block_ids::{
+        block, is_flower_block, is_grass_like_block, is_leaves_block, item,
+    };
+    use voxorb_core::growth::{TreeStage, ROOTED_DIRT_PERCENT};
+
+    let hit = session
+        .ray_hit
+        .filter(|_| session.scene == SceneMode::Surface)?;
+    let holding_bone_meal = session.player.inventory.slots[session.player.selected_slot]
+        .as_ref()
+        .is_some_and(|stack| stack.id == item::BONE_MEAL);
+    if holding_bone_meal {
+        let hint = match hit.block_id {
+            block::ROOTED_DIRT => {
+                return Some(format!(
+                    "缠根泥土  ·  长出树苗的概率 {ROOTED_DIRT_PERCENT}%"
+                ))
+            }
+            id if is_grass_like_block(id) => Some("在 4×4 范围内催生杂草和花朵"),
+            id if is_flower_block(id) => Some("在 4×4 范围内催生同种花朵"),
+            id if is_leaves_block(id) => Some("对连接树木的树叶使用骨粉可长出新叶"),
+            id @ (block::TALL_GRASS | block::WATER_GRASS) => {
+                let stacked = [-1, 1]
+                    .into_iter()
+                    .any(|dy| session.world.get_block_raw(hit.bx, hit.by + dy, hit.bz) == id);
+                Some(if stacked {
+                    "已长至两格高"
+                } else {
+                    "可催长至两格高"
+                })
+            }
+            block::KELP => Some("在顶端的水源中长出一节海带"),
+            block::WATER_HYACINTH => Some("在邻近水面催生水浮莲"),
+            block::LOTUS_ROOT | block::LOTUS_LEAF | block::LOTUS_FLOWER => {
+                Some("催生莲叶、开花或繁殖新莲藕")
+            }
+            _ => None,
+        };
+        if let Some(hint) = hint {
+            return Some(hint.into());
+        }
+    }
+    let pos = (hit.bx, hit.by, hit.bz);
+    let phase = session.world.tree_stage(pos)?;
+    let stage = match phase {
+        TreeStage::Sapling => "树苗",
+        TreeStage::Young => "幼树",
+        TreeStage::Branching => "分枝期",
+        TreeStage::Tall => "巨树生长期",
+        TreeStage::Mature => "成树",
+        TreeStage::Giant => "巨树",
+    };
+    let caption = match session.world.tree_growth(pos) {
+        None => format!("{stage}  ·  已长成"),
+        Some(tree) if !tree.stage.grows_naturally() => {
+            if holding_bone_meal {
+                format!(
+                    "{stage}  ·  骨粉催长为巨树的成功率 {}%",
+                    tree.stage.bone_meal_percent()
+                )
+            } else {
+                format!("{stage}  ·  仅可用骨粉催长为巨树")
+            }
+        }
+        Some(tree) if tree.is_wild() => {
+            if holding_bone_meal {
+                format!(
+                    "野生{stage}  ·  骨粉成功率 {}%",
+                    tree.stage.bone_meal_percent()
+                )
+            } else {
+                format!("野生{stage}  ·  随机生长")
+            }
+        }
+        Some(tree) if tree.seconds_left == 0 => {
+            format!("{stage}  ·  等待生长，需合适的土壤和空间")
+        }
+        Some(tree) => {
+            let remaining = format!("下次生长 {} 秒", tree.seconds_left);
+            if holding_bone_meal {
+                format!(
+                    "{stage}  ·  {remaining}  ·  骨粉成功率 {}%",
+                    tree.stage.bone_meal_percent()
+                )
+            } else {
+                format!("{stage}  ·  {remaining}")
+            }
+        }
+    };
+    Some(caption)
+}
+
 fn draw_hud(
     ctx: &egui::Context,
     session: &mut GameSession,
@@ -368,63 +461,7 @@ fn draw_hud(
         );
     }
 
-    if let Some((pos, phase)) = session
-        .ray_hit
-        .filter(|_| session.scene == SceneMode::Surface)
-        .and_then(|hit| {
-            let pos = (hit.bx, hit.by, hit.bz);
-            Some((pos, session.world.tree_stage(pos)?))
-        })
-    {
-        use voxorb_core::growth::TreeStage;
-        let stage = match phase {
-            TreeStage::Sapling => "树苗",
-            TreeStage::Young => "幼树",
-            TreeStage::Branching => "分枝期",
-            TreeStage::Tall => "巨树生长期",
-            TreeStage::Mature => "成树",
-            TreeStage::Giant => "巨树",
-        };
-        let holding_bone_meal = session.player.inventory.slots[session.player.selected_slot]
-            .as_ref()
-            .is_some_and(|stack| stack.id == voxorb_core::block_ids::item::BONE_MEAL);
-        let caption = match session.world.tree_growth(pos) {
-            None => format!("{stage}  ·  已长成"),
-            Some(tree) if !tree.stage.grows_naturally() => {
-                if holding_bone_meal {
-                    format!(
-                        "{stage}  ·  骨粉催长为巨树的成功率 {}%",
-                        tree.stage.bone_meal_percent()
-                    )
-                } else {
-                    format!("{stage}  ·  仅可用骨粉催长为巨树")
-                }
-            }
-            Some(tree) if tree.is_wild() => {
-                if holding_bone_meal {
-                    format!(
-                        "野生{stage}  ·  骨粉成功率 {}%",
-                        tree.stage.bone_meal_percent()
-                    )
-                } else {
-                    format!("野生{stage}  ·  随机生长")
-                }
-            }
-            Some(tree) if tree.seconds_left == 0 => {
-                format!("{stage}  ·  等待生长，需合适的土壤和空间")
-            }
-            Some(tree) => {
-                let remaining = format!("下次生长 {} 秒", tree.seconds_left);
-                if holding_bone_meal {
-                    format!(
-                        "{stage}  ·  {remaining}  ·  骨粉成功率 {}%",
-                        tree.stage.bone_meal_percent()
-                    )
-                } else {
-                    format!("{stage}  ·  {remaining}")
-                }
-            }
-        };
+    if let Some(caption) = growth_caption(session) {
         let text = painter.layout_no_wrap(
             caption,
             egui::FontId::proportional(14.),

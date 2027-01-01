@@ -432,7 +432,23 @@ Y=10 以上的洞底洼地也会零星出现独立岩浆池，深度为 1～3 �
 
 **自然生长止于普通成树。** 除红树外，普通成树只能通过骨粉催长为四格巨树，每次成功率为 **0.5%**。树干从原位置扩宽，需要能容纳 **2×2** 树干的土壤和足够的树冠空间。四株相邻树苗不会合并。旧存档中已合并的幼树也需要用骨粉完成最后一步。
 
-对准树木可查看生长阶段。未成熟的野生树显示“随机生长”，手种树显示剩余时间。手持骨粉时还会显示催长成功率。树苗期为 40%，幼树期为 30%，分枝期为 20%。生存模式下，每次有效尝试消耗一份骨粉。失败时自然生长进度保持不变。土壤不合适或空间不足时不消耗骨粉。
+对准树木可查看生长阶段。未成熟的野生树显示“随机生长”，手种树显示剩余时间。手持骨粉对准**树苗或树干**时还会显示催长成功率。树苗期为 40%，幼树期为 30%，分枝期为 20%。失败时自然生长进度保持不变。
+
+### 使用骨粉
+
+手持骨粉对准目标右击。生存模式下，每次有效尝试消耗一份骨粉，即使这次没有长出新植物。没有合适的生长位置时不消耗骨粉。创造模式下可以无限次使用。
+
+| 目标 | 催生效果 |
+| --- | --- |
+| 草地 | 在同一高度的 **4×4** 范围内，每个空闲草地格有 30% 的概率长出杂草，另有 10% 的概率长出随机花朵。 |
+| 陆生花朵 | 保留原花，周围 **4×4** 范围内每个适合种植的空位有 25% 的概率长出同种花。 |
+| 缠根泥土 | 上方有空位时，每次有 **0.5%** 的概率长出一株随机树苗，随后按手种树苗的时间生长。 |
+| 树叶 | 在相邻空格长出一块同种、同色的新叶，不改变树木的生长阶段。树叶须直接或通过其他树叶与原木相连，沿方块面最多相隔 6 格。 |
+| 杂草、水草 | 最多长到 **两格高**。杂草上方需要空气，水草上方需要水源。采掉下半截时上半截也会掉落。 |
+| 海带 | 对准任意一节，顶端向上方的水源生长一格。 |
+| 水浮莲 | 在邻近的空闲水源表面长出一株水浮莲。 |
+| 莲藕、莲叶、莲花 | 先长莲叶，再开花。开花后可在邻近的一格深浅水里长出新莲藕和莲叶，水底须为泥巴、泥土、淤泥或粘土。 |
+| 未成熟的小麦 | 立即成熟。 |
 
 ## 命令行选项
 
@@ -494,6 +510,7 @@ cargo test --locked --release -p voxorb desktop_dyes -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_flower_fields -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_sprint -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_tree_felling -- --ignored --nocapture
+cargo test --locked --release -p voxorb desktop_bone_meal -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_stations -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_tools -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_puddles -- --ignored --nocapture

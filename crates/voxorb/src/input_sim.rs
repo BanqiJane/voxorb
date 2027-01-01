@@ -851,45 +851,30 @@ pub(crate) fn step_simulation_and_interactions(
                 }
             }
 
-            let pos = (hit.bx, hit.by, hit.bz);
-            let fertilized = if held == Some(item::BONE_MEAL) {
-                session.world.tree_growth(pos).map(|tree| tree.stage)
-            } else {
-                None
-            };
-            let changed = {
-                let s = &mut *session;
-                s.player.interact_or_place(&mut s.world, hit, sneak)
-            };
-            if let Some(before) = fertilized {
-                if !changed {
-                    ui.status_toast = Some(("生长受阻，请检查土壤和空间".into(), 1.6));
-                    return;
-                }
-                if session
-                    .world
-                    .tree_growth(pos)
-                    .is_some_and(|tree| tree.stage == before)
-                {
-                    ui.status_toast = Some(("这次骨粉未能催长".into(), 1.2));
-                    return;
-                }
-                let message = if !before.grows_naturally() {
-                    "催长成功，已长成巨树"
-                } else {
-                    "催长成功"
+            let s = &mut *session;
+            let changed = if let Some(result) = s.player.try_bone_meal(&mut s.world, hit) {
+                use voxorb_core::growth::BoneMealResult::*;
+                let message = match result {
+                    Blocked if voxorb_core::block_ids::is_leaves_block(tid) => {
+                        "树叶需要连接树木，旁边还要有空位"
+                    }
+                    Blocked => "生长条件不满足，未消耗骨粉",
+                    Miss => "这次骨粉未能催长",
+                    Giant => "催长成功，已长成巨树",
+                    Grew => "催长成功",
                 };
                 ui.status_toast = Some((message.into(), 1.5));
-            }
+                matches!(result, Grew | Giant)
+            } else {
+                s.player.interact_or_place(&mut s.world, hit, sneak)
+            };
             if changed {
-                let sim_ms = session.sim_ms;
-                let s = &mut *session;
                 s.water_sim.on_block_change(
                     &mut s.world,
                     hit.bx + hit.nx,
                     hit.by + hit.ny,
                     hit.bz + hit.nz,
-                    sim_ms,
+                    s.sim_ms,
                 );
             }
         } else {

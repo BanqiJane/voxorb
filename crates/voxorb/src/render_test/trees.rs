@@ -10,6 +10,106 @@ use voxorb_core::{
 
 #[test]
 #[ignore = "requires a graphics adapter and a desktop session"]
+fn desktop_bone_meal() {
+    use voxorb_core::player::RayHit;
+    let dir = output_directory();
+    println!("Bone meal captures: {}", dir.display());
+    let mut app = desktop_app(&dir);
+    let mut settings = app.world_mut().resource_mut::<GameSettings>();
+    settings.show_minimap = false;
+    settings.spawn_passive = false;
+    settings.fov_deg = 54.;
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    game.set_local_hour(11);
+    game.weather_mode = crate::weather::WeatherMode::Clear;
+    game.player.flying = true;
+    (game.player.x, game.player.y, game.player.z) = (8.5, 157.2, 13.);
+    game.player.yaw = 0.;
+    game.player.pitch = -0.5;
+    game.player.selected_slot = 0;
+    game.player.inventory.slots[0] = Some(ItemStack::new(item::BONE_MEAL, 1, None));
+    game.world.ensure_chunk(0, 0);
+    for x in 0..16 {
+        for z in 0..16 {
+            let pond = (9..=12).contains(&x) && (6..=10).contains(&z);
+            let deep = pond && z >= 9;
+            game.world.set_block(x, 153, z, block::MUD, 0);
+            game.world
+                .set_block(x, 154, z, if deep { block::WATER } else { block::MUD }, 0);
+            game.world
+                .set_block(x, 155, z, if pond { block::WATER } else { block::GRASS }, 0);
+        }
+    }
+    let plants = [
+        (8, 156, 8, block::TALL_GRASS),
+        (5, 156, 8, block::FLOWER_RED),
+        (10, 155, 7, block::LOTUS_ROOT),
+        (11, 156, 8, block::WATER_HYACINTH),
+        (9, 154, 9, block::WATER_GRASS),
+        (10, 154, 9, block::KELP),
+    ];
+    for (x, y, z, id) in plants {
+        game.world.set_block(x, y, z, id, 0);
+    }
+    app.add_systems(
+        Last,
+        move |mut frame: Local<u32>,
+              mut commands: Commands,
+              out: Res<Output>,
+              mut game: ResMut<GameSession>,
+              mut ui: ResMut<UiState>,
+              mut exit: EventWriter<AppExit>| {
+            *frame += 1;
+            ui.modal = ActiveModal::None;
+            let name = match *frame {
+                75 => "before",
+                80 => {
+                    let s = &mut *game;
+                    for (bx, by, bz, block_id) in plants.into_iter().chain([plants[2]]) {
+                        let hit = RayHit {
+                            bx,
+                            by,
+                            bz,
+                            nx: 0,
+                            ny: 1,
+                            nz: 0,
+                            block_id,
+                        };
+                        assert!(s.player.interact_or_place(&mut s.world, hit, false));
+                    }
+                    return;
+                }
+                115 => "after",
+                130 => {
+                    exit.send(AppExit::Success);
+                    return;
+                }
+                _ => return,
+            };
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(out.0.join(format!("{name}.png"))));
+        },
+    );
+    assert!(!app.run().is_error());
+    let [before, after] = ["before", "after"].map(|name| {
+        image::open(dir.join(format!("{name}.png")))
+            .unwrap()
+            .into_rgb8()
+    });
+    // The top of the new blades should be visible above the original tuft.
+    let changes = (120..265)
+        .flat_map(|y| (560..720).map(move |x| (x, y)))
+        .filter(|&(x, y)| before.get_pixel(x, y)[1].abs_diff(after.get_pixel(x, y)[1]) > 20)
+        .count();
+    assert!(
+        changes > 500,
+        "missing upper grass blades ({changes} pixels)"
+    );
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and a desktop session"]
 fn desktop_tree_felling() {
     let dir = output_directory();
     println!("Tree captures: {}", dir.display());

@@ -13,6 +13,25 @@ use crate::world::{BlockPos, Chunk, World};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
+mod bone_meal;
+pub use bone_meal::{BoneMealResult, ROOTED_DIRT_PERCENT};
+
+const FACES: [BlockPos; 6] = [
+    (-1, 0, 0),
+    (1, 0, 0),
+    (0, -1, 0),
+    (0, 1, 0),
+    (0, 0, -1),
+    (0, 0, 1),
+];
+const LEAF_DISTANCE: u8 = 6;
+
+enum LeafSupport {
+    Log(BlockPos, u8),
+    Unknown,
+    Missing,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TreeStage {
     Sapling,
@@ -270,21 +289,6 @@ impl World {
         true
     }
 
-    /// A valid attempt uses one dose even if the tree does not advance.
-    /// Blocked trees never spend a dose or advance the saved roll sequence.
-    pub(crate) fn fertilize_tree(&mut self, pos: BlockPos) -> bool {
-        let Some(plan) = self.plan_growth(pos, GrowthTrigger::BoneMeal) else {
-            return false;
-        };
-        let (x, y, z) = plan.base;
-        self.bone_meal_uses = self.bone_meal_uses.wrapping_add(1);
-        let roll = crate::noise::hash3(x, y, z, self.terrain.seed ^ self.bone_meal_uses as i32);
-        if roll * 100.0 < plan.from.bone_meal_percent() {
-            self.apply_growth(plan);
-        }
-        true
-    }
-
     /// Inspect the actual crown before widening a mature trunk. Procedural
     /// trees and old plantings need not match the current generation recipe.
     fn crown_positions(&self, base: BlockPos) -> Option<Vec<BlockPos>> {
@@ -510,17 +514,7 @@ impl World {
             } else {
                 c.kind
             };
-            let part = TreePart { base, kind };
-            if !tree.wild {
-                self.planted.insert((p.x, c.y, p.z), part);
-            }
-            let (key, lx, lz) = Self::chunk_of(p.x, p.z);
-            let index = Chunk::idx(lx, c.y as usize, lz);
-            self.chunks
-                .get_mut(&key)
-                .unwrap()
-                .trees
-                .insert(index as u16, part);
+            self.register_tree_part((p.x, c.y, p.z), TreePart { base, kind }, tree.wild);
             // A branch may have replaced a leaf cube under an attachment.
             if is_log_block(c.id) {
                 self.check_support_above((xx, c.y, zz));
@@ -546,39 +540,47 @@ impl World {
         }
     }
 
-    fn supported_leaf(&self, pos: BlockPos) -> bool {
+    fn register_tree_part(&mut self, pos @ (x, y, z): BlockPos, part: TreePart, wild: bool) {
+        if !wild {
+            self.planted.insert(pos, part);
+        }
+        let (key, lx, lz) = Self::chunk_of(x, z);
+        let index = Chunk::idx(lx, y as usize, lz);
+        self.chunks
+            .get_mut(&key)
+            .unwrap()
+            .trees
+            .insert(index as u16, part);
+    }
+
+    fn leaf_support(&self, pos: BlockPos) -> LeafSupport {
         let mut seen = HashSet::from([pos]);
         let mut queue = VecDeque::from([(pos, 0)]);
+        let mut support = LeafSupport::Missing;
         while let Some(((x, y, z), d)) = queue.pop_front() {
-            if d >= 6 {
+            if d >= LEAF_DISTANCE {
                 continue;
             }
-            for (dx, dy, dz) in [
-                (-1, 0, 0),
-                (1, 0, 0),
-                (0, -1, 0),
-                (0, 1, 0),
-                (0, 0, -1),
-                (0, 0, 1),
-            ] {
+            for (dx, dy, dz) in FACES {
                 let p = self.canonical_pos(x + dx, y + dy, z + dz);
                 if !seen.insert(p) {
                     continue;
                 }
-                // Defer decay at the streaming frontier until all support is known.
+                // An unloaded neighbor defers decay but cannot support new growth.
                 if !self.cell_loaded(p.0, p.2) {
-                    return true;
+                    support = LeafSupport::Unknown;
+                    continue;
                 }
                 let id = self.get_block_raw(p.0, p.1, p.2);
                 if is_log_block(id) {
-                    return true;
+                    return LeafSupport::Log(p, d + 1);
                 }
                 if is_leaves_block(id) {
                     queue.push_back((p, d + 1));
                 }
             }
         }
-        false
+        support
     }
 
     fn can_grow_grass(&self, x: i32, y: i32, z: i32) -> bool {
@@ -616,7 +618,7 @@ impl World {
             block::CROP1 | block::CROP2 => self.set_block(x, y, z, id + 1, 0),
             _ if is_leaves_block(id)
                 && !self.persistent_leaves.contains(&pos)
-                && !self.supported_leaf(pos) =>
+                && matches!(self.leaf_support(pos), LeafSupport::Missing) =>
             {
                 self.set_block(x, y, z, block::AIR, 0);
                 if hash2(x, z, seed) < 0.15 {

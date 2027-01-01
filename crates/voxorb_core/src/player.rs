@@ -2,6 +2,7 @@
 
 use crate::block_ids::{block, is_grass_like_block, is_leaves_block};
 use crate::blocks::{block_def, item_def, MaterialKind, ShapeKind, ToolKind, TOOL_SPEED};
+use crate::growth::BoneMealResult;
 use crate::inventory::Inventory;
 use crate::perspective::look_vector;
 use crate::planet_frame::{
@@ -942,6 +943,21 @@ impl PlayerState {
         }
     }
 
+    /// Report misses separately from blocked growth for the in-game feedback.
+    pub fn try_bone_meal(&mut self, world: &mut World, hit: RayHit) -> Option<BoneMealResult> {
+        if self.mode == GameMode::Spectator
+            || self.inventory.slots[self.selected_slot].as_ref()?.id
+                != crate::block_ids::item::BONE_MEAL
+        {
+            return None;
+        }
+        let result = world.fertilize((hit.bx, hit.by, hit.bz), self)?;
+        if result != BoneMealResult::Blocked && self.mode == GameMode::Survival {
+            self.consume_one_held();
+        }
+        Some(result)
+    }
+
     /// Places or uses the held item against `hit`. Returns `true` if action succeeded.
     pub fn interact_or_place(&mut self, world: &mut World, hit: RayHit, sneak: bool) -> bool {
         if self.mode == GameMode::Spectator {
@@ -1067,21 +1083,10 @@ impl PlayerState {
                 }
                 return true;
             }
-            // Bone meal
             if held_id == crate::block_ids::item::BONE_MEAL {
-                if world.fertilize_tree((hit.bx, hit.by, hit.bz)) {
-                    if self.mode == GameMode::Survival {
-                        self.consume_one_held();
-                    }
-                    return true;
-                }
-                if target_id == block::CROP1 || target_id == block::CROP2 {
-                    world.set_block(hit.bx, hit.by, hit.bz, block::CROP3, 0);
-                    if self.mode == GameMode::Survival {
-                        self.consume_one_held();
-                    }
-                    return true;
-                }
+                return self
+                    .try_bone_meal(world, hit)
+                    .is_some_and(|r| r != BoneMealResult::Blocked);
             }
             return false;
         }
@@ -1117,6 +1122,9 @@ impl PlayerState {
 
         let existing = world.get_block(px, py, pz);
         if existing != block::AIR && existing != block::WATER && existing != block::LAVA {
+            return false;
+        }
+        if bid == block::TALL_GRASS && existing != block::AIR {
             return false;
         }
         if crate::block_ids::waterlogged(bid)

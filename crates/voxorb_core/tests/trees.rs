@@ -419,13 +419,14 @@ fn bone_meal_advances_one_stage_per_success_and_early_cut_cancels_growth() {
     assert!(apply(&mut w, &mut player, 190));
     assert_eq!(w.tree_growth((8, 190, 8)).unwrap().stage, TreeStage::Young);
     w.set_block(8, 193, 8, block::STONE, 0);
-    assert!(!apply(&mut w, &mut player, 192));
+    // Aim at the upper trunk. Bone meal on the tuft now grows leaves only.
+    assert!(!apply(&mut w, &mut player, 191));
     assert_eq!(player.inventory.slots[0].as_ref().unwrap().count, 3);
     w.set_block(8, 193, 8, block::AIR, 0);
-    assert!(apply(&mut w, &mut player, 192));
+    assert!(apply(&mut w, &mut player, 191));
     assert_eq!(w.tree_growth((8, 190, 8)).unwrap().stage, TreeStage::Young);
     assert_eq!(player.inventory.slots[0].as_ref().unwrap().count, 2);
-    assert!(apply(&mut w, &mut player, 192));
+    assert!(apply(&mut w, &mut player, 191));
     assert_eq!(
         w.tree_growth((8, 190, 8)).unwrap().stage,
         TreeStage::Branching
