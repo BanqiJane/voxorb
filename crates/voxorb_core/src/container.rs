@@ -79,7 +79,7 @@ pub fn click_slot(slot: &mut Option<ItemStack>, held: &mut Option<ItemStack>, ri
 /// Shift-click transfer from a container slot to player inventory.
 pub fn quick_move_to_inventory(slot: &mut Option<ItemStack>, inv: &mut Inventory) {
     if let Some(s) = slot.take() {
-        let rem = inv.add(s.id, s.count, s.dur);
+        let rem = inv.add_stack(&s);
         if rem > 0 {
             *slot = Some(s.clone_with_count(rem));
         }

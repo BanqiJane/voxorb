@@ -28,10 +28,11 @@ impl Inventory {
 
     /// Adds up to `count` items of `id` into inventory, returning leftover count.
     pub fn add(&mut self, id: u16, count: u32, dur: Option<u32>) -> u32 {
-        Self::add_into(&mut self.slots, id, count, dur)
+        self.add_stack(&ItemStack::new(id, count, dur))
     }
 
-    fn add_into(slots: &mut [Option<ItemStack>], id: u16, count: u32, dur: Option<u32>) -> u32 {
+    fn add_into(slots: &mut [Option<ItemStack>], stack: &ItemStack) -> u32 {
+        let (id, count) = (stack.id, stack.count);
         if count == 0 {
             return 0;
         }
@@ -59,7 +60,7 @@ impl Inventory {
             }
             if slot.is_none() {
                 let put = rem.min(max_s);
-                *slot = Some(ItemStack::new(id, put, dur));
+                *slot = Some(stack.clone_with_count(put));
                 rem -= put;
             }
         }
@@ -67,7 +68,7 @@ impl Inventory {
     }
 
     pub fn add_stack(&mut self, stack: &ItemStack) -> u32 {
-        self.add(stack.id, stack.count, stack.dur)
+        Self::add_into(&mut self.slots, stack)
     }
 
     pub fn capacity_for(&self, id: u16) -> u32 {
@@ -95,7 +96,7 @@ impl Inventory {
         }
         let (bar, bag) = self.slots.split_at_mut(HOTBAR_SIZE);
         let target = if index < HOTBAR_SIZE { bag } else { bar };
-        stack.count = Self::add_into(target, stack.id, stack.count, stack.dur);
+        stack.count = Self::add_into(target, &stack);
         if stack.count > 0 {
             self.slots[index] = Some(stack);
         }
@@ -142,12 +143,12 @@ impl Inventory {
         for s in self.slots.iter_mut().flatten() {
             let max_s = max_stack_size(s.id);
             if s.count > max_s {
-                extras.push((s.id, s.count - max_s, s.dur));
+                extras.push(s.clone_with_count(s.count - max_s));
                 s.count = max_s;
             }
         }
-        for (id, c, d) in extras {
-            self.add(id, c, d);
+        for stack in extras {
+            self.add_stack(&stack);
         }
     }
 

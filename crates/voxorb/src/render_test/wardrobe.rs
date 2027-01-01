@@ -96,6 +96,14 @@ fn desktop_wardrobe() {
         .count();
     assert!(changed > 3500, "preview did not change: {changed} pixels");
     let (farm, dressed) = (read("farm"), read("dressed"));
+    let young = read("young");
+    for (left, right) in [(72, 225), (225, 467), (813, 1040), (1040, 1220)] {
+        let changed = (left..right)
+            .flat_map(|x| (460..655).map(move |y| (x, y)))
+            .filter(|&(x, y)| young.get_pixel(x, y)[1].abs_diff(farm.get_pixel(x, y)[1]) > 45)
+            .count();
+        assert!(changed > 500, "missing juvenile near x={left}");
+    }
     let changed = (540..740)
         .flat_map(|x| (180..500).map(move |y| (x, y)))
         .filter(|&(x, y)| farm.get_pixel(x, y)[0].abs_diff(dressed.get_pixel(x, y)[0]) > 45)
@@ -178,6 +186,29 @@ fn position(mut frame: Local<u32>, mut game: ResMut<GameSession>, mut ui: ResMut
         )
     })
     .collect();
+    if *frame <= 45 {
+        for (i, (kind, dx, dz, yaw)) in [
+            (MobKind::Cow, -0.97, -1.24, 0.42),
+            (MobKind::Sheep, 1.18, -1.20, -0.42),
+            (MobKind::Pig, -2.07, -0.82, -0.57),
+            (MobKind::Chicken, 2.06, -1.07, 0.51),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let offset = Quat::from_rotation_y(facing) * Vec3::new(dx, 0., dz);
+            let mut young = Mob::new(
+                110 + i as u64,
+                kind,
+                x + offset.x,
+                y,
+                z + offset.z,
+                yaw + facing,
+            );
+            young.make_juvenile(0.);
+            game.mobs.mobs.push(young);
+        }
+    }
 }
 
 fn capture(
@@ -188,6 +219,7 @@ fn capture(
 ) {
     *frame += 1;
     let name = match *frame {
+        42 => "young",
         58 => "farm",
         80 => "wardrobe",
         95 => "female",

@@ -996,19 +996,12 @@ fn surface_map_teleport_and_marker_persist_with_the_surface() {
     assert_eq!(cleared.world.map_marker, None);
 }
 
-#[test]
-fn q_tosses_one_selected_item_and_preserves_tool_wear() {
+fn input_app(game: GameSession, settings: crate::state::GameSettings) -> bevy::prelude::App {
     use bevy::{
         input::mouse::{MouseMotion, MouseWheel},
         prelude::*,
         window::{WindowCloseRequested, WindowFocused},
     };
-    let file = Scratch::new("toss");
-    let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
-    game.player.selected_slot = 4;
-    game.player.yaw = 0.;
-    game.player.pitch = 0.;
-    game.player.inventory.slots[4] = Some(ItemStack::new(block::ACACIA_LOG as u16, 2, None));
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, crate::input_sim::InputSimPlugin))
         .add_event::<MouseWheel>()
@@ -1020,6 +1013,86 @@ fn q_tosses_one_selected_item_and_preserves_tool_wear() {
         .init_resource::<UiState>()
         .insert_resource(game)
         .insert_resource(settings);
+    app
+}
+
+#[test]
+fn right_click_feeds_before_placement_and_only_empty_hands_deal_less_damage_to_animals() {
+    use bevy::{
+        prelude::*,
+        time::TimeUpdateStrategy,
+        window::{CursorGrabMode, PrimaryWindow},
+    };
+    use voxorb_core::mobs::{mob_spec, MobKind};
+    let file = Scratch::new("feed-animals");
+    let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+    settings.spawn_passive = false;
+    (game.player.x, game.player.y, game.player.z) = (8.5, 200., 11.5);
+    game.player.yaw = 0.;
+    game.player.pitch = -0.38;
+    game.player.selected_slot = 0;
+    game.player.inventory.slots[0] = Some(ItemStack::new(block::TALL_GRASS.into(), 1, None));
+    for z in 6..=12 {
+        game.world.set_block(8, 199, z, block::GRASS, 0);
+    }
+    game.mobs.mobs.clear();
+    game.mobs.spawn_mob(MobKind::Cow, 8.5, 200., 8.5);
+    let mut app = input_app(game, settings);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::ZERO,
+    ));
+    let mut window = Window::default();
+    window.cursor_options.grab_mode = CursorGrabMode::Locked;
+    app.world_mut().spawn((window, PrimaryWindow));
+    let click = |app: &mut App, button| {
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(button);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .reset_all();
+    };
+    click(&mut app, MouseButton::Right);
+    let game = app.world().resource::<GameSession>();
+    assert!(game.player.inventory.slots[0].is_none());
+    assert!((6..=12).all(|z| game.world.get_block(8, 200, z) == block::AIR));
+    assert_eq!(
+        app.world()
+            .resource::<UiState>()
+            .status_toast
+            .as_ref()
+            .unwrap()
+            .0,
+        "喂食成功"
+    );
+    click(&mut app, MouseButton::Left);
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    let cow_hp = mob_spec(MobKind::Cow).hp;
+    assert_eq!(game.mobs.mobs[0].hp, cow_hp - 1);
+    game.mobs.mobs[0].hurt_cd = 0.;
+    game.player.inventory.slots[0] = Some(ItemStack::new(item::DIAMOND_SWORD, 1, None));
+    click(&mut app, MouseButton::Left);
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    assert_eq!(game.mobs.mobs[0].hp, cow_hp - 1 - 7);
+    game.player.inventory.slots[0] = None;
+    game.mobs.mobs.clear();
+    game.mobs.spawn_mob(MobKind::Zombie, 8.5, 200., 8.5);
+    click(&mut app, MouseButton::Left);
+    let game = app.world().resource::<GameSession>();
+    assert_eq!(game.mobs.mobs[0].hp, mob_spec(MobKind::Zombie).hp - 3);
+}
+
+#[test]
+fn q_tosses_one_selected_item_and_preserves_tool_wear() {
+    use bevy::prelude::*;
+    let file = Scratch::new("toss");
+    let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
+    game.player.selected_slot = 4;
+    game.player.yaw = 0.;
+    game.player.pitch = 0.;
+    game.player.inventory.slots[4] = Some(ItemStack::new(block::ACACIA_LOG as u16, 2, None));
+    let mut app = input_app(game, settings);
     let press_q = |app: &mut App| {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
@@ -1374,6 +1447,64 @@ fn harvesting_returns_the_sapling_and_young_trees_give_sticks_and_leaves() {
     assert_eq!(game.drops.drops.len(), 2);
     assert_eq!(game.drops.drops[0].id, item::STICK);
     assert_eq!(game.drops.drops[1].id, u16::from(block::ACACIA_LEAVES));
+}
+
+#[test]
+fn breeding_family_survives_reload_without_duplicating_a_shorn_parent() {
+    use voxorb_core::mobs::{FeedResult, MobKind};
+    let file = Scratch::new("breeding");
+    let opts = file.options();
+    let (mut game, mut settings) = GameSession::bootstrap(&opts).unwrap();
+    settings.spawn_passive = false;
+    game.mobs.spawn_passive = false;
+    game.mobs.mobs.clear();
+    game.world.ensure_chunk(0, 0);
+    for x in 5..12 {
+        for z in 5..12 {
+            game.world.set_block(x, 199, z, block::GRASS, 0);
+        }
+    }
+    (game.player.x, game.player.y, game.player.z) = (8.5, 200., 11.);
+    game.player.selected_slot = 0;
+    game.player.inventory.slots[0] = Some(ItemStack::new(block::TALL_GRASS.into(), 4, None));
+    for x in [7.5, 9.5] {
+        game.mobs.spawn_mob(MobKind::Sheep, x, 200., 8.5);
+        assert_eq!(
+            game.mobs.try_feed(
+                &game.world,
+                &mut game.player,
+                [x, 201.5, 8.5],
+                [0., -1., 0.]
+            ),
+            Some(FeedResult::Fed)
+        );
+    }
+    game.mobs.mobs[0].wool_ready_at = Some(game.simulation_seconds + 300.);
+    for _ in 0..32 {
+        game.mobs.update(&game.world, &mut game.player, false, 0.1);
+    }
+    assert_eq!(game.mobs.mobs.len(), 3);
+    game.save(&settings, &UiState::default()).unwrap();
+    drop(game);
+    let (game, _) = GameSession::bootstrap(&opts).unwrap();
+    assert_eq!(game.mobs.mobs.len(), 3);
+    assert_eq!(
+        game.mobs
+            .mobs
+            .iter()
+            .filter(|m| m.wool_ready_at.is_some())
+            .count(),
+        1
+    );
+    assert_eq!(game.mobs.mobs.iter().filter(|m| m.is_juvenile()).count(), 1);
+    assert_eq!(
+        game.mobs
+            .mobs
+            .iter()
+            .filter(|m| m.breeding.cooldown > 299.)
+            .count(),
+        2
+    );
 }
 
 #[test]

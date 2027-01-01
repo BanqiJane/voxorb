@@ -1,6 +1,7 @@
 //! Farm animals face +Z. Each species shares meshes across the herd and boat passengers.
 use super::{sculpt::Sculpt, MobRig};
 use bevy::prelude::*;
+use std::collections::HashMap;
 use voxorb_core::mobs::{Mob, MobKind};
 
 const INK: u32 = 0x241a24;
@@ -31,16 +32,19 @@ pub(super) struct Model {
     rump: Vec3,
 }
 
-pub(super) fn models(meshes: &mut Assets<Mesh>) -> [(MobKind, Model); 4] {
+pub(super) fn models(meshes: &mut Assets<Mesh>) -> HashMap<(MobKind, bool), Model> {
     [
-        (MobKind::Cow, cow()),
-        (MobKind::Sheep, sheep()),
-        (MobKind::Pig, pig()),
-        (MobKind::Chicken, chicken()),
+        (MobKind::Cow, false, cow(false)),
+        (MobKind::Cow, true, cow(true)),
+        (MobKind::Sheep, false, sheep()),
+        (MobKind::Pig, false, pig()),
+        (MobKind::Chicken, false, chicken(false)),
+        (MobKind::Chicken, true, chicken(true)),
     ]
-    .map(|(kind, p)| {
+    .into_iter()
+    .map(|(kind, juvenile, p)| {
         (
-            kind,
+            (kind, juvenile),
             Model {
                 body: meshes.add(p.body.build()),
                 shorn_body: (kind == MobKind::Sheep).then(|| {
@@ -60,6 +64,7 @@ pub(super) fn models(meshes: &mut Assets<Mesh>) -> [(MobKind, Model); 4] {
             },
         )
     })
+    .collect()
 }
 
 impl Model {
@@ -69,6 +74,7 @@ impl Model {
         root: Entity,
         mat: &Handle<StandardMaterial>,
         shorn: bool,
+        juvenile: bool,
     ) -> MobRig {
         let mut parts = Vec::new();
         let mut part = |mesh: &Handle<Mesh>, pos| {
@@ -103,6 +109,11 @@ impl Model {
                 }
             }
         }
+        if juvenile {
+            commands
+                .entity(head)
+                .insert(Transform::from_translation(self.neck).with_scale(Vec3::splat(1.16)));
+        }
         MobRig {
             root,
             legs,
@@ -111,7 +122,6 @@ impl Model {
             flashing: false,
             flap_phase: 0.,
             farm: Some(Joints {
-                shorn,
                 head,
                 tail,
                 neck: self.neck,
@@ -122,7 +132,6 @@ impl Model {
 }
 
 pub(super) struct Joints {
-    pub shorn: bool,
     head: Entity,
     tail: Entity,
     neck: Vec3,
@@ -142,8 +151,10 @@ impl Joints {
             _ => (4.8, 0.15, 1.21, 0.24),
         };
         let stride = (m.vx.hypot(m.vz) * 0.65).min(1.);
-        let graze = if m.on_ground && m.flee_timer <= 0. {
-            ((t * rate).sin() * 2.4 - 0.85).clamp(0., 1.) * (1. - stride)
+        let graze = if m.on_ground && m.flee_timer <= 0. && !m.breeding.paired() && !m.is_newborn()
+        {
+            let idle = ((t * rate).sin() * 2.4 - 0.85).clamp(0., 1.) * (1. - stride);
+            idle.max(m.bite_pose())
         } else {
             0.
         };
@@ -168,7 +179,7 @@ fn eyes(head: &mut Sculpt, x: f32, y: f32, z: f32, scale: f32) {
     }
 }
 
-fn cow() -> Parts {
+fn cow(calf: bool) -> Parts {
     let mut p = Parts {
         neck: [0., 91., 43.],
         hip: [23., 53., 36.],
@@ -189,7 +200,9 @@ fn cow() -> Parts {
         b.block([36.8 * s, 62., -5.], [1.4, 11., 10.], dark);
     }
     b.block([-10., 109., -23.], [30., 1.6, 26.], dark);
-    b.bevel([0., 42., -25.], [32., 14., 33.], 5., 0xe99f92);
+    if !calf {
+        b.bevel([0., 42., -25.], [32., 14., 33.], 5., 0xe99f92);
+    }
     let h = &mut p.head;
     h.bevel([0., 1., 7.], [44., 42., 37.], 5., hide);
     h.bevel([0., 7., 26.], [49., 45., 44.], 5., dark);
@@ -214,6 +227,9 @@ fn cow() -> Parts {
             Quat::from_rotation_z(-s * 0.30),
             0xe19785,
         );
+        if calf {
+            continue;
+        }
         h.piece(
             [s * 22., 29., 21.],
             [14., 8., 9.],
@@ -364,40 +380,47 @@ fn pig() -> Parts {
     p
 }
 
-fn chicken() -> Parts {
+fn chicken(chick: bool) -> Parts {
     let mut p = Parts {
         neck: [0., 41., 13.],
         hip: [8., 21., -2.],
         rump: [0., 40., -19.],
         ..default()
     };
-    let plumage = 0xfff3d0;
+    let plumage = if chick { 0xffd460 } else { 0xfff3d0 };
+    let down = if chick { 0xffe58a } else { 0xfffcf0 };
     let gold = 0xf5a129;
     let comb = 0xe13d35;
     p.body.bevel([0., 34., -2.], [35., 32., 43.], 5., plumage);
-    p.wing.bevel([0., -9., 0.], [9., 19., 31.], 3., 0xfffcf0);
+    p.wing.bevel([0., -9., 0.], [9., 19., 31.], 3., down);
     p.wing.block([0., -14., -8.], [9.4, 4., 10.], 0xebc898);
-    p.tail.piece(
-        [0., 6., -6.],
-        [15., 21., 9.],
-        2.,
-        Quat::from_rotation_x(-0.65),
-        0xb57e4f,
-    );
-    p.tail.piece(
-        [0., 2., -8.],
-        [18., 15., 8.],
-        2.,
-        Quat::from_rotation_x(-1.),
-        0xddaa71,
-    );
+    if chick {
+        p.tail.bevel([0., 3., -4.], [14., 11., 10.], 3., down);
+    } else {
+        p.tail.piece(
+            [0., 6., -6.],
+            [15., 21., 9.],
+            2.,
+            Quat::from_rotation_x(-0.65),
+            0xb57e4f,
+        );
+        p.tail.piece(
+            [0., 2., -8.],
+            [18., 15., 8.],
+            2.,
+            Quat::from_rotation_x(-1.),
+            0xddaa71,
+        );
+    }
     let h = &mut p.head;
-    h.bevel([0., 10., 9.], [25., 27., 23.], 3., 0xfffcf0);
+    h.bevel([0., 10., 9.], [25., 27., 23.], 3., down);
     h.bevel([0., 7., 24.], [13., 6., 10.], 1., gold);
     h.bevel([0., 2.5, 23.], [10., 3., 8.], 0.6, 0xd5741a);
-    h.bevel([0., -2., 19.], [7., 10., 5.], 1., comb);
-    for (z, height) in [(3., 7.), (9., 10.), (15., 8.)] {
-        h.bevel([0., 22. + height * 0.5, z], [6., height, 6.], 1., comb);
+    if !chick {
+        h.bevel([0., -2., 19.], [7., 10., 5.], 1., comb);
+        for (z, height) in [(3., 7.), (9., 10.), (15., 8.)] {
+            h.bevel([0., 22. + height * 0.5, z], [6., height, 6.], 1., comb);
+        }
     }
     eyes(h, 7.5, 13., 20.6, 0.65);
     p.leg.block([0., -10., 0.], [4., 20., 5.], gold);

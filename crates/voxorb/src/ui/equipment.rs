@@ -181,6 +181,9 @@ fn describe_tool(u: &mut Ui, st: &ItemStack) {
     if let Some(action) = tool_action(st.id) {
         u.label(action);
     }
+    if st.fish_age_ms.is_some() {
+        u.label("幼鱼 · 放回水中后继续生长");
+    }
 }
 
 fn tool_action(id: u16) -> Option<String> {

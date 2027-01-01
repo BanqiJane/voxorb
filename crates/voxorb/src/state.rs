@@ -302,6 +302,7 @@ impl GameSession {
         mobs.spawn_hostile = settings.spawn_hostile;
         if let Some(ss) = saved {
             mobs.restore_fish(&ss.kept_fish);
+            mobs.restore_animals(&ss.kept_animals);
             mobs.restore_sheep(&ss.shorn_sheep, sim_secs);
         }
         if settings.spawn_passive {
@@ -815,6 +816,7 @@ impl GameSession {
         p.on_ground = false;
         if let Some(ss) = saved {
             self.mobs.restore_fish(&ss.kept_fish);
+            self.mobs.restore_animals(&ss.kept_animals);
             self.mobs
                 .restore_sheep(&ss.shorn_sheep, self.simulation_seconds);
             ss.restore_pose(p, self.current_body.size_blocks);
@@ -937,6 +939,7 @@ impl GameSession {
                 self.simulation_seconds,
             );
             saved.kept_fish = self.mobs.kept_fish();
+            saved.kept_animals = self.mobs.kept_animals();
             saved.shorn_sheep = self.mobs.shorn_sheep();
             self.store
                 .galaxies

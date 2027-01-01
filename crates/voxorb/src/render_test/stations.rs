@@ -60,6 +60,14 @@ fn desktop_stations() {
     }
     game.mobs.mobs.clear();
     game.mobs.spawn_mob(MobKind::Sheep, 8.5, 156., 8.);
+    game.mobs.spawn_mob(MobKind::Sheep, 9.25, 156., 9.15);
+    let lamb = &mut game.mobs.mobs[1];
+    lamb.make_juvenile(0.);
+    lamb.yaw = 2.65;
+    lamb.ai_timer = 100.;
+    game.player.inventory.slots.swap(0, 10); // Hold the tall grass for the feeding prompt.
+    game.player.yaw = -0.31;
+    game.player.pitch = -0.465;
     app.add_systems(
         Last,
         |mut frame: Local<u32>,
@@ -89,6 +97,14 @@ fn desktop_stations() {
             };
             ui.show_item_library = false;
             let name = match *frame {
+                42 => "feeding",
+                46 => {
+                    game.mobs.mobs.pop();
+                    game.player.inventory.slots.swap(0, 10);
+                    game.player.yaw = 0.;
+                    game.player.pitch = -0.24;
+                    return;
+                }
                 72 => "wool",
                 74 => {
                     let eye = game.player.eye_pos();
@@ -136,7 +152,12 @@ fn desktop_stations() {
         },
     );
     assert!(!app.run().is_error());
-    for (a, b) in [("wool", "shorn"), ("cutter", "mill"), ("split", "bench")] {
+    for (a, b) in [
+        ("feeding", "wool"),
+        ("wool", "shorn"),
+        ("cutter", "mill"),
+        ("split", "bench"),
+    ] {
         let read = |name: &str| {
             image::open(dir.join(format!("{name}.png")))
                 .unwrap()

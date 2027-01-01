@@ -2,7 +2,7 @@
 
 use crate::block_ids::block;
 use crate::blocks::block_def;
-use crate::mobs::{mob_spec, Mob, MobKind, MobManager};
+use crate::mobs::{mob_spec, Breeding, Mob, MobKind, MobManager, MobSpec, JUVENILE_GROWTH_SECONDS};
 use crate::player::{raycast_block, MoveInput, PlayerState, Stance};
 use crate::shapes::{aabb_blocked, BlockAccess};
 use crate::water::fluid_top_height;
@@ -39,6 +39,12 @@ pub enum Passenger {
         hp: i32,
         egg_timer: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        juvenile_age: Option<f32>,
+        #[serde(default)]
+        kept: bool,
+        #[serde(default)]
+        breeding: Breeding,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         wool_ready_at: Option<f64>,
     },
 }
@@ -47,7 +53,33 @@ impl Passenger {
     pub fn name(self) -> &'static str {
         match self {
             Self::Companion => "船伴阿澜",
-            Self::Animal { kind, .. } => mob_spec(kind).name,
+            Self::Animal {
+                kind, juvenile_age, ..
+            } => kind.stage_spec(juvenile_age.is_some()).name,
+        }
+    }
+
+    pub fn update(&mut self, now: f64, dt: f32) {
+        if let Self::Animal {
+            kind,
+            hp,
+            juvenile_age,
+            breeding,
+            wool_ready_at,
+            ..
+        } = self
+        {
+            breeding.tick(dt);
+            if wool_ready_at.is_some_and(|end| now >= end) {
+                *wool_ready_at = None;
+            }
+            if let Some(age) = juvenile_age {
+                *age += dt;
+                if *age >= JUVENILE_GROWTH_SECONDS {
+                    *hp += mob_spec(*kind).hp - kind.stage_spec(true).hp;
+                    *juvenile_age = None;
+                }
+            }
         }
     }
 }
@@ -74,7 +106,7 @@ impl Boat {
     }
 
     pub fn boarding_distance(&self, world: &World, m: &Mob) -> Option<f32> {
-        let spec = mob_spec(m.kind);
+        let spec = m.spec();
         if self.passenger.is_some() || m.hp <= 0 || spec.hostile || m.kind.is_aquatic() {
             return None;
         }
@@ -103,19 +135,22 @@ impl Boat {
         else {
             return false;
         };
-        let m = mobs.mobs.swap_remove(i);
+        let mut m = mobs.mobs.swap_remove(i);
+        m.breeding.cancel();
         self.passenger = Some(Passenger::Animal {
             kind: m.kind,
             hp: m.hp,
             egg_timer: m.egg_timer,
+            juvenile_age: m.juvenile_age,
+            kept: m.kept,
+            breeding: m.breeding,
             wool_ready_at: m.wool_ready_at,
         });
         true
     }
 
     // Prefer a clear landing on shore. In open water use the surface alongside.
-    fn landing(&self, world: &World, kind: MobKind) -> Option<(f32, f32, f32)> {
-        let spec = mob_spec(kind);
+    fn landing(&self, world: &World, spec: MobSpec) -> Option<(f32, f32, f32)> {
         let hw = spec.width * 0.5;
         let level = self.y.floor() as i32;
         let mut water = None;
@@ -162,15 +197,22 @@ impl Boat {
             kind,
             hp,
             egg_timer,
+            juvenile_age,
+            kept,
+            breeding,
             wool_ready_at,
         } = passenger
         {
-            let Some((x, y, z)) = self.landing(world, kind) else {
+            let Some((x, y, z)) = self.landing(world, kind.stage_spec(juvenile_age.is_some()))
+            else {
                 return false;
             };
             mobs.spawn_mob(kind, x, y, z);
             let m = mobs.mobs.last_mut().unwrap();
             m.hp = hp;
+            m.juvenile_age = juvenile_age;
+            m.kept = kept;
+            m.breeding = breeding;
             m.egg_timer = egg_timer;
             m.wool_ready_at = wool_ready_at;
         }
@@ -350,6 +392,33 @@ mod tests {
             (m.kind, m.hp, m.egg_timer, m.y),
             (MobKind::Duck, 3, 0.7, 102.)
         );
+    }
+
+    #[test]
+    fn juvenile_passenger_keeps_growing_across_save_and_disembark() {
+        let (world, mut boat) = lagoon();
+        let mut mobs = MobManager::default();
+        let duck = mobs.spawn_mob(MobKind::Duck, 10., 101., 8.5);
+        mobs.mobs[0].make_juvenile(JUVENILE_GROWTH_SECONDS - 1.);
+        assert!(boat.board_animal(&world, &mut mobs, duck));
+        boat.passenger.as_mut().unwrap().update(0., 0.5);
+        let mut restored: Boat =
+            serde_json::from_str(&serde_json::to_string(&boat).unwrap()).unwrap();
+        assert_eq!(restored.passenger.unwrap().name(), "雏鸭");
+        assert!(restored.disembark(&world, &mut mobs));
+        let m = &mobs.mobs[0];
+        assert_eq!(m.juvenile_age, Some(JUVENILE_GROWTH_SECONDS - 0.5));
+        let id = m.id;
+        assert!(restored.board_animal(&world, &mut mobs, id));
+        restored.passenger.as_mut().unwrap().update(0., 0.5);
+        assert_eq!(restored.passenger.unwrap().name(), "鸭");
+        assert!(restored.disembark(&world, &mut mobs));
+        assert!(!mobs.mobs[0].is_juvenile());
+        assert_eq!(mobs.mobs[0].hp, mob_spec(MobKind::Duck).hp);
+
+        let old: Passenger =
+            serde_json::from_str(r#"{"Animal":{"kind":"Duck","hp":5,"egg_timer":2.0}}"#).unwrap();
+        assert_eq!(old.name(), "鸭");
     }
 
     #[test]

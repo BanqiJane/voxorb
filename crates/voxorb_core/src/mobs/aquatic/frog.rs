@@ -1,19 +1,11 @@
 //! Tadpoles share the swimmers' steering. Adults float at the surface and
 //! jump in short arcs that can clear the lip of a shallow pool.
 use super::{block, is_water, spec, BlockAccess, Mob, MobKind, World};
-use crate::mobs::TADPOLE_GROWTH_SECONDS;
 use crate::shapes::aabb_blocked;
 use crate::water::fluid_top_height;
 
-pub(super) fn grow(m: &mut Mob, world: &World, dt: f32) {
-    let (x, y, z) = (m.x.floor(), m.y.floor(), m.z.floor());
-    if !is_water(world.get_block(x as i32, y as i32, z as i32)) {
-        return;
-    }
-    m.swim.tadpole_age += dt;
-    if m.swim.tadpole_age < TADPOLE_GROWTH_SECONDS {
-        return;
-    }
+pub(in crate::mobs) fn grow(m: &mut Mob, world: &World) {
+    let (x, z) = (m.x.floor(), m.z.floor());
     // A tadpole can nestle closer to a bank than the adult's shoulders allow.
     let adult = spec(MobKind::Frog);
     let r = adult.width * 0.5;
@@ -31,6 +23,7 @@ pub(super) fn grow(m: &mut Mob, world: &World, dt: f32) {
         return;
     }
     m.kind = adult.kind;
+    m.juvenile_age = None;
     m.hp = adult.hp;
     (m.x, m.z) = (nx, nz);
     (m.vx, m.vy, m.vz) = (0., 0., 0.);
@@ -56,7 +49,7 @@ pub(super) fn update(m: &mut Mob, world: &World, dt: f32, roll: f32, yaw: f32) {
         let swimming = wet && m.y <= surface + 0.03 && m.vy <= 1.5;
         if swimming || m.on_ground {
             m.ai_timer -= step;
-            if m.ai_timer <= 0. || m.flee_timer > 0. {
+            if (m.ai_timer <= 0. && !m.breeding.waiting()) || m.flee_timer > 0. {
                 if m.flee_timer <= 0. {
                     m.yaw = yaw * std::f32::consts::TAU;
                 }

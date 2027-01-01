@@ -296,7 +296,7 @@ fn draw_boat_passenger(ctx: &egui::Context, game: &mut GameSession, ui: &mut UiS
                     .iter()
                     .filter_map(|m| {
                         boat.boarding_distance(&game.world, m)
-                            .map(|d| (d, m.id, mob_spec(m.kind).name))
+                            .map(|d| (d, m.id, m.spec().name))
                     })
                     .collect();
                 animals.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -500,18 +500,60 @@ fn draw_hud(
         return;
     }
 
-    // Name the swimmer under the crosshair without tagging the whole school.
+    // Show the stage of the animal under the crosshair.
     if session.player.mode != GameMode::Spectator {
         let p = &session.player;
         let look = voxorb_core::perspective::look_vector(p.yaw as f64, p.pitch as f64);
         let dir = [look.x as f32, look.y as f32, look.z as f32];
         if let Some((i, distance)) = session.mobs.raycast_distance(p.eye_pos(), dir, 7.) {
-            let kind = session.mobs.mobs[i].kind;
-            if (kind.is_aquatic() || kind == voxorb_core::mobs::MobKind::Sheep)
-                && voxorb_core::player::raycast_block(&session.world, p.eye_pos(), dir, distance)
+            let mob = &session.mobs.mobs[i];
+            let kind = mob.kind;
+            let held = p.inventory.slots[p.selected_slot].as_ref().map(|s| s.id);
+            let can_feed = distance < voxorb_core::player::REACH
+                && kind.food().is_some_and(|food| held == Some(food.into()));
+            let breeding = mob.breeding;
+            if (can_feed
+                || breeding.ready > 0.
+                || breeding.cooldown > 0.
+                || mob.is_juvenile()
+                || kind.is_aquatic()
+                || kind == voxorb_core::mobs::MobKind::Sheep)
+                && voxorb_core::player::raycast_solid(&session.world, p.eye_pos(), dir, distance)
                     .is_none()
             {
-                let name = if let Some(ready) = session.mobs.mobs[i].wool_ready_at {
+                let name = if breeding.needs_space() {
+                    let need = if kind.is_aquatic() {
+                        "水域"
+                    } else {
+                        "空地"
+                    };
+                    format!("{} · 等待可供幼体出生的{need}", mob.spec().name)
+                } else if breeding.paired() {
+                    format!("{} · 繁殖中", mob.spec().name)
+                } else if breeding.ready > 0. {
+                    format!(
+                        "{} · 等待同伴 · 还剩 {:.0} 秒",
+                        mob.spec().name,
+                        breeding.ready.ceil()
+                    )
+                } else if breeding.cooldown > 0.
+                    && !(kind == voxorb_core::mobs::MobKind::Sheep
+                        && held == Some(voxorb_core::block_ids::item::SHEARS))
+                {
+                    format!(
+                        "{} · 繁殖冷却 {:.0} 秒",
+                        mob.spec().name,
+                        breeding.cooldown.ceil()
+                    )
+                } else if can_feed {
+                    if mob.is_juvenile() {
+                        format!("{} · 幼体 · 右键喂食，有机会长大", mob.spec().name)
+                    } else {
+                        format!("{} · 右键喂食，寻找繁殖同伴", mob.spec().name)
+                    }
+                } else if mob.is_juvenile() {
+                    format!("{} · 幼体", mob.spec().name)
+                } else if let Some(ready) = mob.wool_ready_at {
                     let day = voxorb_core::orbits::solar_day_period(
                         &session.current_system,
                         &session.current_body,

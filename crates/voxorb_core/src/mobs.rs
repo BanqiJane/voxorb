@@ -1,7 +1,15 @@
 //! Animal and hostile spawning, AI, eggs and combat.
 
 mod aquatic;
+mod breeding;
+mod feeding;
+mod juvenile;
+#[cfg(test)]
+mod tests;
 pub use aquatic::{FishSpecies, KeptFish};
+pub use breeding::{Breeding, KeptAnimal};
+pub use feeding::FeedResult;
+pub use juvenile::JUVENILE_GROWTH_SECONDS;
 
 use crate::block_ids::{block, is_grass_like_block, is_leaves_block, is_log_block, item};
 use crate::blocks::block_def;
@@ -12,7 +20,14 @@ use crate::world::World;
 
 pub const EGG_CHECK_INTERVAL: f32 = 5.0;
 pub const EGG_LAY_CHANCE: f32 = 0.015;
-pub const TADPOLE_GROWTH_SECONDS: f32 = 120.0;
+pub const TADPOLE_GROWTH_SECONDS: f32 = JUVENILE_GROWTH_SECONDS;
+const PAIR_CHANCE: f32 = 0.10;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Partner {
+    Adult,
+    Juvenile,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum MobKind {
@@ -234,6 +249,9 @@ pub fn find_spawn_ground_y(world: &World, wx: i32, wz: i32, require_grass: bool)
 pub struct Mob {
     pub id: u64,
     pub kind: MobKind,
+    pub(crate) juvenile_age: Option<f32>,
+    pub breeding: Breeding,
+    pub(crate) kept: bool,
     pub x: f32,
     pub y: f32,
     pub z: f32,
@@ -251,6 +269,7 @@ pub struct Mob {
     pub ai_walking: bool,
     pub walk_phase: f32,
     pub egg_timer: f32,
+    eating_timer: f32,
     pub wool_ready_at: Option<f64>,
     pub burn_timer: f32,
     pub lava_timer: f32,
@@ -263,6 +282,9 @@ impl Mob {
         Self {
             id,
             kind,
+            juvenile_age: (kind == MobKind::Tadpole).then_some(0.),
+            breeding: Breeding::default(),
+            kept: false,
             x,
             y,
             z,
@@ -281,6 +303,7 @@ impl Mob {
             walk_phase: 0.0,
             wool_ready_at: None,
             egg_timer: EGG_CHECK_INTERVAL * 0.9,
+            eating_timer: 0.,
             burn_timer: 0.0,
             lava_timer: 0.0,
             swim: aquatic::Swim::new(yaw, y),
@@ -289,8 +312,7 @@ impl Mob {
 
     /// Evaluates whether a bird lays an egg on this step (`rng_val in [0,1)`).
     pub fn tick_egg(&mut self, dt: f32, rng_val: f32) -> Option<u16> {
-        let spec = mob_spec(self.kind);
-        let egg = spec.egg_item?;
+        let egg = self.spec().egg_item?;
         if self.flee_timer > 0.0 {
             return None;
         }
@@ -309,6 +331,8 @@ impl Mob {
             return false;
         }
         self.hp -= dmg;
+        self.breeding.cancel();
+        self.eating_timer = 0.;
         self.hurt_cd = 0.35;
         self.flash = 1.0;
         let dx = self.x - from_x;
@@ -336,6 +360,8 @@ pub struct MobManager {
     pub mobs: Vec<Mob>,
     pub spawn_passive: bool,
     pub spawn_hostile: bool,
+    /// Display name of the last offspring born during this update.
+    pub newborn: Option<&'static str>,
     next_id: u64,
     rng_state: u32,
     spawn_timer: f32,
@@ -353,6 +379,7 @@ impl MobManager {
             mobs: Vec::new(),
             spawn_passive: true,
             spawn_hostile: false,
+            newborn: None,
             next_id: 1,
             rng_state: seed.max(1),
             spawn_timer: 1.5,
@@ -375,10 +402,63 @@ impl MobManager {
         id
     }
 
+    fn roll_partner(&mut self, slots: usize) -> Option<Partner> {
+        if slots < 2 {
+            return None;
+        }
+        let roll = self.rand_f32();
+        if roll < PAIR_CHANCE * 0.5 {
+            Some(Partner::Juvenile)
+        } else if roll < PAIR_CHANCE {
+            Some(Partner::Adult)
+        } else {
+            None
+        }
+    }
+
+    fn spawn_wild(&mut self, kind: MobKind, juvenile: bool, x: f32, y: f32, z: f32) {
+        self.spawn_mob(kind, x, y, z);
+        if juvenile {
+            let age = self.rand_f32() * JUVENILE_GROWTH_SECONDS * 0.5;
+            self.mobs.last_mut().unwrap().make_juvenile(age);
+        }
+    }
+
+    fn spawn_land_animals(
+        &mut self,
+        world: &World,
+        (x, y, z): (i32, i32, i32),
+        require_grass: bool,
+        slots: usize,
+    ) -> usize {
+        let kind = PASSIVE_KINDS[(self.rand_f32() * PASSIVE_KINDS.len() as f32) as usize];
+        self.spawn_mob(kind, x as f32 + 0.5, y as f32, z as f32 + 0.5);
+        let Some(partner) = self.roll_partner(slots) else {
+            return 1;
+        };
+        let juvenile = partner == Partner::Juvenile;
+        let offsets = [(1, 1), (-1, 1), (-1, -1), (1, -1)];
+        let start = (self.rand_f32() * offsets.len() as f32) as usize;
+        for i in 0..offsets.len() {
+            let (dx, dz) = offsets[(start + i) % offsets.len()];
+            let Some(gy) = find_spawn_ground_y(world, x + dx, z + dz, require_grass) else {
+                continue;
+            };
+            let (fx, fz) = ((x + dx) as f32 + 0.5, (z + dz) as f32 + 0.5);
+            if (gy - y).abs() > 1 || self.mobs.iter().any(|m| (m.x - fx).hypot(m.z - fz) < 1.) {
+                continue;
+            }
+            self.spawn_wild(kind, juvenile, fx, gy as f32, fz);
+            return 2;
+        }
+        1
+    }
+
     pub fn shorn_sheep(&self) -> Vec<ShornSheep> {
         self.mobs
             .iter()
-            .filter(|m| m.kind == MobKind::Sheep && m.hp > 0)
+            // Kept sheep already carry their wool timer in KeptAnimal.
+            .filter(|m| !m.kept && m.kind == MobKind::Sheep && m.hp > 0)
             .filter_map(|m| {
                 Some(ShornSheep {
                     position: [m.x, m.y, m.z],
@@ -418,6 +498,7 @@ impl MobManager {
         let (index, distance) = self.raycast_distance(origin, dir, crate::player::REACH)?;
         let m = &mut self.mobs[index];
         if m.kind != MobKind::Sheep
+            || m.is_juvenile()
             || m.hp <= 0
             || m.wool_ready_at.is_some_and(|end| now < end)
             || crate::player::raycast_block(world, origin, dir, distance).is_some()
@@ -437,7 +518,7 @@ impl MobManager {
         let mut land_count = self
             .mobs
             .iter()
-            .filter(|m| !m.kind.is_aquatic() && !mob_spec(m.kind).hostile)
+            .filter(|m| !m.kept && !m.kind.is_aquatic() && !mob_spec(m.kind).hostile)
             .count();
         let req_grass = world.terrain.config.planet_type == crate::planets::PlanetType::Life;
         for _ in 0..(target * 6) {
@@ -449,10 +530,8 @@ impl MobManager {
             let wx = (px + ang.cos() * dist).floor() as i32;
             let wz = (pz + ang.sin() * dist).floor() as i32;
             if let Some(gy) = find_spawn_ground_y(world, wx, wz, req_grass) {
-                let kind = PASSIVE_KINDS
-                    [(self.rand_f32() * PASSIVE_KINDS.len() as f32) as usize % PASSIVE_KINDS.len()];
-                self.spawn_mob(kind, wx as f32 + 0.5, gy as f32, wz as f32 + 0.5);
-                land_count += 1;
+                land_count +=
+                    self.spawn_land_animals(world, (wx, gy, wz), req_grass, target - land_count);
             }
         }
         self.spawn_aquatic(world, px, world.terrain.config.sea_level as f32, pz, 8);
@@ -480,7 +559,7 @@ impl MobManager {
             let passives = self
                 .mobs
                 .iter()
-                .filter(|m| !m.kind.is_aquatic() && !mob_spec(m.kind).hostile)
+                .filter(|m| !m.kept && !m.kind.is_aquatic() && !mob_spec(m.kind).hostile)
                 .count();
             let hostiles = self
                 .mobs
@@ -518,10 +597,12 @@ impl MobManager {
                     let wx = (player.x + ang.cos() * dist).floor() as i32;
                     let wz = (player.z + ang.sin() * dist).floor() as i32;
                     if let Some(gy) = find_spawn_ground_y(world, wx, wz, true) {
-                        let kind = PASSIVE_KINDS[(self.rand_f32() * PASSIVE_KINDS.len() as f32)
-                            as usize
-                            % PASSIVE_KINDS.len()];
-                        self.spawn_mob(kind, wx as f32 + 0.5, gy as f32, wz as f32 + 0.5);
+                        self.spawn_land_animals(
+                            world,
+                            (wx, gy, wz),
+                            true,
+                            passive_cap(fd) - passives,
+                        );
                         break;
                     }
                 }
@@ -535,15 +616,20 @@ impl MobManager {
             let r_ai = self.rand_f32();
             let r_yaw = self.rand_f32();
             let m = &mut self.mobs[i];
-            let spec = mob_spec(m.kind);
+            m.breeding.tick(dt);
 
             // Despawn far mobs
             if (m.x - player.x).hypot(m.z - player.z) > 80.0 {
-                if m.swim.kept || m.wool_ready_at.is_some() {
+                if m.kept || m.wool_ready_at.is_some() {
                     i += 1;
                 } else {
                     self.mobs.swap_remove(i);
                 }
+                continue;
+            }
+            // A saved enclosure may not be loaded yet on arrival.
+            if m.kept && !m.loaded(world) {
+                i += 1;
                 continue;
             }
 
@@ -551,6 +637,10 @@ impl MobManager {
             m.flash = (m.flash - dt * 3.0).max(0.0);
             m.flee_timer = (m.flee_timer - dt).max(0.0);
             m.attack_cd = (m.attack_cd - dt).max(0.0);
+            m.eating_timer = (m.eating_timer - dt).max(0.);
+            if m.hp > 0 && m.is_juvenile() {
+                m.grow(world, dt);
+            }
 
             if m.kind.is_aquatic() {
                 if m.hp > 0 && aquatic::update(m, world, dt, r_ai, r_yaw) {
@@ -565,7 +655,7 @@ impl MobManager {
             if m.y < -10.0 || m.hp <= 0 {
                 let dead = self.mobs.swap_remove(i);
                 if dead.hp <= 0 {
-                    for &(did, min_c, max_c) in spec.drops {
+                    for &(did, min_c, max_c) in dead.spec().drops {
                         if did == u16::from(block::WOOL) && dead.wool_ready_at.is_some() {
                             continue;
                         }
@@ -581,6 +671,7 @@ impl MobManager {
             i += 1;
         }
 
+        self.update_breeding(world, player, dt);
         new_drops
     }
 
@@ -599,7 +690,7 @@ impl MobManager {
         let mut best_idx = None;
         let mut best_t = max_dist;
         for (idx, m) in self.mobs.iter().enumerate() {
-            let spec = mob_spec(m.kind);
+            let spec = m.spec();
             let hw = spec.width * 0.5;
             // A whale's turning circle is much wider than its body. Test
             // against the swimmer's local length and beam for aiming.
@@ -665,7 +756,7 @@ fn update_land(
     r_ai: f32,
     r_yaw: f32,
 ) {
-    let spec = mob_spec(m.kind);
+    let spec = m.spec();
     let hw = spec.width * 0.5;
     // AI direction
     let mut move_speed = 0.0_f32;
@@ -700,7 +791,9 @@ fn update_land(
         }
     } else if m.flee_timer > 0.0 {
         move_speed = spec.speed * 1.8;
-    } else {
+    } else if m.breeding.paired() {
+        move_speed = m.breeding.approach_speed;
+    } else if m.eating_timer <= 0. && !m.breeding.waiting() {
         m.ai_timer -= dt;
         if m.ai_timer <= 0.0 {
             m.ai_walking = !m.ai_walking;

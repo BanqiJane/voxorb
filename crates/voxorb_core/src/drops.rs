@@ -16,6 +16,8 @@ pub struct ItemDrop {
     pub id: u16,
     pub count: u32,
     pub dur: Option<u32>,
+    pub fish_age_ms: Option<u32>,
+    pub fish_cooldown_ms: Option<u32>,
     pub x: f32,
     pub y: f32,
     pub z: f32,
@@ -91,7 +93,13 @@ impl DropManager {
         no_pickup: f32,
         stack: ItemStack,
     ) {
-        let ItemStack { id, count, dur } = stack;
+        let ItemStack {
+            id,
+            count,
+            dur,
+            fish_age_ms,
+            fish_cooldown_ms,
+        } = stack;
         if count == 0 || id == 0 {
             return;
         }
@@ -102,6 +110,8 @@ impl DropManager {
             id,
             count,
             dur,
+            fish_age_ms,
+            fish_cooldown_ms,
             x,
             y,
             z,
@@ -258,7 +268,13 @@ impl DropManager {
                     d.z += dz * pull;
                 }
                 if dist < 0.75 {
-                    let rem = player.inventory.add(d.id, d.count, d.dur);
+                    let rem = player.inventory.add_stack(&ItemStack {
+                        id: d.id,
+                        count: d.count,
+                        dur: d.dur,
+                        fish_age_ms: d.fish_age_ms,
+                        fish_cooldown_ms: d.fish_cooldown_ms,
+                    });
                     if rem == 0 {
                         self.drops.swap_remove(i);
                         continue;

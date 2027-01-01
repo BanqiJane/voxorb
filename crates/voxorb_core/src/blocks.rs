@@ -160,6 +160,11 @@ pub struct ItemStack {
     pub count: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dur: Option<u32>,
+    /// Growth is paused while a young fish is in its bucket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fish_age_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fish_cooldown_ms: Option<u32>,
 }
 
 impl ItemStack {
@@ -170,15 +175,17 @@ impl ItemStack {
         } else {
             None
         };
-        Self { id, count, dur: d }
+        Self {
+            id,
+            count,
+            dur: d,
+            fish_age_ms: None,
+            fish_cooldown_ms: None,
+        }
     }
 
     pub fn clone_with_count(&self, count: u32) -> Self {
-        Self {
-            id: self.id,
-            count,
-            dur: self.dur,
-        }
+        Self { count, ..*self }
     }
 
     /// Take exactly this many from one slot, preserving durability and clearing empty slots.

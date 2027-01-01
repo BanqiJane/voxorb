@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use voxorb_core::{player::GameMode, voyage::GraphicsQuality};
 
 mod aquatic;
+mod breeding;
 mod clouds;
 mod dyes;
 mod sprint;

@@ -1,5 +1,5 @@
 //! Aquatic populations use loaded source water, independently of land animal caps.
-use super::{Mob, MobKind, MobManager, MobSpec};
+use super::{Mob, MobKind, MobManager, MobSpec, Partner};
 use crate::block_ids::{block, is_water, item};
 use crate::planets::{ClimateZone, PlanetType, WaterBody};
 use crate::shapes::BlockAccess;
@@ -125,10 +125,10 @@ pub(super) fn spec(kind: MobKind) -> MobSpec {
 
 // Check the entire conservative swimming volume, including the tail during a turn.
 // Unloaded chunks read as air, so swimmers cannot cross a missing chunk or a bank.
-fn fits(world: &World, spec: &MobSpec, x: f32, y: f32, z: f32) -> bool {
+pub(super) fn fits(world: &World, spec: &MobSpec, x: f32, y: f32, z: f32) -> bool {
     // Turtles can fold their flippers to navigate a one-block channel.
     let r = if spec.kind == MobKind::SeaTurtle {
-        0.44
+        (spec.width * 0.5).min(0.44)
     } else {
         spec.width * 0.5
     };
@@ -150,6 +150,34 @@ fn fits(world: &World, spec: &MobSpec, x: f32, y: f32, z: f32) -> bool {
         }
     }
     true
+}
+
+pub(super) fn fit_adult(m: &mut Mob, world: &World, adult: &MobSpec) -> bool {
+    if fits(world, adult, m.x, m.y, m.z) {
+        return true;
+    }
+    // A fish in a one-block pond may swim along the wall indefinitely.
+    // Centre it in that same water cell when it outgrows the space at the edge.
+    if matches!(m.kind, MobKind::Fish(_)) {
+        let x = m.x.floor() + 0.5;
+        let z = m.z.floor() + 0.5;
+        let y = m.y.floor() + (fluid_top_height(block::WATER, 0, false) - adult.height) * 0.5;
+        if fits(world, adult, x, y, z) {
+            (m.x, m.y, m.z) = (x, y, z);
+            return true;
+        }
+    }
+    false
+}
+
+fn suitable_depth(kind: MobKind, depth: i32) -> bool {
+    match kind {
+        MobKind::Whale => depth >= 14,
+        MobKind::SeaTurtle => (2..=13).contains(&depth),
+        MobKind::Dolphin => depth >= 5,
+        MobKind::Squid => depth >= 4,
+        _ => true,
+    }
 }
 
 impl MobManager {
@@ -174,7 +202,7 @@ impl MobManager {
         let mut count = self
             .mobs
             .iter()
-            .filter(|m| m.kind.is_aquatic() && !m.swim.kept)
+            .filter(|m| m.kind.is_aquatic() && !m.kept)
             .count();
         let mut schools = 0;
         for _ in 0..groups * 8 {
@@ -201,17 +229,25 @@ impl MobManager {
                 WaterBody::Fresh if pool && roll < 0.40 => MobKind::Frog,
                 WaterBody::Fresh if pool => MobKind::Tadpole,
                 WaterBody::Marine
-                    if depth >= 14
+                    if suitable_depth(MobKind::Whale, depth)
                         && roll < 0.10
                         && !self.mobs.iter().any(|m| m.kind == MobKind::Whale) =>
                 {
                     MobKind::Whale
                 }
-                WaterBody::Marine if warm && (2..=13).contains(&depth) && roll < 0.18 => {
+                WaterBody::Marine
+                    if warm && suitable_depth(MobKind::SeaTurtle, depth) && roll < 0.18 =>
+                {
                     MobKind::SeaTurtle
                 }
-                WaterBody::Marine if warm && depth >= 5 && roll < 0.30 => MobKind::Dolphin,
-                WaterBody::Marine if depth >= 4 && roll < 0.42 => MobKind::Squid,
+                WaterBody::Marine
+                    if warm && suitable_depth(MobKind::Dolphin, depth) && roll < 0.30 =>
+                {
+                    MobKind::Dolphin
+                }
+                WaterBody::Marine if suitable_depth(MobKind::Squid, depth) && roll < 0.42 => {
+                    MobKind::Squid
+                }
                 _ => MobKind::Fish(
                     FishSpecies::native(body, col.climate)[(self.rand_f32() * 2.) as usize],
                 ),
@@ -227,50 +263,92 @@ impl MobManager {
                 _ => lo + self.rand_f32() * (hi - lo),
             };
             let y = preferred.clamp(lo, hi);
+            // A pair replaces a normal spawn event, including a fish school.
+            // Wild tadpole groups are already juveniles and stay together.
+            let partner = if kind == MobKind::Tadpole {
+                None
+            } else {
+                self.roll_partner(cap - count)
+            };
             let members = match kind {
+                _ if partner.is_some() => 2,
                 MobKind::Fish(_) => 3 + (self.rand_f32() * 3.) as usize,
                 MobKind::Tadpole => 3,
                 _ => 1,
             };
             let before = count;
-            for &(dx, dz) in [(0, 0), (1, 1), (-1, -1), (0, 2), (-2, 0)]
-                .iter()
-                .take(members.min(cap - count))
-            {
+            let offsets = if partner.is_some() {
+                // Allow room for both turning circles, even for a pair of whales.
+                let d = spec.width.ceil() as i32;
+                [(0, 0), (d, 0), (-d, 0), (0, d), (0, -d)]
+            } else {
+                [(0, 0), (1, 1), (-1, -1), (0, 2), (-2, 0)]
+            };
+            let attempts = if partner.is_some() {
+                offsets.len()
+            } else {
+                members.min(cap - count)
+            };
+            for (dx, dz) in offsets.into_iter().take(attempts) {
+                if count >= cap || count - before >= members {
+                    break;
+                }
                 let (i, k) = (x + dx, z + dz);
-                if dx != 0 || dz != 0 {
+                let neighbor = if dx != 0 || dz != 0 {
+                    if partner.is_some() && count == before {
+                        break; // The adult could not spawn. Never leave a lone juvenile.
+                    }
                     let neighbor = world.terrain.column_at(i, k);
                     if neighbor.water_body() != Some(body)
                         || neighbor.climate != col.climate
                         || neighbor.is_swamp_pool() != pool
+                        || !suitable_depth(kind, neighbor.under_water_depth)
                     {
                         continue;
                     }
+                    neighbor
+                } else {
+                    col
+                };
+                let juvenile = kind == MobKind::Tadpole
+                    || (count > before && partner == Some(Partner::Juvenile));
+                let member = kind.stage_spec(juvenile);
+                let (bottom, top) = neighbor.water_bounds();
+                let lo = bottom as f32 + 0.12;
+                let hi = top as f32 + 0.77 - member.height;
+                if hi < lo
+                    || !is_water(world.get_block(i, top, k))
+                    || world.get_meta(i, top, k) != 0
+                {
+                    continue;
                 }
                 let (fx, fz) = (i as f32 + 0.5, k as f32 + 0.5);
                 let fy = (y + self.rand_f32() * 0.48 - 0.24).clamp(lo, hi);
-                if depth == 1
-                    && (world.get_meta(i, top, k) != 0
-                        || (pool && crate::blocks::block_def(world.get_block(i, top + 1, k)).solid)
+                if partner.is_some()
+                    && count > before
+                    && self.mobs.iter().any(|m| {
+                        let other = m.spec();
+                        m.y < fy + member.height
+                            && fy < m.y + other.height
+                            && (m.x - fx).hypot(m.z - fz) < (member.width + other.width) * 0.5
+                    })
+                {
+                    continue;
+                }
+                if neighbor.under_water_depth == 1
+                    && ((pool && crate::blocks::block_def(world.get_block(i, top + 1, k)).solid)
                         || self.mobs.iter().any(|m| (m.x - fx).hypot(m.z - fz) < 0.6))
                 {
                     continue;
                 }
-                if !fits(world, &spec, fx, fy, fz) {
+                if !fits(world, &member, fx, fy, fz) {
                     continue;
                 }
-                self.spawn_mob(kind, fx, fy, fz);
+                self.spawn_wild(kind, juvenile, fx, fy, fz);
                 let yaw = angle + self.rand_f32() * 0.46;
-                let age = if kind == MobKind::Tadpole {
-                    self.rand_f32() * super::TADPOLE_GROWTH_SECONDS * 0.5
-                } else {
-                    0.
-                };
                 let m = self.mobs.last_mut().unwrap();
                 m.yaw = yaw;
                 m.swim.heading = yaw;
-                // Wild groups contain a mix of ages, so they mature in succession.
-                m.swim.tadpole_age = age;
                 m.egg_timer += (m.id % 8) as f32;
                 count += 1;
             }
@@ -285,8 +363,6 @@ pub(super) struct Swim {
     level: f32,
     beach: Option<Beach>,
     residual: [f32; 2],
-    tadpole_age: f32,
-    pub(super) kept: bool,
 }
 
 impl Swim {
@@ -296,8 +372,6 @@ impl Swim {
             level,
             beach: None,
             residual: [0.; 2],
-            tadpole_age: 0.,
-            kept: false,
         }
     }
 
@@ -320,14 +394,17 @@ fn turn(m: &mut Mob, dt: f32) {
 
 /// Returns true on the single frame on which a turtle finishes its nest.
 pub(super) fn update(m: &mut Mob, world: &World, dt: f32, r: f32, yaw: f32) -> bool {
-    if m.kind == MobKind::Tadpole {
-        frog::grow(m, world, dt);
-    }
     if m.kind == MobKind::Frog {
         frog::update(m, world, dt, r, yaw);
         return false;
     }
-    if m.kind == MobKind::SeaTurtle {
+    if m.breeding.waiting() && m.flee_timer <= 0. {
+        (m.vx, m.vy, m.vz) = (0., 0., 0.);
+        m.swim.heading = m.yaw;
+        m.walk_phase += dt * 1.5;
+        return false;
+    }
+    if m.kind == MobKind::SeaTurtle && !m.is_juvenile() {
         m.egg_timer -= dt;
         if m.egg_timer <= 0. && m.swim.beach.is_none() {
             m.egg_timer = 5.;
@@ -337,7 +414,7 @@ pub(super) fn update(m: &mut Mob, world: &World, dt: f32, r: f32, yaw: f32) -> b
             return beach.step(m, world, dt);
         }
     }
-    let spec = spec(m.kind);
+    let spec = m.spec();
     m.ai_timer -= dt;
     if m.ai_timer <= 0. {
         m.ai_timer = 1.2 + r * 2.8;
@@ -374,7 +451,7 @@ pub(super) fn update(m: &mut Mob, world: &World, dt: f32, r: f32, yaw: f32) -> b
             .is_some_and(|body| FishSpecies::native(body, col.climate).contains(&fish))
     };
     if fits(world, &spec, nx, m.y, nz)
-        && !(new_column && !m.swim.kept && matches!(m.kind, MobKind::Fish(f) if !native(f)))
+        && !(new_column && !m.kept && matches!(m.kind, MobKind::Fish(f) if !native(f)))
     {
         m.x = nx;
         m.z = nz;
@@ -409,3 +486,4 @@ mod bucket;
 mod frog;
 use beach::Beach;
 pub use bucket::KeptFish;
+pub(super) use frog::grow as grow_tadpole;

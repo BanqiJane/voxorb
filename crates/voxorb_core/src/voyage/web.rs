@@ -74,6 +74,7 @@ impl From<WebSurface> for SurfaceSave {
                 .collect(),
             boats: raw.boats,
             kept_fish: Vec::new(),
+            kept_animals: Vec::new(),
             shorn_sheep: Vec::new(),
             persistent_leaves: raw.persistent_leaves,
             planted: Vec::new(),

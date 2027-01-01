@@ -1219,7 +1219,18 @@ pub fn raycast_block(
     dir: [f32; 3],
     max_dist: f32,
 ) -> Option<RayHit> {
-    raycast(world, origin, dir, max_dist, false)
+    raycast(world, origin, dir, max_dist, RayTarget::Block)
+}
+
+/// Check line of sight to an animal even when it is standing in tall grass
+/// or swimming among water plants.
+pub fn raycast_solid(
+    world: &World,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    max_dist: f32,
+) -> Option<RayHit> {
+    raycast(world, origin, dir, max_dist, RayTarget::Solid)
 }
 
 /// Return the nearest source cell, looking through falling/flowing liquid but
@@ -1230,7 +1241,14 @@ pub fn raycast_source(
     dir: [f32; 3],
     max_dist: f32,
 ) -> Option<RayHit> {
-    raycast(world, origin, dir, max_dist, true)
+    raycast(world, origin, dir, max_dist, RayTarget::Source)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RayTarget {
+    Block,
+    Solid,
+    Source,
 }
 
 fn raycast(
@@ -1238,7 +1256,7 @@ fn raycast(
     origin: [f32; 3],
     dir: [f32; 3],
     max_dist: f32,
-    source: bool,
+    target: RayTarget,
 ) -> Option<RayHit> {
     let mut bx = origin[0].floor() as i32;
     let mut by = origin[1].floor() as i32;
@@ -1312,18 +1330,23 @@ fn raycast(
         } else {
             id
         };
-        let id = if source && crate::block_ids::waterlogged(id) {
+        let id = if target == RayTarget::Source && crate::block_ids::waterlogged(id) {
             block::WATER
         } else {
             id
         };
         let liquid = matches!(id, block::WATER | block::LAVA);
-        if source && !liquid && !is_water_replaceable(id) {
-            return None;
-        }
-        if (source && liquid && world.get_meta(bx, by, bz) & 15 == 0)
-            || (!source && id != block::AIR && !liquid)
-        {
+        let hit = match target {
+            RayTarget::Block => id != block::AIR && !liquid,
+            RayTarget::Solid => block_def(id).solid,
+            RayTarget::Source => {
+                if !liquid && !is_water_replaceable(id) {
+                    return None;
+                }
+                liquid && world.get_meta(bx, by, bz) & 15 == 0
+            }
+        };
+        if hit {
             return Some(RayHit {
                 bx,
                 by,

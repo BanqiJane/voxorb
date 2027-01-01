@@ -20,6 +20,7 @@ pub struct EntityRenderPlugin;
 
 mod aquatic;
 mod boat_mesh;
+mod breeding;
 mod farm;
 mod outfit;
 mod preview;
@@ -37,6 +38,7 @@ impl Plugin for EntityRenderPlugin {
                 Update,
                 (
                     sync_mob_models.in_set(crate::SceneSync),
+                    breeding::sync_hearts.after(crate::SceneSync),
                     sync_boat_models.in_set(crate::SceneSync),
                     sync_drop_models,
                     sync_player_model.in_set(crate::SceneSync),
@@ -47,10 +49,12 @@ impl Plugin for EntityRenderPlugin {
 
 #[derive(Resource)]
 struct EntityRenderAssets {
+    heart: Handle<Mesh>,
+    heart_material: Handle<StandardMaterial>,
     hull: Handle<Mesh>,
     oars: [Handle<Mesh>; 2],
     boat_material: Handle<StandardMaterial>,
-    farm: [(MobKind, farm::Model); 4],
+    farm: HashMap<(MobKind, bool), farm::Model>,
     aquatic: HashMap<MobKind, aquatic::Model>,
     cloth: Handle<StandardMaterial>,
     cube: Handle<Mesh>,
@@ -64,6 +68,7 @@ struct EntityRenderAssets {
 enum FaceKey {
     Duck,
     Goose,
+    Chick,
     Zombie,
 }
 
@@ -110,6 +115,13 @@ fn build_face_image(key: FaceKey) -> Image {
     };
 
     match key {
+        FaceKey::Chick => {
+            fill(0, 0, 16, 16, hex_rgb(0xffe598));
+            for x in [2, 12] {
+                fill(x, 5, 2, 3, hex_rgb(0x362722));
+                fill(x, 5, 1, 1, [255, 255, 255]);
+            }
+        }
         FaceKey::Duck => {
             fill(0, 0, 16, 16, hex_rgb(0x246b47));
             fill(2, 5, 1, 1, hex_rgb(0xe8f4ec));
@@ -169,7 +181,12 @@ fn setup_entity_render_assets(
     });
 
     let mut face_mats = HashMap::new();
-    for key in [FaceKey::Duck, FaceKey::Goose, FaceKey::Zombie] {
+    for key in [
+        FaceKey::Duck,
+        FaceKey::Goose,
+        FaceKey::Chick,
+        FaceKey::Zombie,
+    ] {
         let img = images.add(build_face_image(key));
         let mat = materials.add(StandardMaterial {
             base_color_texture: Some(img),
@@ -181,6 +198,11 @@ fn setup_entity_render_assets(
     }
 
     commands.insert_resource(EntityRenderAssets {
+        heart: meshes.add(breeding::heart()),
+        heart_material: materials.add(StandardMaterial {
+            unlit: true,
+            ..default()
+        }),
         farm: farm::models(&mut meshes),
         aquatic: aquatic::models(&mut meshes),
         cloth: materials.add(StandardMaterial {
@@ -221,9 +243,34 @@ struct MobRig {
     flap_phase: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MobLook {
+    kind: MobKind,
+    juvenile: bool,
+    shorn: bool,
+}
+
+impl MobLook {
+    fn passenger(who: Passenger) -> Option<Self> {
+        match who {
+            Passenger::Companion => None,
+            Passenger::Animal {
+                kind,
+                juvenile_age,
+                wool_ready_at,
+                ..
+            } => Some(Self {
+                kind,
+                juvenile: juvenile_age.is_some(),
+                shorn: wool_ready_at.is_some(),
+            }),
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 struct MobModelStore {
-    rigs: HashMap<u64, (MobKind, MobRig)>,
+    rigs: HashMap<u64, (MobLook, MobRig)>,
 }
 
 fn spawn_box_child(
@@ -286,14 +333,19 @@ fn spawn_mob_rig(
     commands: &mut Commands,
     assets: &mut EntityRenderAssets,
     materials: &mut Assets<StandardMaterial>,
-    kind: MobKind,
-    shorn: bool,
+    look: MobLook,
     pos: Vec3,
     yaw: f32,
 ) -> MobRig {
+    let MobLook {
+        kind,
+        juvenile,
+        shorn,
+    } = look;
     let root = commands
         .spawn((
             Transform::from_translation(pos)
+                .with_scale(Vec3::splat(kind.model_scale(juvenile)))
                 .with_rotation(Quat::from_rotation_y(yaw + std::f32::consts::PI)),
             Visibility::default(),
         ))
@@ -379,9 +431,18 @@ fn spawn_mob_rig(
             }
         }
         MobKind::Duck => {
-            let body_m = assets.color_mat(materials, hex_rgb(0x8a6445));
-            let head_m = assets.color_mat(materials, hex_rgb(0x246b47));
-            let wing_m = assets.color_mat(materials, hex_rgb(0x6f4e34));
+            let body_m = assets.color_mat(
+                materials,
+                hex_rgb(if juvenile { 0xffda73 } else { 0x8a6445 }),
+            );
+            let head_m = assets.color_mat(
+                materials,
+                hex_rgb(if juvenile { 0xffe598 } else { 0x246b47 }),
+            );
+            let wing_m = assets.color_mat(
+                materials,
+                hex_rgb(if juvenile { 0xdba24d } else { 0x6f4e34 }),
+            );
             let leg_m = assets.color_mat(materials, hex_rgb(0xe37f24));
             let beak_m = assets.color_mat(materials, hex_rgb(0xe8aa25));
             let ring_m = assets.color_mat(materials, hex_rgb(0xf4f2ec));
@@ -418,7 +479,11 @@ fn spawn_mob_rig(
                 root,
                 assets,
                 head_m,
-                FaceKey::Duck,
+                if juvenile {
+                    FaceKey::Chick
+                } else {
+                    FaceKey::Duck
+                },
                 ([0.25, 0.24, 0.24], [0.0, 0.57, 0.21]),
                 &mut parts,
             );
@@ -480,9 +545,18 @@ fn spawn_mob_rig(
             }
         }
         MobKind::Goose => {
-            let body_m = assets.color_mat(materials, hex_rgb(0xfbfaf6));
-            let head_m = assets.color_mat(materials, hex_rgb(0xfbfaf6));
-            let wing_m = assets.color_mat(materials, hex_rgb(0xebe9e1));
+            let body_m = assets.color_mat(
+                materials,
+                hex_rgb(if juvenile { 0xffedb0 } else { 0xfbfaf6 }),
+            );
+            let head_m = assets.color_mat(
+                materials,
+                hex_rgb(if juvenile { 0xffe598 } else { 0xfbfaf6 }),
+            );
+            let wing_m = assets.color_mat(
+                materials,
+                hex_rgb(if juvenile { 0xcab881 } else { 0xebe9e1 }),
+            );
             let leg_m = assets.color_mat(materials, hex_rgb(0xe8751a));
             let beak_m = assets.color_mat(materials, hex_rgb(0xf07f1c));
             let knob_m = assets.color_mat(materials, hex_rgb(0xd95614));
@@ -519,7 +593,11 @@ fn spawn_mob_rig(
                 root,
                 assets,
                 head_m,
-                FaceKey::Goose,
+                if juvenile {
+                    FaceKey::Chick
+                } else {
+                    FaceKey::Goose
+                },
                 ([0.24, 0.22, 0.24], [0.0, 0.87, 0.23]),
                 &mut parts,
             );
@@ -532,15 +610,17 @@ fn spawn_mob_rig(
                 Quat::IDENTITY,
                 &mut parts,
             );
-            spawn_box_child(
-                commands,
-                root,
-                &cube,
-                knob_m,
-                ([0.10, 0.09, 0.08], [0.0, 0.91, 0.36]),
-                Quat::IDENTITY,
-                &mut parts,
-            );
+            if !juvenile {
+                spawn_box_child(
+                    commands,
+                    root,
+                    &cube,
+                    knob_m,
+                    ([0.10, 0.09, 0.08], [0.0, 0.91, 0.36]),
+                    Quat::IDENTITY,
+                    &mut parts,
+                );
+            }
 
             for sx in [-1.0_f32, 1.0] {
                 let wing_pivot = commands
@@ -590,8 +670,11 @@ fn spawn_mob_rig(
             }
         }
         MobKind::Chicken | MobKind::Pig | MobKind::Sheep | MobKind::Cow => {
-            let (_, model) = assets.farm.iter().find(|(k, _)| *k == kind).unwrap();
-            return model.spawn(commands, root, &assets.cloth, shorn);
+            let model = assets
+                .farm
+                .get(&(kind, juvenile))
+                .unwrap_or(&assets.farm[&(kind, false)]);
+            return model.spawn(commands, root, &assets.cloth, shorn, juvenile);
         }
     }
 
@@ -634,26 +717,23 @@ fn sync_mob_models(
             continue;
         }
         alive_ids.insert(m.id);
-        // A planet change starts a new ID sequence.
-        if store.rigs.get(&m.id).is_some_and(|(kind, rig)| {
-            *kind != m.kind
-                || rig
-                    .farm
-                    .as_ref()
-                    .is_some_and(|joints| joints.shorn != m.wool_ready_at.is_some())
-        }) {
+        let look = MobLook {
+            kind: m.kind,
+            juvenile: m.is_juvenile(),
+            shorn: m.wool_ready_at.is_some(),
+        };
+        if store.rigs.get(&m.id).is_some_and(|(old, _)| *old != look) {
             let (_, old) = store.rigs.remove(&m.id).unwrap();
             commands.entity(old.root).despawn_recursive();
         }
         let (_, rig) = store.rigs.entry(m.id).or_insert_with(|| {
             (
-                m.kind,
+                look,
                 spawn_mob_rig(
                     &mut commands,
                     &mut assets,
                     &mut materials,
-                    m.kind,
-                    m.wool_ready_at.is_some(),
+                    look,
                     Vec3::new(m.x, m.y, m.z),
                     m.yaw,
                 ),
@@ -664,6 +744,10 @@ fn sync_mob_models(
         if let Ok(mut tf) = tf_q.get_mut(rig.root) {
             tf.translation = Vec3::new(m.x, m.y, m.z);
             tf.rotation = Quat::from_rotation_y(m.yaw + std::f32::consts::PI);
+            if rig.farm.is_none() {
+                let dip = if m.kind.is_aquatic() { 0.14 } else { 0.42 };
+                tf.rotation *= Quat::from_rotation_x(dip * m.bite_pose());
+            }
         }
 
         if m.kind.is_aquatic() {
@@ -813,19 +897,14 @@ fn spawn_passenger(
             );
             (sailor.root, Some(sailor.head))
         }
-        Passenger::Animal {
-            kind,
-            wool_ready_at,
-            ..
-        } => {
+        Passenger::Animal { kind, .. } => {
             let pos = Vec3::new(0., 0.097, PASSENGER_Z);
             // Face the stern to leave the rower's shoulders clear.
             let rig = spawn_mob_rig(
                 commands,
                 assets,
                 materials,
-                kind,
-                wool_ready_at.is_some(),
+                MobLook::passenger(passenger).unwrap(),
                 pos,
                 std::f32::consts::PI,
             );
@@ -894,7 +973,10 @@ fn sync_boat_models(
                 .push(spawn_boat_mesh(&mut commands, &assets, pose, oars));
         }
         let rig = &mut store.rigs[i];
-        if rig.passenger.as_ref().map(|p| p.who) != boat.passenger {
+        // Age changes every frame, but only maturity requires a new rig.
+        if rig.passenger.as_ref().map(|p| MobLook::passenger(p.who))
+            != boat.passenger.map(MobLook::passenger)
+        {
             if let Some(old) = rig.passenger.take() {
                 commands.entity(old.root).despawn_recursive();
             }

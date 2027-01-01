@@ -10,7 +10,7 @@ use voxorb_core::block_ids::{block, item};
 use voxorb_core::blocks::{block_def, item_def, ItemStack, ShapeKind};
 use voxorb_core::boats::Boat;
 use voxorb_core::eclipse::Vec3d;
-use voxorb_core::mobs::FishSpecies;
+use voxorb_core::mobs::{FeedResult, FishSpecies};
 use voxorb_core::orbits::{
     body_orientation, body_spin_axis, rotate_around, rotation_angular_speed, solar_day_period,
 };
@@ -589,15 +589,19 @@ pub(crate) fn step_simulation_and_interactions(
         let s = &mut *session;
         s.mobs.regrow_wool(s.simulation_seconds);
         for boat in &mut s.boats {
-            if let Some(voxorb_core::boats::Passenger::Animal { wool_ready_at, .. }) =
-                &mut boat.passenger
-            {
-                if wool_ready_at.is_some_and(|end| s.simulation_seconds >= end) {
-                    *wool_ready_at = None;
-                }
+            if let Some(passenger) = &mut boat.passenger {
+                passenger.update(s.simulation_seconds, dt);
             }
         }
-        s.mobs.update(&s.world, &mut s.player, is_night, dt)
+        let drops = s.mobs.update(&s.world, &mut s.player, is_night, dt);
+        if let Some(name) = s.mobs.newborn {
+            ui.status_toast = Some((format!("繁殖成功，{name}出生了！"), 2.5));
+        }
+        // 100 world ticks = 5 seconds. Pausing the game also pauses grazing.
+        if current_tick / 100 != previous_tick / 100 {
+            s.mobs.graze(&mut s.world, &s.player);
+        }
+        drops
     };
     for (x, y, z, id, cnt) in mob_drops {
         session.drops.spawn_drop(x, y, z, id, cnt);
@@ -640,11 +644,14 @@ pub(crate) fn step_simulation_and_interactions(
     if mouse_btn.just_pressed(MouseButton::Left) {
         if let Some(midx) = session.mobs.raycast(eye, dir, 4.2) {
             session.player.cancel_mining();
-            let dmg = session.player.inventory.slots[session.player.selected_slot]
-                .as_ref()
-                .and_then(|s| item_def(s.id))
-                .map(|d| if d.damage > 0 { d.damage as i32 } else { 3 })
-                .unwrap_or(3);
+            let held = session.player.inventory.slots[session.player.selected_slot].as_ref();
+            let dmg = if held.is_none() && !session.mobs.mobs[midx].spec().hostile {
+                1
+            } else {
+                held.and_then(|s| item_def(s.id))
+                    .filter(|d| d.damage > 0)
+                    .map_or(3, |d| d.damage as i32)
+            };
             let px = session.player.x;
             let pz = session.player.z;
             if session.mobs.mobs[midx].hurt(dmg, px, pz) {
@@ -705,6 +712,24 @@ pub(crate) fn step_simulation_and_interactions(
         let held = session.player.inventory.slots[session.player.selected_slot]
             .as_ref()
             .map(|s| s.id);
+        if !sneak {
+            let s = &mut *session;
+            if let Some(result) = s.mobs.try_feed(&s.world, &mut s.player, eye, dir) {
+                let message = match result {
+                    FeedResult::Fed => "喂食成功".to_owned(),
+                    FeedResult::Grew => "喂食成功，幼体长大了！".to_owned(),
+                    FeedResult::AlreadyFed => "已经喂过了，未消耗食物".to_owned(),
+                    FeedResult::Cooldown(seconds) => {
+                        format!("繁殖冷却还剩 {seconds} 秒，未消耗食物")
+                    }
+                    FeedResult::WrongFood(id) => {
+                        format!("这只动物吃{}，未消耗物品", block_def(id).name)
+                    }
+                };
+                ui.status_toast = Some((message, 1.5));
+                return;
+            }
+        }
         if !sneak && shear_sheep(&mut session, eye, dir) {
             ui.status_toast = Some(("剪毛成功 · 3 个当地太阳日后长回".into(), 2.));
             return;
@@ -735,13 +760,15 @@ pub(crate) fn step_simulation_and_interactions(
         }
         if held == Some(item::IRON_BUCKET_WATER) && !sneak {
             let s = &mut *session;
-            if let Some(fish) = s.mobs.catch_fish(&s.world, eye, dir) {
-                s.player.inventory.slots[s.player.selected_slot] =
-                    Some(ItemStack::new(fish.bucket(), 1, None));
+            if let Some(bucket) = s.mobs.catch_fish_bucket(&s.world, eye, dir) {
+                s.player.inventory.slots[s.player.selected_slot] = Some(bucket);
                 return;
             }
         }
-        let fish = held.and_then(FishSpecies::from_bucket);
+        let fish = session.player.inventory.slots[session.player.selected_slot]
+            .as_ref()
+            .filter(|s| FishSpecies::from_bucket(s.id).is_some())
+            .cloned();
         let floating = held
             .and_then(|id| u8::try_from(id).ok())
             .is_some_and(voxorb_core::block_ids::is_floating_plant);
@@ -755,9 +782,9 @@ pub(crate) fn step_simulation_and_interactions(
                 return;
             };
             let (x, y, z) = (source.bx, source.by, source.bz);
-            if let Some(species) = fish {
+            if let Some(bucket) = fish {
                 let s = &mut *session;
-                if s.mobs.release_fish(&s.world, species, (x, y, z)) {
+                if s.mobs.release_fish_bucket(&s.world, &bucket, (x, y, z)) {
                     s.player.inventory.slots[s.player.selected_slot] =
                         Some(ItemStack::new(item::IRON_BUCKET_WATER, 1, None));
                 } else {

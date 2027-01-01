@@ -40,7 +40,12 @@ fn normalized(stack: &ItemStack) -> Option<ItemStack> {
     {
         return None;
     }
-    Some(ItemStack::new(stack.id, stack.count, stack.dur))
+    let mut normalized = ItemStack::new(stack.id, stack.count, stack.dur);
+    if crate::mobs::FishSpecies::from_bucket(stack.id).is_some() {
+        normalized.fish_age_ms = stack.fish_age_ms;
+        normalized.fish_cooldown_ms = stack.fish_cooldown_ms;
+    }
+    Some(normalized)
 }
 
 impl TravelerSave {
@@ -130,6 +135,7 @@ impl SurfaceSave {
             growing: world.growing.iter().map(|(&p, &tree)| (p, tree)).collect(),
             boats: boats.to_vec(),
             kept_fish: Vec::new(),
+            kept_animals: Vec::new(),
             shorn_sheep: Vec::new(),
             map_marker: world.map_marker,
             player: Some(SurfacePlayerPose {
