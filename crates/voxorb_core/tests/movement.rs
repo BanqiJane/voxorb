@@ -33,6 +33,56 @@ fn advance(world: &World, mut p: PlayerState, input: MoveInput, hz: u32) -> (Pla
 }
 
 #[test]
+fn leaving_spectator_restores_gravity_and_walking_without_starting_a_shuttle() {
+    let (world, mut p) = track();
+    p.set_mode(p.mode.next());
+    p.set_mode(p.mode.next());
+    assert_eq!(p.mode, GameMode::Spectator);
+    p.step_physics(
+        &world,
+        MoveInput {
+            forward: 1.,
+            jump: true,
+            ..Default::default()
+        },
+        0.1,
+    );
+    assert!(p.flying && p.vy > 0. && p.vz < 0.);
+    let (height, z) = (p.y, p.z);
+    p.set_mode(p.mode.next());
+    assert_eq!(p.mode, GameMode::Survival);
+    assert!(!p.flying && !p.auto_land && !p.in_shuttle());
+    p.step_physics(&world, MoveInput::default(), 1. / 60.);
+    assert!(p.y < height && p.vy < 0.);
+    assert_eq!(p.z, z);
+    let (mut p, _) = advance(&world, p, MoveInput::default(), 60);
+    assert!(p.on_ground);
+    p.step_physics(
+        &world,
+        MoveInput {
+            forward: 1.,
+            ..Default::default()
+        },
+        0.1,
+    );
+    assert!(p.on_ground && p.z < z && p.vz.abs() <= WALK_SPEED);
+}
+
+#[test]
+fn creative_flight_is_distinct_from_a_deliberately_started_survival_shuttle() {
+    let (_, mut p) = track();
+    p.set_mode(GameMode::Creative);
+    p.toggle_flight_or_shuttle();
+    p.set_mode(GameMode::Survival);
+    assert!(!p.flying);
+    p.toggle_flight_or_shuttle();
+    assert!(p.in_shuttle() && !p.auto_land);
+    p.toggle_flight_or_shuttle();
+    p.set_mode(GameMode::Survival);
+    assert!(p.in_shuttle() && p.auto_land);
+}
+
+#[test]
 fn sprint_requires_forward_motion_and_normalizes_diagonals() {
     let (world, p) = track();
     for (forward, strafe, sprint, speed) in [

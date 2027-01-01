@@ -316,14 +316,22 @@ impl PlayerState {
     }
 
     pub fn set_mode(&mut self, mode: GameMode) {
+        if self.mode == mode {
+            return;
+        }
         self.cancel_mining();
         self.mode = mode;
+        self.auto_land = false;
         if mode == GameMode::Spectator {
             self.restore_stance(Stance::Standing);
             self.flying = true;
-            self.auto_land = false;
-        } else if mode == GameMode::Survival && !self.flying {
-            self.auto_land = false;
+            self.on_ground = false;
+        } else if mode == GameMode::Survival && self.flying {
+            // Free flight is not a survival shuttle. Resume gravity from rest.
+            self.flying = false;
+            self.on_ground = false;
+            [self.vx, self.vy, self.vz] = [0.; 3];
+            self.roll = 0.;
         }
     }
 

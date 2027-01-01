@@ -307,6 +307,7 @@ fn handle_shortcuts_and_cursor(
 
 pub fn return_craft_and_cursor(session: &mut GameSession, ui: &mut UiState) {
     ui.stack_dialog = None;
+    ui.craft_drag = None;
     for st in ui
         .held_cursor
         .take()

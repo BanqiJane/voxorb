@@ -11,7 +11,7 @@ pub(crate) mod wardrobe;
 pub(crate) use wardrobe::{DressingRoom, TryPose};
 mod world_map;
 use equipment::draw_item_badge;
-pub(crate) use stacks::StackDialog;
+pub(crate) use stacks::{CraftDrag, StackDialog};
 use stacks::{Slot, Slots};
 
 pub(crate) use pause::draw_pause_menu;
@@ -918,27 +918,12 @@ fn draw_inventory_modal(
                                         "成功率见配方。按住 Shift 可连续碾磨背包中的同种原料。",
                                     );
                                 } else if station == Station::Cutter {
-                                    u.small("3×3 切割台 · 点击右侧配方自动摆放原料");
+                                    u.small("3×3 切割台 · 按住右键划过，每格放 1 个 · 点配方自动摆放");
                                 } else {
-                                    u.small(format!("{grid_n}×{grid_n} 合成栏"));
+                                    u.small(format!("{grid_n}×{grid_n} 合成栏 · 按住右键划过，每格放 1 个"));
                                 }
                                 u.horizontal(|u| {
-                                    u.vertical(|u| {
-                                        for r in 0..grid_n {
-                                            u.horizontal(|u| {
-                                                for c in 0..grid_n {
-                                                    let idx = r * 3 + c;
-                                                    slots.draw(
-                                                        u,
-                                                        session,
-                                                        ui,
-                                                        Slot::Craft(idx),
-                                                        slot_sz,
-                                                    );
-                                                }
-                                            });
-                                        }
-                                    });
+                                    slots.draw_craft_grid(u, session, ui, grid_n, slot_sz);
                                     u.add_space(8.0);
                                     u.label(egui::RichText::new("➡").size(20.0));
                                     u.add_space(8.0);

@@ -5,6 +5,7 @@ use bevy_egui::egui::{self, PointerButton};
 use voxorb_core::{
     blocks::{display_name, item_def, ItemStack},
     container::{click_slot, quick_move_to_containers, quick_move_to_inventory},
+    crafting::CraftGrid,
     player::GameMode,
     world::BlockPos,
 };
@@ -236,12 +237,53 @@ impl StackDialog {
     }
 }
 
+pub(crate) struct CraftDrag {
+    last: egui::Pos2,
+    visited: [bool; 9],
+}
+
+impl CraftDrag {
+    fn fill_to(
+        &mut self,
+        pos: egui::Pos2,
+        cells: &[Option<egui::Rect>; 9],
+        grid: &mut CraftGrid,
+        held: &mut Option<ItemStack>,
+    ) {
+        let from = std::mem::replace(&mut self.last, pos);
+        let delta = pos - from;
+        let bounds = egui::Rect::from_two_pos(from, pos);
+        // A fast stroke can cross multiple cells between two pointer events.
+        // Follow the stroke order even when there are too few items for all cells.
+        let mut hits = Vec::new();
+        for (index, cell) in cells.iter().enumerate() {
+            let Some(rect) = cell else { continue };
+            if !self.visited[index]
+                && rect.intersects(bounds)
+                && (from == pos || rect.intersects_ray(from, delta.normalized()))
+            {
+                hits.push(((rect.center() - from).dot(delta), index));
+            }
+        }
+        hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, index) in hits {
+            // An empty-handed right click would take half the target stack.
+            if held.is_none() {
+                break;
+            }
+            self.visited[index] = true;
+            click_slot(&mut grid[index], held, true);
+        }
+    }
+}
+
 // Collect responses before resolving a drag so slot order does not matter.
 #[derive(Default)]
 pub(super) struct Slots {
     drag: Option<Slot>,
     target: Option<Slot>,
     click: Option<(Slot, bool)>,
+    craft_cells: [Option<egui::Rect>; 9],
 }
 
 impl Slots {
@@ -272,6 +314,68 @@ impl Slots {
         resp
     }
 
+    pub(super) fn draw_craft_grid(
+        &mut self,
+        u: &mut egui::Ui,
+        game: &mut GameSession,
+        ui: &mut UiState,
+        grid_n: usize,
+        size: f32,
+    ) {
+        u.vertical(|u| {
+            for row in 0..grid_n {
+                u.horizontal(|u| {
+                    for col in 0..grid_n {
+                        let index = row * 3 + col;
+                        let resp = self.draw(u, game, ui, Slot::Craft(index), size);
+                        self.craft_cells[index] = Some(resp.interact_rect);
+                    }
+                });
+            }
+        });
+    }
+
+    fn fill_craft_grid(&self, input: &egui::InputState, ui: &mut UiState) -> bool {
+        let mut handled = false;
+        for event in &input.events {
+            let (pos, release) = match *event {
+                egui::Event::PointerButton {
+                    button: PointerButton::Secondary,
+                    pos,
+                    pressed,
+                    ..
+                } => {
+                    if pressed {
+                        ui.craft_drag = ui.held_cursor.is_some().then_some(CraftDrag {
+                            last: pos,
+                            visited: [false; 9],
+                        });
+                    }
+                    (pos, !pressed)
+                }
+                egui::Event::PointerMoved(pos) => (pos, false),
+                egui::Event::PointerGone | egui::Event::WindowFocused(false) => {
+                    ui.craft_drag = None;
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Some(drag) = &mut ui.craft_drag {
+                drag.fill_to(
+                    pos,
+                    &self.craft_cells,
+                    &mut ui.craft_grid,
+                    &mut ui.held_cursor,
+                );
+                handled |= drag.visited.contains(&true);
+            }
+            if release {
+                ui.craft_drag = None;
+            }
+        }
+        handled
+    }
+
     pub(super) fn finish(
         self,
         ctx: &egui::Context,
@@ -280,7 +384,14 @@ impl Slots {
         ui: &mut UiState,
     ) {
         if let Some(dialog) = ui.stack_dialog.take() {
+            ui.craft_drag = None;
             dialog.show(ctx, game, ui);
+            return;
+        }
+        if matches!(ui.modal, ActiveModal::Inventory { .. })
+            && ctx.input(|input| self.fill_craft_grid(input, ui))
+        {
+            // The press already placed one item. Do not click again on release.
             return;
         }
         let held = ui.held_cursor.is_some();
@@ -376,7 +487,126 @@ mod tests {
         pos2, Event, Modifiers,
         PointerButton::{Primary, Secondary},
     };
-    use voxorb_core::block_ids::block;
+    use voxorb_core::{block_ids::block, crafting::Station};
+
+    fn right(pos: egui::Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn craft_frame(
+        ctx: &egui::Context,
+        game: &mut GameSession,
+        ui: &mut UiState,
+        events: Vec<Event>,
+    ) -> [egui::Pos2; 9] {
+        let ActiveModal::Inventory { station } = ui.modal else {
+            unreachable!()
+        };
+        let mut centers = [egui::Pos2::ZERO; 9];
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            let mut slots = Slots::default();
+            egui::CentralPanel::default().show(ctx, |u| {
+                slots.draw_craft_grid(u, game, ui, station.grid_size(), 38.);
+            });
+            centers = slots
+                .craft_cells
+                .map(|r| r.map_or(egui::Pos2::ZERO, |r| r.center()));
+            slots.finish(ctx, egui::Rect::EVERYTHING, game, ui);
+        });
+        centers
+    }
+
+    #[test]
+    fn right_drag_places_one_per_visible_input_until_release() {
+        let file = Scratch::new("craft-drag");
+        let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+        let stack = |n| Some(ItemStack::new(block::PLANKS.into(), n, None));
+        let perimeter = &[0, 1, 2, 3, 5, 6, 7, 8][..];
+        for (station, corners, expected) in [
+            (Station::Pocket, [1, 4, 3], &[0, 1, 3, 4][..]),
+            (Station::Workbench, [2, 8, 6], perimeter),
+            (Station::Cutter, [2, 8, 6], perimeter),
+            (Station::Mill, [0, 0, 0], &[0][..]),
+        ] {
+            let ctx = egui::Context::default();
+            let mut ui = UiState {
+                modal: ActiveModal::Inventory { station },
+                held_cursor: stack(12),
+                ..Default::default()
+            };
+            let mut frame = |ui: &mut UiState, events| craft_frame(&ctx, &mut game, ui, events);
+            let cells = frame(&mut ui, vec![]);
+            frame(&mut ui, vec![right(cells[0], true)]);
+            assert_eq!(ui.craft_grid[0], stack(1));
+            frame(&mut ui, vec![Event::PointerMoved(cells[0])]);
+            frame(
+                &mut ui,
+                corners.map(|i| Event::PointerMoved(cells[i])).into(),
+            );
+            frame(&mut ui, vec![right(cells[0], false)]);
+            assert_eq!(ui.held_cursor, stack(12 - expected.len() as u32));
+            for (index, cell) in ui.craft_grid.iter().enumerate() {
+                assert_eq!(
+                    *cell,
+                    if expected.contains(&index) {
+                        stack(1)
+                    } else {
+                        None
+                    }
+                );
+            }
+            frame(&mut ui, vec![right(cells[0], true), right(cells[0], false)]);
+            assert_eq!(ui.craft_grid[0], stack(2));
+            assert!(ui.craft_drag.is_none());
+        }
+    }
+
+    #[test]
+    fn fast_right_drag_skips_blocked_slots_and_runs_out_in_pointer_order() {
+        let file = Scratch::new("craft-drag-order");
+        let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+        let ctx = egui::Context::default();
+        let stack = |n| Some(ItemStack::new(block::STONE.into(), n, None));
+        let mut ui = UiState {
+            modal: ActiveModal::Inventory {
+                station: Station::Workbench,
+            },
+            held_cursor: stack(4),
+            ..Default::default()
+        };
+        let dirt = Some(ItemStack::new(block::DIRT.into(), 2, None));
+        ui.craft_grid[0] = stack(64);
+        ui.craft_grid[1] = dirt.clone();
+        ui.craft_grid[2] = stack(63);
+        ui.craft_grid[6] = stack(5);
+        let mut frame = |ui: &mut UiState, events| craft_frame(&ctx, &mut game, ui, events);
+        let cells = frame(&mut ui, vec![]);
+        frame(
+            &mut ui,
+            vec![right(cells[0], true), Event::PointerMoved(cells[2])],
+        );
+        assert_eq!(ui.held_cursor, stack(3));
+        assert_eq!(ui.craft_grid[..3], [stack(64), dirt, stack(64)]);
+        frame(
+            &mut ui,
+            vec![Event::PointerMoved(cells[8]), right(cells[6], false)],
+        );
+        assert_eq!(ui.held_cursor, None);
+        assert_eq!(ui.craft_grid[5..], [stack(1), stack(5), stack(1), stack(1)]);
+        frame(&mut ui, vec![right(cells[6], true)]);
+        frame(&mut ui, vec![right(cells[6], false)]);
+        assert_eq!(ui.held_cursor, stack(3));
+        assert_eq!(ui.craft_grid[6], stack(2));
+    }
 
     #[test]
     fn drag_split_cancel_and_confirm_conserve_the_stack() {

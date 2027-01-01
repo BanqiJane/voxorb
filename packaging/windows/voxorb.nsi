@@ -12,6 +12,7 @@ SetCompressor /SOLID lzma
 Name "${APP}"
 OutFile "..\..\target\dist\Voxorb-${VERSION}-Windows-x64-Setup.exe"
 InstallDir "$LOCALAPPDATA\Voxorb"
+InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${APP}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
@@ -21,8 +22,11 @@ VIAddVersionKey "LegalCopyright" "Voxorb contributors (GPL-3.0-only)"
 
 !define MUI_ICON "voxorb.ico"
 !define MUI_WELCOMEPAGE_TITLE "安装 ${APP} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "游戏将安装到当前用户的本地目录，并在桌面和开始菜单创建快捷方式。$\r$\n$\r$\n更新前请先退出游戏。升级和卸载都会保留存档。$\r$\n$\r$\n请使用支持 Vulkan 或 DirectX 12 的显卡驱动。"
+!define MUI_WELCOMEPAGE_TEXT "下一步可以选择游戏的安装位置。安装程序会为当前用户创建桌面和开始菜单快捷方式。$\r$\n$\r$\n更新前请先退出游戏。升级和卸载都会保留存档。$\r$\n$\r$\n请使用支持 Vulkan 或 DirectX 12 的显卡驱动。"
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_DIRECTORYPAGE_TEXT_TOP "点击“浏览”或直接输入路径，选择当前用户可写的独立文件夹。$\r$\n$\r$\n存档位于安装目录下的 saves 文件夹。升级时请沿用原路径，更换目录不会自动迁移存档。"
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE CheckInstallDir
+!insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\voxorb.exe"
 !define MUI_FINISHPAGE_RUN_PARAMETERS '${SAVE_ARGS}'
@@ -40,7 +44,34 @@ Function .onInit
     ${EndIf}
 FunctionEnd
 
+Function CheckInstallDir
+    ; Allow repairs in the registered folder even if the game executable is missing.
+    ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+    ${If} $0 != $INSTDIR
+    ${AndIfNot} ${FileExists} "$INSTDIR\voxorb.exe"
+        ${If} ${FileExists} "$INSTDIR\Uninstall.exe"
+        ${OrIf} ${FileExists} "$INSTDIR\LICENSE.txt"
+        ${OrIf} ${FileExists} "$INSTDIR\THIRD-PARTY.txt"
+        ${OrIf} ${FileExists} "$INSTDIR\source.zip"
+            MessageBox MB_ICONSTOP "该文件夹中已有同名文件。请为游戏选择单独的文件夹。" /SD IDOK
+            Abort
+        ${EndIf}
+    ${EndIf}
+
+    ClearErrors
+    CreateDirectory "$INSTDIR"
+    GetTempFileName $0 "$INSTDIR"
+    ${If} ${Errors}
+        MessageBox MB_ICONSTOP "无法写入所选文件夹。请选择当前用户有写入权限的位置。" /SD IDOK
+        Abort
+    ${EndIf}
+    Delete "$0"
+FunctionEnd
+
 Section "Voxorb"
+    ${If} ${Silent}
+        Call CheckInstallDir
+    ${EndIf}
     SetOutPath "$INSTDIR"
     File "..\..\target\packaging\voxorb.exe"
     File "/oname=LICENSE.txt" "..\..\LICENSE"
@@ -75,9 +106,13 @@ Section "Uninstall"
         SetErrorLevel 1
         Abort
     ${EndIf}
-    Delete "$SMPROGRAMS\${APP}.lnk"
-    Delete "$DESKTOP\${APP}.lnk"
-    DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    ; A newer installation in another folder may now own these entries.
+    ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+    ${If} $0 == $INSTDIR
+        Delete "$SMPROGRAMS\${APP}.lnk"
+        Delete "$DESKTOP\${APP}.lnk"
+        DeleteRegKey HKCU "${UNINSTALL_KEY}"
+    ${EndIf}
     Delete "$INSTDIR\LICENSE.txt"
     Delete "$INSTDIR\THIRD-PARTY.txt"
     Delete "$INSTDIR\source.zip"
