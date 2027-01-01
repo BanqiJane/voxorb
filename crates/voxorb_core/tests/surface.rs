@@ -23,7 +23,7 @@ fn generated_chunks_apply_pending_edits_once_and_expose_evicted_edges() {
     world.set_block(16, 220, 3, block::TORCH, 0);
     assert!(world.insert_generated_chunk(key, terrain.clone()));
     assert_eq!(world.get_block(16, 220, 3), block::TORCH);
-    assert_eq!(world.get_light(15, 220, 3).1, 13);
+    assert_eq!(world.get_light(15, 220, 3).1, 14);
     world.set_block(16, 220, 3, block::STONE, 0);
     assert!(!world.insert_generated_chunk(key, terrain));
     assert_eq!(world.get_block(16, 220, 3), block::STONE);
@@ -50,7 +50,7 @@ fn mirrored_chunks_use_one_copy_for_collision_lighting_mesh_and_saved_edits() {
     assert_eq!(world.get_meta(1, 230, 512), 0);
     world.set_block(2, 230, 512, block::TORCH, 0);
     world.relight_dirty();
-    assert_eq!(world.get_light(2, 230, 511).1, 13);
+    assert_eq!(world.get_light(2, 230, 511).1, 14);
     let mesh = world.build_chunk_mesh(0, 32, 1.0).unwrap();
     assert!(mesh
         .opaque
@@ -285,6 +285,135 @@ fn torches_keep_flush_supports_and_drop_when_the_panel_opens() {
 }
 
 #[test]
+fn wall_torches_follow_the_clicked_face_even_when_there_is_a_floor() {
+    use voxorb_core::{player::raycast_block, shapes::FACING_DIRS};
+    let mut w = grass_world(vec![block::AIR; CHUNK_VOLUME]);
+    let mut p = PlayerState::new([3.5, 10., 3.5]);
+    p.inventory.slots[0] = Some(ItemStack::new(block::TORCH.into(), 4, None));
+    for (dx, dz) in FACING_DIRS {
+        let (x, z) = (6 + dx, 4 + dz);
+        w.set_block(6, 10, 4, block::STONE, 0);
+        w.set_block(x, 9, z, block::STONE, 0);
+        let hit = RayHit {
+            nx: dx,
+            ny: 0,
+            nz: dz,
+            ..top_hit(block::STONE, 10)
+        };
+        assert!(p.interact_or_place(&mut w, hit, false));
+        let meta = w.get_meta(x, 10, z);
+        assert_ne!(meta, 0);
+        w.set_block(x, 9, z, block::AIR, 0);
+        w.set_block(6, 10, 4, block::GLASS, 0);
+        assert_eq!(w.get_block(x, 10, z), block::TORCH);
+        assert!(w.take_detached().is_empty());
+        w.relight_dirty();
+        assert_eq!(w.get_light(x, 10, z).1, 15);
+        let mesh = w.build_chunk_mesh(0, 0, 0.).unwrap();
+        let &[a, b, c, d] = mesh.cutout.positions.first_chunk().unwrap();
+        let offset = |v: [f32; 3]| (v[0] - 6.5) * dx as f32 + (v[2] - 4.5) * dz as f32;
+        assert!((offset(a).min(offset(b)) - 0.5).abs() < 0.001);
+        assert!(offset(c) > offset(a) && offset(d) > offset(b));
+        let &[base, _, tip, _] = mesh.cutout.positions.last_chunk().unwrap();
+        assert!(tip[1] > base[1] && offset(tip) == offset(base));
+        let aim = |y| {
+            let eye = [6.5 + 2. * dx as f32, y, 4.5 + 2. * dz as f32];
+            raycast_block(&w, eye, [-dx as f32, 0., -dz as f32], 4.)
+                .unwrap()
+                .block_id
+        };
+        assert_eq!(aim(10.5), block::TORCH);
+        assert_eq!(aim(10.1), block::GLASS);
+        w.set_block(x, 9, z, block::STONE, 0);
+        w.set_block(6, 10, 4, block::OAK_SLAB, 0);
+        assert_eq!(w.get_block(x, 10, z), block::AIR);
+        assert_eq!(w.take_detached(), [((x, 10, z), block::TORCH, meta)]);
+        w.relight_dirty();
+        assert_eq!(w.get_light(x, 10, z).1, 0);
+    }
+    assert!(p.inventory.slots[0].is_none());
+}
+
+#[test]
+fn torches_reject_partial_walls_and_undersides_without_using_the_stack() {
+    let mut w = grass_world(vec![block::AIR; CHUNK_VOLUME]);
+    let mut p = PlayerState::new([3.5, 10., 3.5]);
+    p.inventory.slots[0] = Some(ItemStack::new(block::TORCH.into(), 1, None));
+    w.set_block(7, 9, 4, block::STONE, 0);
+    for id in [
+        block::OAK_SLAB,
+        block::SNOW_LAYER,
+        block::CACTUS,
+        block::IRON_BARS,
+        block::WATER,
+    ] {
+        w.set_block(6, 10, 4, id, 0);
+        let hit = RayHit {
+            nx: 1,
+            ny: 0,
+            ..top_hit(id, 10)
+        };
+        assert!(!p.interact_or_place(&mut w, hit, true));
+    }
+    w.set_block(6, 10, 4, block::STONE, 0);
+    w.set_block(6, 8, 4, block::STONE, 0);
+    let hit = RayHit {
+        ny: -1,
+        ..top_hit(block::STONE, 10)
+    };
+    assert!(!p.interact_or_place(&mut w, hit, false));
+    assert_eq!(p.inventory.count_of(block::TORCH.into()), 1);
+}
+
+#[test]
+fn wall_torches_wait_for_their_support_across_a_polar_chunk_boundary() {
+    let terrain = PlanetTerrain::new(
+        7,
+        create_planet(PlanetType::Mineral, Richness::Normal, None),
+        Some(1024),
+    );
+    let mut w = World::new(terrain.clone());
+    let wall = w.chunk_key(0, 31);
+    let torch = w.chunk_key(0, 32);
+    let empty = || vec![block::AIR; CHUNK_VOLUME];
+    w.insert_generated_chunk(wall, empty());
+    w.insert_generated_chunk(torch, empty());
+    let mut p = PlayerState::new([3.5, 10., 510.5]);
+    p.inventory.slots[0] = Some(ItemStack::new(block::TORCH.into(), 1, None));
+    w.set_block(6, 10, 511, block::STONE, 0);
+    let hit = RayHit {
+        bz: 511,
+        ny: 0,
+        nz: 1,
+        ..top_hit(block::STONE, 10)
+    };
+    assert!(p.interact_or_place(&mut w, hit, false));
+    let meta = w.get_meta(6, 10, 512);
+    assert_ne!(meta, w.get_meta(-506, 10, 511));
+    let save = SurfaceSave::capture(&w, &[], &p, 0.);
+    let mut loaded = World::new(terrain);
+    save.restore_world(&mut loaded);
+    loaded.insert_generated_chunk(torch, empty());
+    assert!(loaded.take_detached().is_empty());
+    loaded.insert_generated_chunk(wall, empty());
+    assert_eq!(loaded.get_block(6, 10, 512), block::TORCH);
+    assert_eq!(loaded.get_meta(6, 10, 512), meta);
+    loaded.set_block(6, 10, 511, block::AIR, 0);
+    assert_eq!(loaded.take_detached(), [((6, 10, 512), block::TORCH, meta)]);
+
+    // Remove the wall while the torch is unloaded. On the next visit the
+    // saved torch loads first and must drop exactly once when the wall loads.
+    w.evict_far_chunks(0, 31, 0);
+    w.set_block(6, 10, 511, block::AIR, 0);
+    w.evict_far_chunks(0, 0, 0);
+    w.insert_generated_chunk(torch, empty());
+    assert!(w.take_detached().is_empty());
+    w.insert_generated_chunk(wall, empty());
+    assert_eq!(w.get_block(6, 10, 512), block::AIR);
+    assert_eq!(w.take_detached().len(), 1);
+}
+
+#[test]
 fn unsupported_placement_keeps_stack_and_water_preserves_detached_metadata() {
     let mut w = grass_world(vec![block::AIR; CHUNK_VOLUME]);
     let mut player = PlayerState::new([3.5, 10., 3.5]);
@@ -300,7 +429,6 @@ fn unsupported_placement_keeps_stack_and_water_preserves_detached_metadata() {
     };
     for id in [
         block::TALL_GRASS,
-        block::TORCH,
         block::FLOWER_RED,
         block::SNOW_LAYER,
         block::SIGN,
@@ -408,10 +536,10 @@ fn savanna_grass_only_spreads_from_and_to_exposed_soil() {
 #[test]
 fn grass_can_spread_in_a_torch_lit_tunnel_at_light_level_nine() {
     let mut data = vec![block::STONE; CHUNK_VOLUME];
-    for x in 3..=8 {
+    for x in 2..=8 {
         data[Chunk::idx(x, 11, 8)] = block::AIR;
     }
-    data[Chunk::idx(2, 11, 8)] = block::TORCH;
+    data[Chunk::idx(1, 11, 8)] = block::TORCH;
     data[Chunk::idx(7, 10, 8)] = block::GRASS;
     data[Chunk::idx(8, 10, 8)] = block::DIRT;
     let mut w = grass_world(data);
@@ -420,7 +548,7 @@ fn grass_can_spread_in_a_torch_lit_tunnel_at_light_level_nine() {
     w.tick_plant((7, 10, 8), 1);
     assert_eq!(w.get_block(8, 10, 8), block::DIRT);
 
-    w.set_block(3, 11, 8, block::TORCH, 0);
+    w.set_block(2, 11, 8, block::TORCH, 0);
     w.relight_dirty();
     assert_eq!(w.get_light(8, 11, 8), (0, 9));
     w.tick_plant((7, 10, 8), 2);

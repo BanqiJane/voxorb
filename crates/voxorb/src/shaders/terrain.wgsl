@@ -236,12 +236,20 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let delta = src.xyz - in.world_position.xyz;
         let distance = length(delta);
         let incidence = max(0.0, dot(delta, in.world_normal) / max(0.01, distance));
-        let light = max(0.0, src.w - distance * 1.24) / 15.0;
+        // Match the one-level-per-block reach of placed lights.
+        let light = max(0.0, src.w - distance) / 15.0;
         block = max(block, light * (0.72 + 0.28 * incidence));
     }
     // Texture alpha still controls cutouts and water. Light is added in
     // linear space before fog and tone mapping, independent of exposure.
-    var local = vec3<f32>(1.0, 0.57, 0.23) * block * block * block * 1.18;
+    // The mesh's directional tint assumes light from above and halves the
+    // brightness of ceilings. Recover some of that for nearby light from below.
+    // Keep the ambient occlusion and a soft falloff to zero in unlit passages.
+    let sheltered = 1.0 - smoothstep(0.0, 0.75, in.uv_b.x);
+    let ceiling = max(0.0, -in.world_normal.y);
+    let diffuse = (0.72 + 0.60 * block) * (1.0 + 0.60 * ceiling);
+    let intensity = block * block * mix(1.18 * block, diffuse, sheltered);
+    var local = vec3<f32>(1.0, 0.57, 0.23) * intensity;
     if self_lit { local = vec3<f32>(1.65, 1.36, 1.12) * (block - 1.0); }
     var shade = 1.0;
     if sky > 0.06 && terrain.cloud_anchor.w > 0.0 {

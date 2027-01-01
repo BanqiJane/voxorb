@@ -335,6 +335,28 @@ fn has_passage(
 }
 
 #[test]
+fn life_diamonds_stop_at_y_60() {
+    use voxorb_core::{block_ids::block, terrain_common::CHUNK_USIZE};
+
+    let config = create_planet(PlanetType::Life, Richness::Normal, None);
+    let terrain = PlanetTerrain::new(12345, config, Some(153_600));
+    let mut highest = None;
+    for cz in -3..3 {
+        for cx in -3..3 {
+            let chunk = terrain.generate_chunk(cx, cz);
+            let layers = chunk.chunks_exact(CHUNK_USIZE * CHUNK_USIZE);
+            for (y, layer) in layers.enumerate() {
+                assert!(!layer.contains(&block::DIAMOND_ORE));
+                if layer.contains(&block::DEEPSLATE_DIAMOND_ORE) {
+                    highest = highest.max(Some(y));
+                }
+            }
+        }
+    }
+    assert_eq!(highest, Some(60));
+}
+
+#[test]
 fn ore_counts_and_positions_are_stable_on_all_six_planet_types() {
     use voxorb_core::block_ids::block::*;
     let ores = [

@@ -6,6 +6,25 @@ use crate::blocks::{block_def, ShapeKind};
 /// 0=North(0,-1), 1=East(+1,0), 2=South(0,+1), 3=West(-1,0)
 pub const FACING_DIRS: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
 
+// Zero stays compatible with standing torches in existing saves. Wall
+// torches store the outward normal of the clicked face in the low bits.
+const WALL_TORCH: u8 = 4;
+
+pub(crate) fn torch_meta(nx: i32, ny: i32, nz: i32) -> Option<u8> {
+    match (nx, ny, nz) {
+        (0, 1, 0) => Some(0),
+        (_, 0, _) => FACING_DIRS
+            .iter()
+            .position(|&dir| dir == (nx, nz))
+            .map(|face| WALL_TORCH | face as u8),
+        _ => None,
+    }
+}
+
+pub(crate) fn torch_wall_dir(meta: u8) -> Option<(i32, i32)> {
+    (meta & WALL_TORCH != 0).then(|| FACING_DIRS[(meta & 3) as usize])
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ShapeBox {
     pub x0: f32,
@@ -129,17 +148,22 @@ pub fn rot_box(b: ShapeBox, rot: u8) -> ShapeBox {
 }
 
 pub fn mirror_block_facing(id: u8, meta: u8) -> u8 {
-    match block_def(id).shape {
+    let directional = matches!(
+        block_def(id).shape,
         Some(
             ShapeKind::FenceGate
-            | ShapeKind::Door
-            | ShapeKind::Trapdoor
-            | ShapeKind::Stairs
-            | ShapeKind::Chest
-            | ShapeKind::Barrel
-            | ShapeKind::Sign,
-        ) => (meta & !3) | (2u8.wrapping_sub(meta) & 3),
-        _ => meta,
+                | ShapeKind::Door
+                | ShapeKind::Trapdoor
+                | ShapeKind::Stairs
+                | ShapeKind::Chest
+                | ShapeKind::Barrel
+                | ShapeKind::Sign,
+        )
+    );
+    if directional || (id == block::TORCH && torch_wall_dir(meta).is_some()) {
+        (meta & !3) | (2u8.wrapping_sub(meta) & 3)
+    } else {
+        meta
     }
 }
 

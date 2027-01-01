@@ -447,7 +447,7 @@ pub fn block_def(id: u8) -> BlockDef {
             cross: true,
             cross_height: 0.7,
             opacity: 0,
-            light: 14,
+            light: 15,
             ..BlockDef::full(id, "火把", 0.1, [248, 198, 72])
         },
         block::STONE_BRICKS => BlockDef {

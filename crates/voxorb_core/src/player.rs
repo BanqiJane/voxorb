@@ -9,7 +9,7 @@ use crate::planet_frame::{
     surface_flight_speed_factor, ATMOSPHERIC_CLIMB_SPEED, ATMOSPHERIC_FLIGHT_SPEED,
     HANDOFF_ALTITUDE, SURFACE_EYE,
 };
-use crate::shapes::{aabb_blocked, snow_collision_height, BlockAccess};
+use crate::shapes::{aabb_blocked, snow_collision_height, torch_meta, BlockAccess};
 use crate::terrain_common::HEIGHT;
 use crate::water::{fluid_current, is_water_replaceable};
 use crate::world::World;
@@ -1140,11 +1140,13 @@ impl PlayerState {
         if bdef.solid && self.block_intersects_player(px, py, pz) {
             return false;
         }
-        if !world.has_support_at(bid, (px, py, pz)) {
-            return false;
-        }
-
         let meta = match bdef.shape {
+            _ if bid == block::TORCH => {
+                let Some(meta) = torch_meta(hit.nx, hit.ny, hit.nz) else {
+                    return false;
+                };
+                meta
+            }
             Some(
                 ShapeKind::Stairs
                 | ShapeKind::FenceGate
@@ -1157,6 +1159,9 @@ impl PlayerState {
             Some(ShapeKind::Slab) if hit.ny < 0 => 8,
             _ => 0,
         };
+        if !world.has_support_with_meta(bid, (px, py, pz), meta) {
+            return false;
+        }
 
         if bdef.shape == Some(ShapeKind::Door) {
             if world.get_block(px, py + 1, pz) != block::AIR {
@@ -1314,8 +1319,8 @@ fn raycast(
             return None;
         }
         let id = world.get_block(bx, by, bz);
-        let id = if crate::block_ids::is_log_block(id)
-            && world.wood_bounds(bx, by, bz).is_some_and(|b| {
+        let id = if (crate::block_ids::is_log_block(id) || id == block::TORCH)
+            && world.selection_bounds((bx, by, bz), id).is_some_and(|b| {
                 !b.intersects_ray(
                     [
                         origin[0] - bx as f32,

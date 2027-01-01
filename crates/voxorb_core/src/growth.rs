@@ -176,11 +176,6 @@ impl World {
         ) || is_leaves_block(id)
     }
 
-    fn cell_loaded(&self, x: i32, z: i32) -> bool {
-        let (x, z) = self.canonical_xz(x, z);
-        self.chunks.contains_key(&Self::chunk_of(x, z).0)
-    }
-
     fn growth_at_base(&self, base @ (x, y, z): BlockPos) -> Option<&GrowingTree> {
         self.growing.get(&base).or_else(|| {
             let (key, lx, lz) = Self::chunk_of(x, z);
@@ -517,7 +512,8 @@ impl World {
             self.register_tree_part((p.x, c.y, p.z), TreePart { base, kind }, tree.wild);
             // A branch may have replaced a leaf cube under an attachment.
             if is_log_block(c.id) {
-                self.check_support_above((xx, c.y, zz));
+                self.check_wall_torches((xx, c.y, zz));
+                self.check_stack((xx, c.y + 1, zz));
             }
         }
         if tree.wild {

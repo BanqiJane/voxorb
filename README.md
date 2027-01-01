@@ -215,9 +215,13 @@ cargo run --release -- --debug --seed 88888 --mode creative
 
 六类星球的干燥陆地上都可能出现天然洞口。留意山坡和草地上露出的岩壁，沿着洞口的斜坡就能走进地下洞网。带上火把和垫脚方块，深处可能有竖井。
 
+手持火把，右键点击完整实体方块的侧面就能把火把斜插在墙上，脚下可以悬空。挖掉支撑它的墙块，火把会掉落。点击方块顶面仍可直立放置。火把的亮度提高到 15 级，低矮洞顶也能映出逐渐变淡的暖光。
+
 在种子 `12345` 的新版青屿，按 **F3** 查看坐标。从出生点向北走到 `(18, 126, -20)`，朝西北看，沿坡下到 `(10, 122, -28)`，再向西拐进暗处。另一处入口在 `(-48, 132, -27)`，往北走可下到 Y=109。早期网页地形的青屿可以从 `(53, 114, 50)` 往西南走进洞穴。
 
 ![青屿出生点北侧的天然洞口，草坡下方的岩壁通往地下洞网](docs/cave-entrance.jpg)
+
+生命星球的浅层和深层煤矿都稍微多了一些，金矿和钻石矿更稀有。钻石矿只在 **Y=60 及以下**生成。按 **F3** 查看当前高度，带上铁镐再下矿。
 
 六类星球的底层岩浆面从 Y=69 降至 Y=10，青屿海平面到底层岩浆面的高差从 35 格增至 94 格。沿着弯曲的主通道可以进入有天然岩柱的大洞厅，再从狭窄支洞或竖井继续下探。洞厅靠近基岩时逐渐收窄，部分岩浆湖边会留下岩台。炙热星球的地表岩浆海高度不变。
 
@@ -538,6 +542,7 @@ cargo test --locked --release -p voxorb desktop_cyclones -- --ignored --nocaptur
 cargo test --locked --release -p voxorb desktop_tropical_clouds -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_scenes -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_flight -- --ignored --nocapture
+cargo test --locked --release -p voxorb desktop_cave_torches -- --ignored --nocapture
 ```
 
 常规单元测试无需图形窗口。`desktop_*` 测试需要图形桌面，请分开运行，每个进程只能创建一次窗口事件循环。测试使用独立存档，截图输出至 `target\render-test\<进程号>-<时间戳>\`。

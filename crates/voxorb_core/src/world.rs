@@ -12,8 +12,9 @@ use crate::planets::{
     life_region_band, regions_for_planet_type, PlanetTerrain, RegionGroup, DEEP_OCEAN_DEPTH,
     HOME_X, HOME_Z,
 };
-use crate::shapes::mirror_block_facing;
-use crate::shapes::{get_chest_pair, get_shape_boxes, BlockAccess};
+use crate::shapes::{
+    get_chest_pair, get_shape_boxes, mirror_block_facing, torch_wall_dir, BlockAccess,
+};
 use crate::surface_topology::{nearest_surface_point, surface_block};
 use crate::terrain_common::{CHUNK, CHUNK_USIZE, CHUNK_VOLUME, HEIGHT, HEIGHT_USIZE};
 use crate::textures::{block_tile_index, tile_uv, FaceRole};
@@ -28,6 +29,7 @@ mod cement;
 mod lotus;
 mod regions;
 mod snow;
+mod torch;
 use regions::RegionMask;
 pub use regions::{RegionLanding, RegionVisits};
 
@@ -282,6 +284,11 @@ impl World {
         (x, y, z)
     }
 
+    pub(crate) fn cell_loaded(&self, x: i32, z: i32) -> bool {
+        let (x, z) = self.canonical_xz(x, z);
+        self.chunks.contains_key(&Self::chunk_of(x, z).0)
+    }
+
     pub fn ensure_chunk(&mut self, cx: i32, cz: i32) -> bool {
         let key = self.chunk_key(cx, cz);
         if self.chunks.contains_key(&key) {
@@ -404,11 +411,7 @@ impl World {
         self.map_columns.insert(key, chunk.snapshot_map_column());
         self.chunks.insert(key, chunk);
         self.harden_wet_cement(key);
-        // Old saves allowed torches to stand on partial blocks. Wait for both
-        // terrain and edits (including tree geometry) before checking the floor.
-        for (x, y, z) in torches {
-            self.check_support_above((x, y - 1, z));
-        }
+        self.recheck_torches(key, torches);
         self.init_chunk_light(key);
         self.seed_cross_chunk_light(key);
         // Mark already-meshed cardinal neighbors dirty so chunk-edge AO & face culling stay seamless
@@ -491,7 +494,18 @@ impl World {
         self.change_block((wx, wy, wz), id, meta_val, false);
     }
 
-    pub(crate) fn has_support_at(&self, id: u8, (x, y, z): BlockPos) -> bool {
+    pub(crate) fn has_support_at(&self, id: u8, pos: BlockPos) -> bool {
+        self.has_support_with_meta(id, pos, 0)
+    }
+
+    pub(crate) fn has_support_with_meta(&self, id: u8, (x, y, z): BlockPos, meta: u8) -> bool {
+        if id == block::TORCH {
+            if let Some((dx, dz)) = torch_wall_dir(meta) {
+                let wall = self.get_block_raw(x - dx, y, z - dz);
+                return block_def(wall).is_full_cube()
+                    && !(is_log_block(wall) && self.tree_part((x - dx, y, z - dz)).is_some());
+            }
+        }
         let below = self.get_block_raw(x, y - 1, z);
         if matches!(id, block::TALL_GRASS | block::WATER_GRASS) && below == id {
             let ground = self.get_block_raw(x, y - 2, z);
@@ -545,25 +559,32 @@ impl World {
         if old == block::AIR || (old == id && !movable_top) {
             return;
         }
-        self.check_support_above(pos);
+        if block_def(old).is_full_cube() && !block_def(id).is_full_cube() {
+            self.check_wall_torches(pos);
+        }
+        self.check_stack((wx, wy + 1, wz));
     }
 
-    pub(crate) fn check_support_above(&mut self, (wx, wy, wz): BlockPos) {
-        // All current attachments stand on the block below. Walk just the affected
-        // column, including plants on falling sand and both halves of a door.
-        for y in wy + 1..HEIGHT {
+    pub(crate) fn check_stack(&mut self, (wx, start_y, wz): BlockPos) {
+        // Walk the affected column, including plants on falling sand and both halves of a door.
+        for y in start_y..HEIGHT {
             let above = self.get_block_raw(wx, y, wz);
             if above == block::AIR {
                 break;
             }
             let meta = self.get_meta(wx, y, wz);
+            if above == block::TORCH
+                && torch_wall_dir(meta).is_some_and(|(dx, dz)| !self.cell_loaded(wx - dx, wz - dz))
+            {
+                break; // Recheck when the adjacent chunk loads.
+            }
             let supported = if matches!(above, block::OAK_DOOR | block::IRON_DOOR) && meta & 8 != 0
             {
                 self.get_block_raw(wx, y - 1, wz) == above
             } else if block_def(above).falling {
                 self.get_block_raw(wx, y - 1, wz) != block::AIR
             } else {
-                self.has_support_at(above, (wx, y, wz))
+                self.has_support_with_meta(above, (wx, y, wz), meta)
             };
             if supported {
                 break;
@@ -575,6 +596,9 @@ impl World {
                 block::AIR
             };
             self.write_block(wx, y, wz, below, 0, false);
+            if block_def(above).is_full_cube() {
+                self.check_wall_torches((wx, y, wz));
+            }
         }
     }
 
@@ -1567,10 +1591,15 @@ impl World {
 
                     // Cross-quad vegetation / torch
                     if def.cross {
-                        let [u0, mut v0, u1, mut v1] =
-                            tile_uv(block_tile_index(id, FaceRole::Side));
                         let (sl, bl) = self.get_light(wx, wy, wz);
                         let light = voxel_light(sl as f32 / 15., bl as f32 / 15., def.light);
+                        if id == block::TORCH {
+                            let meta = self.get_meta(wx, wy, wz);
+                            out.cutout.torch((wx, wy, wz), meta, light);
+                            continue;
+                        }
+                        let [u0, mut v0, u1, mut v1] =
+                            tile_uv(block_tile_index(id, FaceRole::Side));
                         let col = tint(0.95, 1.0);
                         let mut h = def.cross_height;
                         // Split one continuous blade across the two pickable cells.

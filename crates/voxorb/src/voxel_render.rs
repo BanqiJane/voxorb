@@ -33,7 +33,7 @@ use voxorb_core::perspective::{
 };
 use voxorb_core::planet_frame::{smooth_band, HANDOFF_ALTITUDE};
 use voxorb_core::player::GameMode;
-use voxorb_core::shapes::{aabb_blocked, BlockAccess, ShapeBox};
+use voxorb_core::shapes::{aabb_blocked, ShapeBox};
 use voxorb_core::terrain_common::CHUNK;
 use voxorb_core::textures::{ATLAS_HEIGHT, ATLAS_WIDTH};
 use voxorb_core::voyage::GraphicsQuality;
@@ -783,7 +783,7 @@ fn draw_dynamic_world_gizmos(session: Res<GameSession>, mut gizmos: Gizmos) {
     if let Some(hit) = session.ray_hit {
         let b = session
             .world
-            .wood_bounds(hit.bx, hit.by, hit.bz)
+            .selection_bounds((hit.bx, hit.by, hit.bz), hit.block_id)
             .unwrap_or(ShapeBox::new(0., 0., 0., 1., 1., 1.));
         let min = Vec3::new(b.x0, b.y0, b.z0);
         let max = Vec3::new(b.x1, b.y1, b.z1);

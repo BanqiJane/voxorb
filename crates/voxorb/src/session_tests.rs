@@ -1214,9 +1214,9 @@ fn torch_propagates_in_open_sky_across_a_chunk_edge_and_clears() {
     world.set_block(x + 1, 199, 7, block::STONE, 0);
     world.set_block(x, 200, 7, block::TORCH, 0);
     world.relight_dirty();
-    assert_eq!(world.get_light(x, 200, 7), (15, 14));
-    assert_eq!(world.get_light(x + 1, 200, 7), (15, 13));
-    assert_eq!(world.get_light(x, 202, 7), (15, 12));
+    assert_eq!(world.get_light(x, 200, 7), (15, 15));
+    assert_eq!(world.get_light(x + 1, 200, 7), (15, 14));
+    assert_eq!(world.get_light(x, 202, 7), (15, 13));
     for smooth in [false, true] {
         world.smooth_lighting = smooth;
         let mesh = world.build_chunk_mesh(13, 0, 0.14).unwrap();

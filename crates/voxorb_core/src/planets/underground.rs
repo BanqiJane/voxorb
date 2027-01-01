@@ -9,6 +9,10 @@ use crate::terrain_common::{CHUNK, CHUNK_USIZE, DEPTH, HEIGHT};
 
 const WATER_BED_ROOF: i32 = 6;
 const MIN_DRY_CAVE_DEPTH: i32 = 16;
+const LIFE_DIAMOND_MAX_Y: i32 = 60;
+const LIFE_DIAMOND_SHARE: f64 = 0.012;
+const LIFE_GOLD_FRACTION: f64 = 0.4;
+const LIFE_EXTRA_COAL_SHARE: f64 = 0.025;
 // Most chunks have no closed depression at the sampled height or below.
 const POOL_ATTEMPT_CHANCE: f64 = 0.32;
 const MAX_POOL_VOLUME: usize = 48;
@@ -350,7 +354,15 @@ impl PlanetTerrain {
             z.div_euclid(scale),
             self.seed ^ 0x6957,
         );
-        if r >= vein || hash3(x, y, z, self.seed ^ 0xb97e) >= 0.83 {
+        // Coal is the last interval in both rock layers. Extend it without
+        // rescaling the roll or moving any of the other ores.
+        let life = self.config.planet_type == PlanetType::Life;
+        let cutoff = if life {
+            vein * (1.0 + LIFE_EXTRA_COAL_SHARE)
+        } else {
+            vein
+        };
+        if r >= cutoff || hash3(x, y, z, self.seed ^ 0xb97e) >= 0.83 {
             return None;
         }
         let u = r / vein;
@@ -410,10 +422,21 @@ impl PlanetTerrain {
                 }
             }
             _ => {
+                const DEEP_GOLD_START: f64 = 0.0789;
+                const DEEP_GOLD_END: f64 = 0.2368;
+                const SHALLOW_GOLD_END: f64 = 0.0579;
+
+                // Trim each interval in place so rejected veins stay rock.
                 if deepslate {
-                    if u < 0.0789 {
+                    if u < DEEP_GOLD_START {
+                        if life && (y > LIFE_DIAMOND_MAX_Y || u >= LIFE_DIAMOND_SHARE) {
+                            return None;
+                        }
                         block::DEEPSLATE_DIAMOND_ORE
-                    } else if u < 0.2368 {
+                    } else if u < DEEP_GOLD_END {
+                        if life && u >= lerp(DEEP_GOLD_START, DEEP_GOLD_END, LIFE_GOLD_FRACTION) {
+                            return None;
+                        }
                         block::DEEPSLATE_GOLD_ORE
                     } else if u < 0.48 {
                         block::DEEPSLATE_IRON_ORE
@@ -424,7 +447,10 @@ impl PlanetTerrain {
                     } else {
                         block::DEEPSLATE_COAL_ORE
                     }
-                } else if u < 0.0579 && y <= 48 + DEPTH {
+                } else if u < SHALLOW_GOLD_END && y <= 48 + DEPTH {
+                    if life && u >= SHALLOW_GOLD_END * LIFE_GOLD_FRACTION {
+                        return None;
+                    }
                     block::GOLD_ORE
                 } else if u < 0.30 && y <= 64 + DEPTH {
                     block::IRON_ORE
