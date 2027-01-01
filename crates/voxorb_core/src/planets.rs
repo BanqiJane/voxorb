@@ -5,6 +5,7 @@ mod aquatic;
 pub use aquatic::{WaterBody, DEEP_OCEAN_DEPTH};
 mod continents;
 use continents::Continents;
+mod entrances;
 mod flower_fields;
 use flower_fields::FlowerField;
 mod surface_noise;
@@ -760,6 +761,7 @@ pub struct PlanetTerrain {
     pub desert_has_life: bool,
     pub has_aquatic_life: bool,
     pub waterfalls: Vec<WaterfallSite>,
+    entrances: entrances::EntranceCache,
     pub(crate) flower_fields: Vec<FlowerField>,
     pub(crate) forest: trees::ForestProgress,
 }
@@ -806,6 +808,7 @@ impl PlanetTerrain {
             desert_has_life,
             has_aquatic_life,
             waterfalls: Vec::new(),
+            entrances: Default::default(),
             flower_fields: Vec::new(),
             forest: Default::default(),
         };
@@ -2238,6 +2241,7 @@ impl PlanetTerrain {
         let x0 = cx * CHUNK;
         let z0 = cz * CHUNK;
         let is_mine = self.config.planet_type.is_mine_type();
+        let entrances = self.cave_entrances(cx, cz);
         let mut lowest_rock_top = HEIGHT;
         for lz in 0..16 {
             for lx in 0..16 {
@@ -2282,6 +2286,10 @@ impl PlanetTerrain {
                     self.aquatic_column(&mut data[column..], wx, wz, &col);
                 }
 
+                if self.carve_entrances(&entrances, &mut data[column..], wx, wz, &col) {
+                    continue;
+                }
+
                 // Snow layer or vegetation on dry ground
                 if col.snow_layers > 0 && h + 1 < HEIGHT - 1 {
                     let top_idx = (h + 1) as usize * 256 + lz * 16 + lx;
@@ -2314,7 +2322,7 @@ impl PlanetTerrain {
 
         let mut result = crate::trees::GeneratedChunk::from(data);
         if self.config.planet_type == PlanetType::Life {
-            self.generate_trees(&mut result, cx, cz);
+            self.generate_trees(&mut result, cx, cz, &entrances);
         }
         result
     }

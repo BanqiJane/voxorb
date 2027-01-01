@@ -1,7 +1,7 @@
 //! Deterministic tree spacing across chunk boundaries, longitudes and polar charts.
 //! Each four-block cell proposes one root. A larger (priority, x, z) wins when
 //! crowns overlap, so the result never depends on the order of chunk generation.
-use super::{smooth01, PlanetTerrain, PlanetType};
+use super::{entrances::Entrance, smooth01, PlanetTerrain, PlanetType};
 use crate::block_ids::{
     block, is_plant_block, is_tree_soil_block, leaves_to_sapling, TreeSpeciesId,
 };
@@ -77,6 +77,17 @@ struct Tree {
 }
 
 impl Tree {
+    fn over_entrance(self, terrain: &PlanetTerrain, sites: &[Entrance]) -> bool {
+        let (x, z) = (self.root.x, self.root.z);
+        let blocked = |x, z, h| sites.iter().any(|site| site.blocks_tree(x, z, h));
+        blocked(x, z, self.ground)
+            || (self.giant
+                && !sites.is_empty()
+                && [(1, 0), (0, 1), (1, 1)]
+                    .into_iter()
+                    .any(|(u, v)| blocked(x + u, z + v, terrain.height_at(x + u, z + v))))
+    }
+
     fn stage(self, terrain: &PlanetTerrain) -> TreeStage {
         if self.giant {
             return TreeStage::Giant;
@@ -286,12 +297,19 @@ impl PlanetTerrain {
 
     pub fn distant_trees(&self, cx: i32, cz: i32) -> Vec<DistantTree> {
         let mut trees = Vec::new();
+        let mut entrances = None;
         let cells = |c: i32| c * (CHUNK / CELL)..(c + 1) * (CHUNK / CELL);
         for gz in cells(cz) {
             for gx in cells(cx) {
                 let Some(t) = self.tree_in_cell(gx, gz) else {
                     continue;
                 };
+                if t.over_entrance(
+                    self,
+                    entrances.get_or_insert_with(|| self.cave_entrances(cx, cz)),
+                ) {
+                    continue;
+                }
                 let (height, foliage) = t.trunk_and_leaves(self.seed);
                 let stage = t.stage(self);
                 let (height, radius) = match stage {
@@ -317,7 +335,13 @@ impl PlanetTerrain {
         trees
     }
 
-    pub(super) fn generate_trees(&self, data: &mut GeneratedChunk, cx: i32, cz: i32) {
+    pub(super) fn generate_trees(
+        &self,
+        data: &mut GeneratedChunk,
+        cx: i32,
+        cz: i32,
+        entrances: &[Entrance],
+    ) {
         let (x0, z0) = (cx * CHUNK, cz * CHUNK);
         let cells =
             |x: i32| (x - REACH).div_euclid(CELL)..=(x + CHUNK + REACH - 1).div_euclid(CELL);
@@ -326,6 +350,9 @@ impl PlanetTerrain {
                 let Some(t) = self.tree_in_cell(gx, gz) else {
                     continue;
                 };
+                if t.over_entrance(self, entrances) {
+                    continue;
+                }
                 let r = t.root;
                 let (height, foliage) = t.trunk_and_leaves(self.seed);
                 let stage = t.stage(self);

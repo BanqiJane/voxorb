@@ -150,8 +150,133 @@ fn isolated_lava_pools_are_rare_and_have_solid_floors_and_banks() {
 }
 
 #[test]
-fn two_block_high_passages_join_shallow_caves_to_the_deep_lake() {
+fn several_wide_entrances_are_visible_near_spawn_across_seeds() {
     use std::collections::HashSet;
+    use voxorb_core::{
+        block_ids::{block, is_plant_block, is_sapling_block},
+        planets::{HOME_X, HOME_Z},
+    };
+
+    for seed in [12345, 88888, -42] {
+        let galaxy = Galaxy::new(seed);
+        let home = galaxy.home_system().find_body("p2").unwrap();
+        let t = PlanetTerrain::new(home.seed, home.config, Some(home.size_blocks));
+        let mut openings = HashSet::new();
+        for cz in -5..=5 {
+            for cx in -5..=5 {
+                let chunk = t.generate_chunk(cx, cz);
+                for column in 0..256 {
+                    let x = cx * 16 + column % 16;
+                    let z = cz * 16 + column / 16;
+                    let col = t.column_at(x, z);
+                    let i = (col.height * 256 + column) as usize;
+                    if chunk[i] != block::AIR {
+                        continue;
+                    }
+                    assert_eq!(col.under_water_depth, 0);
+                    assert!(!col.has_ice_cap && col.height > t.config.sea_level);
+                    assert!((x - HOME_X).abs().max((z - HOME_Z).abs()) > 8);
+                    let above = chunk[i + 256];
+                    assert!(
+                        !is_plant_block(above)
+                            && !is_sapling_block(above)
+                            && above != block::SNOW_LAYER
+                    );
+                    openings.insert((x, z));
+                }
+            }
+        }
+        // Count each continuous opening once, even across chunk borders.
+        let mut mouths = 0;
+        while let Some(&start) = openings.iter().next() {
+            let mut pending = vec![start];
+            let mut area = 0;
+            while let Some((x, z)) = pending.pop() {
+                if openings.remove(&(x, z)) {
+                    area += 1;
+                    pending.extend([(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]);
+                }
+            }
+            mouths += usize::from(area >= 32);
+        }
+        assert!(mouths >= 3, "seed {seed}: {mouths} entrances");
+    }
+}
+
+#[test]
+fn survival_players_can_walk_from_daylight_into_the_tunnel_network() {
+    use voxorb_core::{
+        block_ids::block,
+        player::{MoveInput, PlayerState},
+        world::World,
+    };
+
+    // Steer from the uncut rim. No jumping, mining, flight or fall damage.
+    for (generation, route) in [
+        (
+            Generation::CURRENT,
+            &[(18, -20), (10, -28), (3, -31), (-7, -34), (-16, -37)][..],
+        ),
+        (
+            Generation::CURRENT,
+            &[(-48, -27), (-53, -41), (-53, -61), (-53, -68)],
+        ),
+        (
+            Generation::Legacy,
+            &[(53, 50), (46, 57), (34, 63), (19, 71)],
+        ),
+    ] {
+        let galaxy = Galaxy::with_generation(12345, generation);
+        let home = galaxy.home_system().find_body("p2").unwrap();
+        let mut world = World::new(PlanetTerrain::new(
+            home.seed,
+            home.config,
+            Some(home.size_blocks),
+        ));
+        let (x, z) = route[0];
+        let (sx, sy, sz) = world.find_teleport_landing(x, z);
+        assert_eq!(sy, (world.terrain.height_at(x, z) + 1) as f32);
+        let mut player = PlayerState::new([sx, sy, sz]);
+        player.on_ground = true;
+        for &(tx, tz) in &route[1..] {
+            let ((cx, cz), ..) = World::chunk_of(tx, tz);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    world.ensure_chunk(cx + dx, cz + dz);
+                }
+            }
+            let input = MoveInput {
+                forward: 1.,
+                ..Default::default()
+            };
+            for frame in 0..=240 {
+                let dx = tx as f32 + 0.5 - player.x;
+                let dz = tz as f32 + 0.5 - player.z;
+                if dx.hypot(dz) < 0.7 {
+                    break;
+                }
+                assert!(frame < 240, "blocked on approach to {tx},{tz}");
+                player.yaw = (-dx).atan2(-dz);
+                player.step_physics(&world, input, 1. / 60.);
+            }
+        }
+        for _ in 0..45 {
+            player.step_physics(&world, MoveInput::default(), 1. / 60.);
+        }
+        let [x, y, z] = [player.x, player.y, player.z].map(|v| v.floor() as i32);
+        assert!(player.on_ground && player.hp == player.max_hp);
+        assert!(player.y <= sy - 12.0 && world.terrain.height_at(x, z) - y >= 16);
+        assert_eq!(world.get_block_raw(x, y, z), block::AIR);
+        assert_eq!(world.get_block_raw(x, y + 1, z), block::AIR);
+        assert!(
+            has_passage(&world, (x, y, z), |(_, py, _)| py <= 40),
+            "dead end below {route:?}"
+        );
+    }
+}
+
+#[test]
+fn two_block_high_passages_join_shallow_caves_to_the_deep_lake() {
     use voxorb_core::{block_ids::block, blocks::block_def, world::World};
 
     let galaxy = Galaxy::new(12345);
@@ -171,22 +296,31 @@ fn two_block_high_passages_join_shallow_caves_to_the_deep_lake() {
     assert!(block_def(world.get_block_raw(13, 10, 10)).solid);
     assert!((11..=40).all(|y| world.get_block_raw(13, y, 10) == block::AIR));
 
-    // Bound the search to loaded chunks. Only face-adjacent air with headroom
-    // counts, including shafts that may require climbing or flying.
+    assert!(has_passage(&world, (6, 95, -29), |p| p == (13, 11, 10)));
+}
+
+// Only count face-adjacent air with headroom in loaded chunks, including
+// shafts that may require climbing or flying beyond the walkable entrance.
+fn has_passage(
+    world: &voxorb_core::world::World,
+    start: (i32, i32, i32),
+    reached: impl Fn((i32, i32, i32)) -> bool,
+) -> bool {
+    use std::collections::HashSet;
+    use voxorb_core::{block_ids::block, world::World};
     let mut visited = HashSet::new();
-    let mut pending = vec![(6, 95, -29)];
+    let mut pending = vec![start];
     while let Some((x, y, z)) = pending.pop() {
-        if !(0..32).contains(&x)
-            || !(11..=95).contains(&y)
-            || !(-64..16).contains(&z)
+        if !(11..=start.1).contains(&y)
+            || !world.chunks.contains_key(&World::chunk_of(x, z).0)
             || !visited.insert((x, y, z))
             || world.get_block_raw(x, y, z) != block::AIR
             || world.get_block_raw(x, y + 1, z) != block::AIR
         {
             continue;
         }
-        if (x, y, z) == (13, 11, 10) {
-            return;
+        if reached((x, y, z)) {
+            return true;
         }
         pending.extend([
             (x - 1, y, z),
@@ -197,7 +331,7 @@ fn two_block_high_passages_join_shallow_caves_to_the_deep_lake() {
             (x, y, z + 1),
         ]);
     }
-    panic!("the shallow cave no longer connects to the shore of the deep lake");
+    false
 }
 
 #[test]

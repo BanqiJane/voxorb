@@ -153,6 +153,32 @@ impl PlanetTerrain {
         RockColumn::new(self, x, z).tunnel(y)
     }
 
+    /// Find headroom in an existing tunnel, staying below even the thicker
+    /// lowland roof. Prefer the bottom of the passage over a drop into it.
+    pub(super) fn tunnel_landing(
+        &self,
+        x: i32,
+        z: i32,
+        col: &ColumnSample,
+        low: i32,
+        high: i32,
+    ) -> Option<i32> {
+        let ceiling = col.height - col.cover_depth - WATER_BED_ROOF;
+        let mut rock = RockColumn::new(self, x, z);
+        let mut air = 0;
+        for y in low.max(LAVA_LEVEL + 1)..=ceiling.min(high + 2) {
+            if rock.tunnel(y) < 1.0 {
+                air += 1;
+                if air == 3 {
+                    return Some(y - 2);
+                }
+            } else {
+                air = 0;
+            }
+        }
+        None
+    }
+
     pub(super) fn fill_rock(
         &self,
         data: &mut [u8],
