@@ -9,7 +9,7 @@ use voxorb_core::{
     player::{GameMode, PlayerState},
 };
 
-const GOLD: Color32 = Color32::from_rgb(255, 205, 112);
+pub(super) const GOLD: Color32 = Color32::from_rgb(255, 205, 112);
 const MUTED: Color32 = Color32::from_rgb(164, 185, 205);
 const INK: Color32 = Color32::from_rgb(10, 17, 27);
 const MINT: Color32 = Color32::from_rgb(91, 225, 185);
@@ -134,13 +134,10 @@ pub(super) fn draw_item_badge(
 ) -> Response {
     let (rect, resp) = u.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
     paint_slot(u.painter(), rect, stack, selected, resp.hovered(), None);
-    match stack {
-        Some(st) if crate::atlas::tool_index(st.id).is_some() => {
-            resp.on_hover_ui(|u| describe_tool(u, st))
-        }
-        Some(st) => resp.on_hover_text(display_name(st.id)),
-        None => resp,
+    if let Some(st) = stack {
+        item_tooltip(&resp, st);
     }
+    resp
 }
 
 pub(super) fn tool_row_label(u: &mut Ui, id: u16) {
@@ -167,7 +164,38 @@ pub(super) fn catalog_tile(u: &mut Ui, st: &ItemStack, equipped: bool) -> Respon
     let (rect, resp) = u.allocate_exact_size(Vec2::splat(53.), Sense::click());
     paint_slot(u.painter(), rect, None, equipped, resp.hovered(), None);
     draw_icon(u.painter(), st.id, rect.shrink(6.));
-    resp.on_hover_ui(|u| describe_tool(u, st))
+    item_tooltip(&resp, st);
+    resp
+}
+
+pub(super) fn inline_icon(u: &mut Ui, id: u16, size: f32) {
+    let (rect, resp) = u.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    draw_icon(u.painter(), id, rect);
+    if hovering_item(&resp) {
+        show_name(&resp, id);
+    }
+}
+
+fn hovering_item(resp: &Response) -> bool {
+    // Follow the hovered slot immediately without changing the delay for other UI.
+    resp.hovered() && !resp.ctx.input(|i| i.pointer.any_down())
+}
+
+fn show_name(resp: &Response, id: u16) {
+    resp.show_tooltip_ui(|u| {
+        u.colored_label(GOLD, display_name(id));
+    });
+}
+
+fn item_tooltip(resp: &Response, st: &ItemStack) {
+    if !hovering_item(resp) {
+        return;
+    }
+    if crate::atlas::tool_index(st.id).is_some() {
+        resp.show_tooltip_ui(|u| describe_tool(u, st));
+    } else {
+        show_name(resp, st.id);
+    }
 }
 
 fn describe_tool(u: &mut Ui, st: &ItemStack) {
@@ -398,4 +426,49 @@ pub(super) fn draw_hotbar(p: &Painter, player: &PlayerState, screen: Rect) {
             GOLD,
         );
     }
+}
+
+#[test]
+fn hover_follows_the_occupied_slot_without_waiting_for_the_default_delay() {
+    use bevy_egui::egui;
+    use voxorb_core::block_ids::{block, item};
+
+    let ctx = egui::Context::default();
+    let stone = ItemStack::new(block::STONE.into(), 1, None);
+    let pick = ItemStack::new(item::IRON_PICKAXE, 1, Some(17));
+    let frame = |x| {
+        let output = ctx.run(
+            egui::RawInput {
+                events: vec![egui::Event::PointerMoved(pos2(x, 24.))],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |u| {
+                    u.horizontal(|u| {
+                        for stack in [Some(&stone), Some(&pick), None] {
+                            draw_item_badge(u, stack, false, 40.);
+                        }
+                    });
+                });
+            },
+        );
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // Allow egui a sizing pass for each new popup, keeping the pointer moving.
+    frame(24.);
+    frame(25.);
+    assert_eq!(frame(26.), [display_name(stone.id)]);
+    frame(72.);
+    let tool = frame(73.);
+    assert!(tool.iter().any(|t| t == display_name(pick.id)));
+    assert!(tool.iter().any(|t| t.contains("耐久  17 /")));
+    assert!(!tool.iter().any(|t| t == display_name(stone.id)));
+    assert!(frame(120.).is_empty());
 }

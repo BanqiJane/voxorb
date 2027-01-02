@@ -1,9 +1,11 @@
-# 动物与植被实地录音
+# 水声、动物与植被实地录音
 
 下表列出游戏使用的 Freesound 录音。原作者均以 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) 公开了对应素材。作者链接指向原始发布页，编号链接指向本次剪辑使用的高质量 Vorbis 文件。
 
 | 用途 | 录音 | 作者 | 源文件编号 |
 | --- | --- | --- | --- |
+| 入水与出水 | Splash | [swordofkings128](https://freesound.org/people/swordofkings128/sounds/398032/) | [398032](https://cdn.freesound.org/previews/398/398032_7586736-hq.ogg) |
+| 水面划水与划桨 | Water_Paddle_soft_023.wav | [EpicWizard](https://freesound.org/people/EpicWizard/sounds/316598/) | [316598](https://cdn.freesound.org/previews/316/316598_2291325-hq.ogg) |
 | 猪 | pig_short.wav | [titi2](https://freesound.org/people/titi2/sounds/567529/) | [567529](https://cdn.freesound.org/previews/567/567529_311479-hq.ogg) |
 | 猪受击 | Angry Pig Oinking | [Jofae](https://freesound.org/people/Jofae/sounds/352698/) | [352698](https://cdn.freesound.org/previews/352/352698_6512973-hq.ogg) |
 | 羊与羊受击 | Sheep Baa | [emilyws](https://freesound.org/people/emilyws/sounds/414541/) | [414541](https://cdn.freesound.org/previews/414/414541_6694545-hq.ogg) |

@@ -48,6 +48,7 @@ pub(crate) enum Cue {
     Jump,
     Splash,
     Paddle,
+    Swim,
     Hit,
     Call(Voice),
     MobHurt(Voice),

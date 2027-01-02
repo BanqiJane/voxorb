@@ -81,6 +81,50 @@ fn walking_uses_distance_and_ignores_teleport_pause_and_flight() {
 }
 
 #[test]
+fn a_stride_into_shallow_water_skips_the_sand_and_switches_to_strokes() {
+    let file = Scratch::new("water-strokes");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    let ui = UiState::default();
+    let mut listener = Listener::default();
+    let mut tick = |game: &mut GameSession| {
+        listener.observe(game, &ui, &Soundscape::new(game), 0.1);
+        std::mem::take(&mut game.sounds)
+    };
+    game.world.ensure_chunk(0, 0);
+    for x in 7..=13 {
+        game.world.set_block(x, 189, 8, block::SAND, 0);
+        if x >= 10 {
+            game.world.set_block(x, 190, 8, block::WATER, 0);
+        }
+    }
+    game.player.on_ground = true;
+    (game.player.x, game.player.y, game.player.z) = (7.95, 190., 8.5);
+    assert!(tick(&mut game).is_empty());
+    game.player.x = 9.99;
+    assert!(tick(&mut game).is_empty());
+
+    // Cross the shoreline on the substep that completes a dry stride.
+    game.player.vx = 4.;
+    game.player.step_physics(&game.world, default(), 1. / 120.);
+    assert!(game.player.x >= 10. && game.player.on_ground);
+    assert_eq!(tick(&mut game), [Cue::Splash]);
+    game.player.step_physics(&game.world, default(), 1. / 120.);
+    assert!(game.player.feet_in_water);
+    assert!(tick(&mut game).is_empty());
+    game.player.x += 2.7;
+    assert_eq!(tick(&mut game), [Cue::Paddle]);
+
+    game.player.on_ground = false;
+    game.player.eye_in_water = true;
+    game.player.y -= 2.7;
+    assert_eq!(tick(&mut game), [Cue::Swim]);
+    assert!(tick(&mut game).is_empty());
+    assert_eq!(Cue::Splash.sample(1.).0, Clip::Splash);
+    assert_eq!(Cue::Paddle.sample(1.).0, Clip::Paddle);
+    assert_eq!(Cue::Swim.sample(1.).0, Clip::Swim);
+}
+
+#[test]
 fn nearby_living_animals_take_turns_and_pause_with_the_world() {
     let file = Scratch::new("animal-calls");
     let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();

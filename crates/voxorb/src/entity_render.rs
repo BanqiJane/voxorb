@@ -1074,10 +1074,14 @@ fn sync_drop_models(
     }
 }
 
-fn drop_pose(d: &voxorb_core::drops::ItemDrop, tool: bool) -> Transform {
+pub(crate) fn drop_center(d: &voxorb_core::drops::ItemDrop) -> Vec3 {
     let bob = (d.spin * 1.5).sin() * 0.06;
-    let mut tf = Transform::from_xyz(d.x, d.y + 0.18 + bob, d.z)
-        .with_rotation(Quat::from_rotation_y(d.spin));
+    Vec3::new(d.x, d.y + 0.18 + bob, d.z)
+}
+
+fn drop_pose(d: &voxorb_core::drops::ItemDrop, tool: bool) -> Transform {
+    let mut tf =
+        Transform::from_translation(drop_center(d)).with_rotation(Quat::from_rotation_y(d.spin));
     if tool {
         tf.rotate_local_z(-0.58);
         tf.translation -= tf.rotation * Vec3::Y * 0.046;

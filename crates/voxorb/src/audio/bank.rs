@@ -21,7 +21,8 @@ macro_rules! clips {
 clips! {
     Day => "day", Night => "night", Orbit => "orbit",
     Wind => "wind", Rain => "rain", Waves => "waves", Deep => "deep", Engine => "engine",
-    Thunder => "thunder", Splash => "splash", Jump => "jump", Hit => "hit",
+    Thunder => "thunder", Splash => "splash", Paddle => "paddle", Swim => "swim",
+    Jump => "jump", Hit => "hit",
     Hurt => "hurt", Eat => "eat", Pickup => "pickup", Craft => "craft",
     Open => "open", Close => "close", Select => "select", Travel => "travel",
     StepStone => "step_stone", TapStone => "tap_stone", BreakStone => "break_stone",
@@ -120,8 +121,8 @@ impl Cue {
     pub(super) fn sample(self, variation: f32) -> (Clip, f32, f32) {
         match self {
             Self::Step(id, gain) => (material(id).step, gain, 0.95 * variation),
-            Self::Mine(id) => (material(id).tap, 0.43, 1.12 * variation),
-            Self::Place(id) => (material(id).tap, 0.67, 0.83 * variation),
+            Self::Mine(id) => (material(id).tap, 0.39, 0.92 * variation),
+            Self::Place(id) => (material(id).tap, 0.53, 0.78 * variation),
             Self::Break(id) if is_plant_block(id) => {
                 let clip = if variation < 1. {
                     PluckGrass
@@ -145,8 +146,9 @@ impl Cue {
                     TreeSound::Impact => (TreeImpact, 0.86 * gain, speed.sqrt() * variation),
                 }
             }
-            Self::Splash => (Splash, 0.67, variation),
-            Self::Paddle => (Splash, 0.35, 0.81 * variation),
+            Self::Splash => (Splash, 0.56, variation),
+            Self::Paddle => (Paddle, 0.36, variation),
+            Self::Swim => (Swim, 0.32, variation),
             Self::Jump => (Jump, 0.30, 0.93 * variation),
             Self::Hit => (Hit, 0.43, 0.90 * variation),
             Self::Call(v) => (voice(v.kind).0, 0.80, v.pitch() * variation),
@@ -169,6 +171,16 @@ mod tests {
     use super::*;
     use bevy::audio::Source;
 
+    fn samples(clip: Clip) -> Vec<f32> {
+        let bytes = CLIPS.iter().find(|(id, _)| *id == clip).unwrap().1;
+        AudioSource {
+            bytes: bytes.into(),
+        }
+        .decoder()
+        .map(|x| x as f32 / 32768.)
+        .collect()
+    }
+
     #[test]
     fn all_embedded_clips_decode_with_headroom() {
         for &(clip, bytes) in CLIPS {
@@ -183,33 +195,55 @@ mod tests {
     }
 
     #[test]
-    fn movement_and_grass_clips_keep_peaks_and_high_frequencies_in_check() {
+    fn rain_has_no_prominent_short_whistles() {
+        // In 16 ms windows a pitched drop correlates strongly with itself
+        // one period later. Check each channel for periods around 700–4000 Hz.
+        let rain = samples(Rain);
+        for channel in 0..2 {
+            let mono: Vec<_> = rain.iter().skip(channel).step_by(2).copied().collect();
+            for frame in mono.as_chunks::<512>().0 {
+                let power: f32 = frame.iter().map(|x| x * x).sum();
+                for lag in 8..=46 {
+                    let correlation: f32 =
+                        frame.iter().zip(&frame[lag..]).map(|(a, b)| a * b).sum();
+                    assert!(correlation <= 0.45 * power, "pitched rain at lag {lag}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn movement_and_tool_clips_keep_peaks_and_high_frequencies_in_check() {
         for clip in [
             Jump,
+            Swim,
+            Paddle,
+            Splash,
             StepGrass,
             StepGlass,
             StepSand,
             StepStone,
             StepWood,
             StepSoil,
+            TapGrass,
+            TapGlass,
+            TapSand,
+            TapStone,
+            TapWood,
+            TapSoil,
             PluckGrass,
             PluckGrassAlt,
         ] {
-            let bytes = CLIPS.iter().find(|(id, _)| *id == clip).unwrap().1;
-            let samples: Vec<_> = AudioSource {
-                bytes: bytes.into(),
-            }
-            .decoder()
-            .map(|x| x as f32 / 32768.)
-            .collect();
+            let samples = samples(clip);
             assert!(samples.iter().all(|x| x.abs() < 0.52), "{clip:?} peak");
             // First differences emphasize the harsh upper band at our fixed 32 kHz.
             let power: f32 = samples.iter().map(|x| x * x).sum();
             let treble: f32 = samples.windows(2).map(|s| (s[1] - s[0]).powi(2)).sum();
-            let limit: f32 = if matches!(clip, PluckGrass | PluckGrassAlt) {
-                0.20
-            } else {
-                0.14
+            let limit: f32 = match clip {
+                Splash => 0.34,
+                Paddle => 0.23,
+                PluckGrass | PluckGrassAlt => 0.20,
+                _ => 0.14,
             };
             assert!(treble < limit.powi(2) * power, "{clip:?} treble");
         }

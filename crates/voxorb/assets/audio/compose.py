@@ -42,15 +42,16 @@ def mix(track, sound, when, pan=0):
     segment += wave
 
 
-def write(name, x, rms, fade=0.012):
+def write(name, x, rms, fade=0.012, *, peak=0.69, compression=None):
     n = round(fade * RATE)
     if n:
         ramp = np.sin(np.linspace(0, np.pi / 2, n)) ** 2
         x[:n].T[:] *= ramp
         x[-n:].T[:] *= ramp[::-1]
-    x *= min(rms / np.sqrt(np.mean(x ** 2)), 0.69 / np.max(abs(x)))
+    x *= min(rms / np.sqrt(np.mean(x ** 2)), peak / np.max(abs(x)))
     with sf.SoundFile(Path(__file__).with_name(name + ".ogg"), "w", RATE,
-                      channels=1 if x.ndim == 1 else 2, subtype="VORBIS") as out:
+                      channels=1 if x.ndim == 1 else 2, subtype="VORBIS",
+                      compression_level=compression) as out:
         for i in range(0, len(x), 4096):
             out.write(x[i:i + 4096])
     print(f"{name:14} {len(x)/RATE:6.2f}s  rms {np.std(x):.3f}  peak {np.max(abs(x)):.3f}")
@@ -159,6 +160,17 @@ def bubbles(t, count, duration):
     return y
 
 
+def ripples(t, count, attack, decay):
+    # Vary the level of a broad noise band. Pitched drops stand out as chirps
+    # in a loop, even when each one lasts just a few milliseconds.
+    levels = np.zeros_like(t)
+    a = clock(5 * decay)
+    for _ in range(count):
+        pulse = envelope(a, attack, decay * rng.uniform(0.45, 1))
+        mix(levels, pulse * rng.uniform(0.2, 1), rng.uniform(0, len(t) / RATE))
+    return levels
+
+
 def ambience():
     t = clock(14)
     for name in ["wind", "rain", "waves", "deep", "engine", "thunder"]:
@@ -169,18 +181,17 @@ def ambience():
                 y = noise(t, 74, 350) + 0.23 * noise(t, 370, 1260) * gust
                 y *= gust
             elif name == "rain":
-                y = noise(t, 160, 2400) + 0.37 * noise(t, 1700, 8200)
-                a = clock(0.04)
-                for _ in range(940):
-                    drop = tone(a, rng.uniform(700, 4100), -7600) * envelope(a, 0.0005, 0.005)
-                    mix(y, drop * rng.uniform(1, 4), rng.uniform(0, 14))
+                y = noise(t, 180, 1850)
+                spray = noise(t, 1250, 5400)
+                y += spray * (0.32 + 0.66 * ripples(t, 940, 0.002, 0.011))
             elif name == "waves":
                 swell = (0.5 - 0.5 * np.cos(TAU * t * 3 / 14 + side / 4)) ** 1.6
                 y = (0.4 + swell) * noise(t, 85, 510)
                 y += np.roll(swell, RATE // 2) * 0.46 * noise(t, 400, 3700)
             elif name == "deep":
-                y = noise(t, 52, 184) * gust + noise(t, 165, 420) * 0.14
-                y += bubbles(t, 30, 14) * 0.7
+                y = noise(t, 52, 184) * gust
+                current = noise(t, 165, 420)
+                y += current * (0.14 + 0.13 * ripples(t, 30, 0.09, 0.38))
             elif name == "engine":
                 y = tone(t, 55) + 0.42 * tone(t, 110 + side * 0.5)
                 y += noise(t, 65, 245) * 0.65 + noise(t, 440, 920) * 0.09
@@ -201,7 +212,11 @@ def ambience():
             if name == "engine":
                 fade **= 2
             x[:n] = x[-n:] * fade[::-1] + x[:n] * fade
-            write(name, x[:-n], 0.12, 0)
+            if name == "rain":
+                # Give the dense rain texture extra bits to avoid Vorbis whistles.
+                write(name, x[:-n], 0.102, 0, compression=0.25)
+            else:
+                write(name, x[:-n], 0.12, 0)
 
 
 def footstep(t, heel, grit, freq, grain):
@@ -219,6 +234,23 @@ def footstep(t, heel, grit, freq, grain):
     return sosfilt(butter(4, cutoff, fs=RATE, output="sos"), y)
 
 
+def tap(t, freq, low, high, grain):
+    # A rounded contact and a short material resonance. Save the bright
+    # overtones and scattered fragments for the final break.
+    base = noise(t, 68, 215)
+    y = (base + 0.85 * tone(t, 128, -310)) * envelope(t, 0.006, 0.042)
+    f = min(freq * 0.88, 680)
+    body = tone(t, f) + 0.24 * tone(t, f * 1.92)
+    y += body * envelope(t, 0.004, 0.042 if freq > 1000 else 0.028)
+    grit = noise(t, low * 0.62, high * 0.43) * grain ** 0.65
+    y += grit * envelope(t, 0.005, 0.032)
+    for i in range(3):
+        when = rng.uniform(0.018, 0.071)
+        tail = np.roll(grit, (i + 1) * 701) * rng.uniform(0.13, 0.32)
+        mix(y, tail * envelope(t, 0.006, 0.025), when)
+    return sosfilt(butter(4, 1650, fs=RATE, output="sos"), y)
+
+
 def effects():
     # Different attack, resonance and granular tail for each building material.
     for name, freq, low, high, grain in [
@@ -229,30 +261,32 @@ def effects():
         ("sand", 95, 360, 3400, 1.8),
         ("glass", 1140, 1600, 6200, 0.31),
     ]:
-        for action in ["step", "tap", "break"]:
-            t = clock(0.48 if action == "break" else 0.24)
-            base = noise(t, 68, 215)
-            if action == "step":
-                grit = noise(t, low * 0.56, high * 0.38) * grain
-                write(f"step_{name}", footstep(t, base, grit, freq, grain), 0.073)
-                continue
-            y = base * envelope(t, 0.004, 0.045)
-            y += tone(t, 114, -360) * envelope(t, 0.003, 0.032)
-            length = 0.072 if name == "glass" else 0.026
-            body = tone(t, freq) + 0.47 * tone(t, freq * 2.68) + 0.26 * tone(t, freq * 4.12)
-            y += body * envelope(t, 0.001, length) * 1.3
-            grit = noise(t, low, high) * grain
-            y += grit * envelope(t, 0.003, 0.028)
-            for i in range(12 if action == "break" else 3):
-                when = rng.uniform(0.025, 0.27 if action == "break" else 0.105)
-                fragment = grit * 0.62 + tone(t, freq * rng.uniform(1, 3)) * 0.46
-                mix(y, fragment * envelope(t, 0.001, length * 0.6), when)
-            write(f"{action}_{name}", y, 0.13, 0.001)
+        t = clock(0.24)
+        heel = noise(t, 68, 215)
+        grit = noise(t, low * 0.56, high * 0.38) * grain
+        write(f"step_{name}", footstep(t, heel, grit, freq, grain), 0.073)
+        write(f"tap_{name}", tap(t, freq, low, high, grain), 0.078, 0.009, peak=0.47)
 
+        t = clock(0.48)
+        y = noise(t, 68, 215) * envelope(t, 0.004, 0.045)
+        y += tone(t, 114, -360) * envelope(t, 0.003, 0.032)
+        length = 0.072 if name == "glass" else 0.026
+        body = tone(t, freq) + 0.47 * tone(t, freq * 2.68) + 0.26 * tone(t, freq * 4.12)
+        y += body * envelope(t, 0.001, length) * 1.3
+        grit = noise(t, low, high) * grain
+        y += grit * envelope(t, 0.003, 0.028)
+        for _ in range(12):
+            when = rng.uniform(0.025, 0.27)
+            fragment = grit * 0.62 + tone(t, freq * rng.uniform(1, 3)) * 0.46
+            mix(y, fragment * envelope(t, 0.001, length * 0.6), when)
+        write(f"break_{name}", y, 0.13, 0.001)
+
+    # A submerged stroke is a muffled rush of water around the listener.
     t = clock(0.64)
-    splash = noise(t, 210, 2800) * envelope(t, 0.025, 0.12)
-    splash += bubbles(t, 57, 0.43) + noise(t, 84, 430) * envelope(t, 0.012, 0.17)
-    write("splash", splash, 0.12)
+    swirl = noise(t, 210, 720) * (0.36 + ripples(t, 57, 0.012, 0.033))
+    swim = swirl * envelope(t, 0.084, 0.14)
+    swim += noise(t, 75, 310) * envelope(t, 0.060, 0.18)
+    write("swim", swim, 0.074, 0.065)
     for name, pitches in [
         ("select", [740]), ("open", [587, 880]), ("close", [660, 440]),
         ("pickup", [988, 1319]), ("craft", [587, 740, 880, 1175]),
@@ -287,6 +321,14 @@ def take(folder, source, start, end, speed, low, high, hurt=False):
         u += 0.14 * u * (1 - u)
     x = np.interp(u * (len(x) - 1), np.arange(len(x)), x)
     return np.tanh(x / (3.6 * np.std(x)))
+
+
+def water_recordings(folder):
+    # Keep the initial entry splash out of the repeating swimming/rowing stroke.
+    splash = take(folder, 398032, 0.045, 0.81, 0.86, 100, 3600)
+    write("splash", splash, 0.082, 0.028)
+    paddle = take(folder, 316598, 0.48, 1.18, 0.88, 140, 2150)
+    write("paddle", paddle, 0.070, 0.065)
 
 
 def forest_recordings(folder):
@@ -393,6 +435,7 @@ if __name__ == "__main__":
     parser.add_argument("--recordings", type=Path, help="Directory containing CC0 recordings")
     args = parser.parse_args()
     if args.recordings:
+        water_recordings(args.recordings)
         field_recordings(args.recordings)
         forest_recordings(args.recordings)
         raise SystemExit

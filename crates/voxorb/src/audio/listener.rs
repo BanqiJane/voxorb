@@ -172,11 +172,17 @@ impl Listener {
         }
 
         let p = &game.player;
+        // Physics samples the feet before the last movement substep. A stride
+        // can finish over submerged sand on the very frame we enter the water.
+        let pos = Vec3::new(p.x, p.y, p.z);
+        let feet = (pos + Vec3::Y * 0.1).floor().as_ivec3();
         let now = Pose {
-            pos: Vec3::new(p.x, p.y, p.z),
+            pos,
             grounded: p.on_ground,
             vy: p.vy,
-            water: p.feet_in_water || p.eye_in_water,
+            water: p.feet_in_water
+                || p.eye_in_water
+                || (p.on_ground && is_water(game.world.get_block_raw(feet.x, feet.y, feet.z))),
             hp: p.hp,
             walking: !p.flying && p.mode != GameMode::Spectator && p.mounted_boat.is_none(),
         };
@@ -197,19 +203,30 @@ impl Listener {
             self.distance = 0.;
             return;
         }
-        if !now.grounded && !now.water {
+        if now.water {
+            // Count vertical strokes too. Crouching to dive shouldn't shorten
+            // the interval between strokes as it would on foot.
+            const STROKE: f32 = 2.6;
+            self.distance += delta.length();
+            if self.distance >= STROKE {
+                self.distance %= STROKE;
+                game.sounds.push(if p.eye_in_water {
+                    Cue::Swim
+                } else {
+                    Cue::Paddle
+                });
+            }
+            return;
+        }
+        if !now.grounded {
             if last.grounded && now.vy > 2. {
                 game.sounds.push(Cue::Jump);
             }
             self.distance = 0.;
             return;
         }
-        let landing = !last.grounded && now.grounded && last.vy < -3. && !now.water;
-        self.distance += if now.water {
-            delta.length()
-        } else {
-            delta.xz().length()
-        };
+        let landing = !last.grounded && last.vy < -3.;
+        self.distance += delta.xz().length();
         let (stride, gain) = match p.stance {
             Stance::Standing if p.sprinting => (2.3, 0.57),
             Stance::Standing => (2.05, 0.43),
@@ -218,15 +235,11 @@ impl Listener {
         };
         if landing || self.distance >= stride {
             self.distance = if landing { 0. } else { self.distance % stride };
-            if now.water {
-                game.sounds.push(Cue::Paddle);
-            } else {
-                let cell = (now.pos - Vec3::Y * 0.06).floor().as_ivec3();
-                let id = game.world.get_block_raw(cell.x, cell.y, cell.z);
-                if id != block::AIR {
-                    game.sounds
-                        .push(Cue::Step(id, if landing { 0.60 } else { gain }));
-                }
+            let cell = (now.pos - Vec3::Y * 0.06).floor().as_ivec3();
+            let id = game.world.get_block_raw(cell.x, cell.y, cell.z);
+            if id != block::AIR && !is_water(id) {
+                game.sounds
+                    .push(Cue::Step(id, if landing { 0.60 } else { gain }));
             }
         }
     }

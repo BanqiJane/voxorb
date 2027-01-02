@@ -7,6 +7,7 @@ mod pause;
 mod scanner;
 mod stacks;
 mod tablet;
+mod target;
 pub(crate) mod wardrobe;
 pub(crate) use wardrobe::{DressingRoom, TryPose};
 mod world_map;
@@ -138,8 +139,11 @@ fn render_game_ui(
     ui.editing_search = false;
 
     // HUD when playing
+    let mut toast_top = 48.0;
     if ui.modal == ActiveModal::None {
-        draw_hud(ctx, &mut session, &settings, stats.ms);
+        if let Some(card) = draw_hud(ctx, &mut session, &settings, stats.ms) {
+            toast_top = card.bottom() + 6.0;
+        }
         if win_q
             .get_single()
             .is_ok_and(|win| win.cursor_options.grab_mode == bevy::window::CursorGrabMode::None)
@@ -231,7 +235,7 @@ fn render_game_ui(
     }
     if let Some((msg, _)) = &ui.status_toast {
         egui::Area::new(egui::Id::new("toast"))
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 48.0])
+            .anchor(egui::Align2::CENTER_TOP, [0.0, toast_top])
             .show(ctx, |u| {
                 egui::Frame::popup(u.style())
                     .fill(egui::Color32::from_rgba_unmultiplied(15, 20, 30, 210))
@@ -420,8 +424,8 @@ fn draw_hud(
     session: &mut GameSession,
     settings: &GameSettings,
     frame_ms: f32,
-) {
-    if settings.show_f3 && frame_ms > 0.0 {
+) -> Option<egui::Rect> {
+    let fps = if settings.show_f3 && frame_ms > 0.0 {
         egui::Area::new(egui::Id::new("fps"))
             .anchor(egui::Align2::CENTER_TOP, [0.0, 12.0])
             .show(ctx, |u| {
@@ -436,8 +440,12 @@ fn draw_hud(
                             frame_ms
                         ));
                     });
-            });
-    }
+            })
+            .response
+            .rect
+    } else {
+        egui::Rect::NOTHING
+    };
     let screen = ctx.screen_rect();
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
@@ -497,15 +505,17 @@ fn draw_hud(
                         });
                 });
         }
-        return;
+        return None;
     }
 
-    // Show the stage of the animal under the crosshair.
+    let mut target_id = None;
     if session.player.mode != GameMode::Spectator {
         let p = &session.player;
         let look = voxorb_core::perspective::look_vector(p.yaw as f64, p.pitch as f64);
         let dir = [look.x as f32, look.y as f32, look.z as f32];
-        if let Some((i, distance)) = session.mobs.raycast_distance(p.eye_pos(), dir, 7.) {
+        let mob_hit = session.mobs.raycast_distance(p.eye_pos(), dir, 7.);
+        target_id = target::item_id(session, dir, mob_hit.map(|(_, distance)| distance));
+        if let Some((i, distance)) = mob_hit {
             let mob = &session.mobs.mobs[i];
             let kind = mob.kind;
             let held = p.inventory.slots[p.selected_slot].as_ref().map(|s| s.id);
@@ -600,7 +610,7 @@ fn draw_hud(
     }
 
     // Top-left status bar (planet + eclipse + biome)
-    egui::Area::new(egui::Id::new("top_hud"))
+    let status = egui::Area::new(egui::Id::new("top_hud"))
         .anchor(egui::Align2::LEFT_TOP, [12.0, 10.0])
         .show(ctx, |u| {
             egui::Frame::NONE
@@ -722,10 +732,12 @@ fn draw_hud(
                         );
                     }
                 });
-        });
+        })
+        .response
+        .rect;
 
     // F3 Debug Panel
-    if settings.show_f3 {
+    let debug = if settings.show_f3 {
         egui::Area::new(egui::Id::new("f3_panel"))
             .anchor(egui::Align2::LEFT_TOP, [12.0, 96.0])
             .show(ctx, |u| {
@@ -757,11 +769,15 @@ fn draw_hud(
                             session.simulation_seconds
                         ));
                     });
-            });
-    }
+            })
+            .response
+            .rect
+    } else {
+        egui::Rect::NOTHING
+    };
 
     // Minimap (top-right, surface mode)
-    if settings.show_minimap && session.scene == SceneMode::Surface {
+    let minimap = if settings.show_minimap && session.scene == SceneMode::Surface {
         draw_minimap(
             ctx,
             session,
@@ -769,12 +785,15 @@ fn draw_hud(
             settings.minimap_size as f32,
             settings.show_minimap_coords,
             settings.show_map_markers,
-        );
-    }
+        )
+    } else {
+        egui::Rect::NOTHING
+    };
 
     if session.scene == SceneMode::Surface && session.player.mode != GameMode::Spectator {
         equipment::draw_hotbar(&painter, &session.player, screen);
     }
+    target_id.map(|id| target::draw(&painter, id, screen, [fps, status, minimap, debug]))
 }
 
 fn draw_minimap(
@@ -784,7 +803,7 @@ fn draw_minimap(
     minimap_size: f32,
     show_coords: bool,
     show_markers: bool,
-) {
+) -> egui::Rect {
     let map_px = minimap_size.clamp(MINIMAP_SIZE_MIN as f32, MINIMAP_SIZE_MAX as f32);
     let scale = map_px / 132.0;
     let step = match zoom {
@@ -916,7 +935,9 @@ fn draw_minimap(
                         );
                     }
                 });
-        });
+        })
+        .response
+        .rect
 }
 
 fn draw_inventory_modal(
@@ -980,7 +1001,9 @@ fn draw_inventory_modal(
                                                     Slot::Armor(i),
                                                     34.0,
                                                 );
-                                                resp.on_hover_text(*label);
+                                                if session.player.inventory.armor[i].is_none() {
+                                                    resp.on_hover_text(*label);
+                                                }
                                                 u.small(*label);
                                             });
                                         }
@@ -1022,11 +1045,11 @@ fn draw_inventory_modal(
                                             resp.clone().on_hover_text("每根原木产出 4 块木板，消耗斧头 1 点耐久。Shift 批量加工同种原木，斧头损坏时停止。");
                                         } else if let Some(chance) = recipe.mill_chance() {
                                             resp.clone().on_hover_text(format!(
-                                                "{name} · 成功率 {chance}%（Shift 批量碾磨）"
+                                                "成功率 {chance}%（Shift 批量碾磨）"
                                             ));
                                         } else {
                                             resp.clone().on_hover_text(format!(
-                                                "{name} ×{}（左键取出，Shift 批量合成）",
+                                                "每次合成 {} 个（左键取出，Shift 批量合成）",
                                                 recipe.output_count
                                             ));
                                         }
@@ -1224,9 +1247,7 @@ fn draw_catalog(u: &mut egui::Ui, session: &mut GameSession, ui: &mut UiState) {
             } else {
                 for id in ids {
                     u.horizontal(|u| {
-                        let (rect, _) =
-                            u.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::hover());
-                        draw_icon(u.painter(), id, rect);
+                        equipment::inline_icon(u, id, 28.);
                         if u.button(format!("{}  #{id}", display_name(id))).clicked() {
                             select_catalog_item(session, ui, id);
                         }
@@ -1350,9 +1371,7 @@ fn draw_recipe_book(
                     format!("{ingredients}\n{}", ready.err().unwrap_or(action))
                 };
                 u.horizontal(|u| {
-                    let (rect, _) =
-                        u.allocate_exact_size(egui::Vec2::splat(24.0), egui::Sense::hover());
-                    draw_icon(u.painter(), recipe.output_id, rect);
+                    equipment::inline_icon(u, recipe.output_id, 24.);
                     let label = if split {
                         format!("斧劈 · {name} ×{}", recipe.output_count)
                     } else if let Some(chance) = recipe.mill_chance() {
@@ -1367,10 +1386,7 @@ fn draw_recipe_book(
                     if machine || cat == "染色" || inputs.len() <= 2 {
                         u.label("←");
                         for &(id, n) in &inputs {
-                            let (rect, response) = u
-                                .allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
-                            draw_icon(u.painter(), id, rect);
-                            response.on_hover_text(display_name(id));
+                            equipment::inline_icon(u, id, 22.);
                             if n > 1 {
                                 u.small(format!("×{n}"));
                             }
