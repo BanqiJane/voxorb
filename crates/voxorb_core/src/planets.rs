@@ -2,7 +2,7 @@
 //! tunnel-wall ore concentration, waterfalls, and biomes.
 
 mod aquatic;
-pub use aquatic::{WaterBody, DEEP_OCEAN_DEPTH};
+pub use aquatic::{WaterBody, WaterColor, DEEP_OCEAN_DEPTH};
 mod continents;
 use continents::Continents;
 mod entrances;
@@ -531,6 +531,7 @@ pub struct ColumnSample {
     pub moisture: f64,
     pub has_ice_cap: bool,
     pub ice_depth: i32,
+    pub water_color: WaterColor,
     pub under_water_depth: i32,
     pub snow_layers: u8,
 }
@@ -1564,6 +1565,7 @@ impl PlanetTerrain {
                     moisture: 0.7,
                     has_ice_cap: false,
                     ice_depth: 0,
+                    water_color: WaterColor::RIVER,
                     under_water_depth: c.water - height,
                     snow_layers: 0,
                 };
@@ -1592,6 +1594,10 @@ impl PlanetTerrain {
                         moisture: 0.5,
                         has_ice_cap: true,
                         ice_depth,
+                        water_color: match origin {
+                            WaterOrigin::Ocean => WaterColor::sea(ClimateZone::Frigid),
+                            _ => WaterColor::RIVER,
+                        },
                         under_water_depth,
                         snow_layers: 0,
                     };
@@ -1612,6 +1618,7 @@ impl PlanetTerrain {
                             moisture: 0.3,
                             has_ice_cap: false,
                             ice_depth: 0,
+                            water_color: WaterColor::sea(ClimateZone::Frigid),
                             under_water_depth: 0,
                             snow_layers: 1,
                         };
@@ -1629,6 +1636,7 @@ impl PlanetTerrain {
                         moisture: 0.4,
                         has_ice_cap: false,
                         ice_depth: 0,
+                        water_color: WaterColor::RIVER,
                         under_water_depth: 0,
                         snow_layers: 1,
                     };
@@ -1663,6 +1671,7 @@ impl PlanetTerrain {
                         moisture: 0.4,
                         has_ice_cap: false,
                         ice_depth: 0,
+                        water_color: WaterColor::RIVER,
                         under_water_depth: 0,
                         snow_layers: 0,
                     };
@@ -1676,6 +1685,13 @@ impl PlanetTerrain {
                     let safe = smooth01(1.0 - spawn_dist / 64.0);
                     moisture = lerp(moisture, moisture.clamp(0.56, 0.76), safe);
                 }
+                let coast = if self.continents.is_some() {
+                    0.43
+                } else {
+                    0.39
+                };
+                let water_color =
+                    WaterColor::life(climate, continent - coast, moisture, variant, height - sea);
                 if (sea..=sea + 7).contains(&height) && moisture >= 0.67 {
                     let swamp = match climate {
                         ClimateZone::Tropical if spawn_dist >= 56.0 && variant < 0.39 => {
@@ -1696,6 +1712,7 @@ impl PlanetTerrain {
                             moisture,
                             has_ice_cap: false,
                             ice_depth: 0,
+                            water_color,
                             under_water_depth: depth,
                             snow_layers: 0,
                         };
@@ -1706,12 +1723,7 @@ impl PlanetTerrain {
                 if height <= sea + 3 {
                     let patch = self.sample_field(x, z, shore_patch_at);
                     let rock = self.sample_field(x, z, shore_rock_at);
-                    let inland_water = continent
-                        >= if self.continents.is_some() {
-                            0.43
-                        } else {
-                            0.39
-                        };
+                    let inland_water = continent >= coast;
                     if height < sea {
                         // Inland rivers & lakes are NEVER labeled as oceans!
                         if inland_water {
@@ -1740,6 +1752,7 @@ impl PlanetTerrain {
                                 moisture,
                                 has_ice_cap: false,
                                 ice_depth: 0,
+                                water_color,
                                 under_water_depth: (sea - height).max(0),
                                 snow_layers: 0,
                             };
@@ -1762,6 +1775,7 @@ impl PlanetTerrain {
                                 moisture,
                                 has_ice_cap: false,
                                 ice_depth: 0,
+                                water_color,
                                 under_water_depth: (sea - height).max(0),
                                 snow_layers: 0,
                             };
@@ -1784,6 +1798,7 @@ impl PlanetTerrain {
                                 moisture,
                                 has_ice_cap: false,
                                 ice_depth: 0,
+                                water_color,
                                 under_water_depth: (sea - height).max(0),
                                 snow_layers: 0,
                             };
@@ -1798,6 +1813,7 @@ impl PlanetTerrain {
                             moisture,
                             has_ice_cap: true,
                             ice_depth: 1,
+                            water_color,
                             under_water_depth: (sea - height).max(0),
                             snow_layers: 0,
                         };
@@ -1815,6 +1831,7 @@ impl PlanetTerrain {
                                 moisture,
                                 has_ice_cap: false,
                                 ice_depth: 0,
+                                water_color,
                                 under_water_depth: 0,
                                 snow_layers: 0,
                             };
@@ -1830,6 +1847,7 @@ impl PlanetTerrain {
                                 moisture,
                                 has_ice_cap: false,
                                 ice_depth: 0,
+                                water_color,
                                 under_water_depth: 0,
                                 snow_layers: 0,
                             };
@@ -1845,6 +1863,7 @@ impl PlanetTerrain {
                                 moisture,
                                 has_ice_cap: false,
                                 ice_depth: 0,
+                                water_color,
                                 under_water_depth: 0,
                                 snow_layers: 0,
                             };
@@ -1863,6 +1882,7 @@ impl PlanetTerrain {
                                 moisture,
                                 has_ice_cap: false,
                                 ice_depth: 0,
+                                water_color,
                                 under_water_depth: 0,
                                 snow_layers: 0,
                             };
@@ -1878,6 +1898,7 @@ impl PlanetTerrain {
                                 moisture,
                                 has_ice_cap: false,
                                 ice_depth: 0,
+                                water_color,
                                 under_water_depth: 0,
                                 snow_layers: 0,
                             };
@@ -1893,6 +1914,7 @@ impl PlanetTerrain {
                                 moisture,
                                 has_ice_cap: false,
                                 ice_depth: 0,
+                                water_color,
                                 under_water_depth: 0,
                                 snow_layers: 0,
                             };
@@ -1960,6 +1982,7 @@ impl PlanetTerrain {
                     moisture,
                     has_ice_cap: false,
                     ice_depth: 0,
+                    water_color,
                     under_water_depth: 0,
                     snow_layers: 0,
                 }
@@ -1995,6 +2018,7 @@ impl PlanetTerrain {
                     moisture: 0.0,
                     has_ice_cap: false,
                     ice_depth: 0,
+                    water_color: WaterColor::OCEAN,
                     under_water_depth: 0,
                     snow_layers: 0,
                 }
@@ -2038,6 +2062,7 @@ impl PlanetTerrain {
                     moisture: 1.0,
                     has_ice_cap: false,
                     ice_depth: 0,
+                    water_color: WaterColor::OCEAN,
                     under_water_depth: (sea - height).max(0),
                     snow_layers: 0,
                 }
@@ -2056,6 +2081,7 @@ impl PlanetTerrain {
                 moisture: 0.0,
                 has_ice_cap: false,
                 ice_depth: 0,
+                water_color: WaterColor::OCEAN,
                 under_water_depth: 0,
                 snow_layers: 0,
             },
@@ -2101,6 +2127,11 @@ impl PlanetTerrain {
                     } else {
                         0
                     },
+                    water_color: if is_river {
+                        WaterColor::RIVER
+                    } else {
+                        WaterColor::sea(ClimateZone::Frigid)
+                    },
                     under_water_depth: water_depth,
                     snow_layers: if is_sea || is_river || bname == "冰川" {
                         0
@@ -2145,11 +2176,17 @@ impl PlanetTerrain {
                     moisture: 0.0,
                     has_ice_cap: false,
                     ice_depth: 0,
+                    water_color: WaterColor::OCEAN,
                     under_water_depth: 0,
                     snow_layers: 0,
                 }
             }
         }
+    }
+
+    pub(crate) fn double_grass_at(&self, x: i32, z: i32) -> bool {
+        // Independent of species and density, so existing patches keep their roots.
+        hash2(x, z, self.seed ^ 0x5a37) < 0.25
     }
 
     fn plant_at(&self, x: i32, z: i32, col: &ColumnSample) -> (u8, i32) {
@@ -2240,6 +2277,7 @@ impl PlanetTerrain {
 
     pub fn generate_chunk(&self, cx: i32, cz: i32) -> crate::trees::GeneratedChunk {
         let mut data = vec![block::AIR; CHUNK_VOLUME];
+        let mut water_colors = Vec::with_capacity((CHUNK * CHUNK) as usize);
         let x0 = cx * CHUNK;
         let z0 = cz * CHUNK;
         let is_mine = self.config.planet_type.is_mine_type();
@@ -2250,11 +2288,13 @@ impl PlanetTerrain {
                 PlanetType::Mineral | PlanetType::Scorched
             );
         let mut openings = Vec::new();
+        let mut tall_grass = Vec::new();
         let mut lowest_rock_top = HEIGHT;
         for lz in 0..16 {
             for lx in 0..16 {
                 let (wx, wz) = self.canonical_xz(x0 + lx as i32, z0 + lz as i32);
                 let col = self.column_at(wx, wz);
+                water_colors.push(col.water_color);
                 let water = col.fluid_level(self.config.sea_level);
                 let h = col.height;
                 let column = lz * 16 + lx;
@@ -2314,6 +2354,9 @@ impl PlanetTerrain {
                     for y in h + 1..=h + n {
                         data[column + y as usize * 256] = id;
                     }
+                    if id == block::TALL_GRASS && h + 2 < HEIGHT && self.double_grass_at(wx, wz) {
+                        tall_grass.push(column + (h + 1) as usize * 256);
+                    }
                 } else if self.config.planet_type == PlanetType::Desert
                     && self.desert_has_life
                     && col.biome_name == "沙丘谷地"
@@ -2338,8 +2381,15 @@ impl PlanetTerrain {
         }
 
         let mut result = crate::trees::GeneratedChunk::from(data);
+        result.water_colors = water_colors;
         if self.config.planet_type == PlanetType::Life {
             self.generate_trees(&mut result, cx, cz, &entrances);
+            // Trees and saplings can replace either half of a prospective clump.
+            for base in tall_grass {
+                if result[base] == block::TALL_GRASS && result[base + 256] == block::AIR {
+                    result.data[base + 256] = block::TALL_GRASS;
+                }
+            }
         }
         result
     }

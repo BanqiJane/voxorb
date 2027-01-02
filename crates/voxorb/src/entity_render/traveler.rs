@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use voxorb_core::{
     appearance::*,
     boats::PASSENGER_Z,
-    player::{Stance, SwimMode, SPRINT_SPEED, WALK_SPEED},
+    player::{Stance, SwimMode, FAST_SWIM_SPEED, SPRINT_SPEED, SWIM_SPEED, WALK_SPEED},
 };
 
 pub(super) struct ArmRig {
@@ -133,6 +133,10 @@ pub(super) struct Motion {
     pub armed: bool,
 }
 
+pub(crate) fn swim_stroke_rate(speed: f32, dive: f32) -> f32 {
+    2.6 + 3.3 * speed.min(FAST_SWIM_SPEED) / SWIM_SPEED - 0.9 * dive
+}
+
 impl PlayerRig {
     pub fn seated(&mut self, tf: &mut Query<&mut Transform>) {
         if let Ok(mut t) = tf.get_mut(self.chest) {
@@ -191,10 +195,11 @@ impl PlayerRig {
         self.swim += (f32::from(swimming.is_some()) - self.swim) * blend;
         self.dive += (f32::from(swimming == Some(SwimMode::Dive)) - self.dive) * blend;
         let (swim, dive) = (self.swim, self.dive);
-        let effort = (v.length() / 3.2).min(1.);
+        let swim_speed = v.length();
+        let effort = (swim_speed / SWIM_SPEED).min(1.);
         let rate = (3. + 1.65 * speed)
             .min(13. + 2. * run)
-            .lerp(2.6 + 3.3 * effort - 0.9 * dive, swim);
+            .lerp(swim_stroke_rate(swim_speed, dive), swim);
         self.phase = (self.phase + dt * rate) % std::f32::consts::TAU;
         let (step, lift) = self.phase.sin_cos();
         let forward = (-v.z / speed.max(0.01)).clamp(-1., 1.);

@@ -85,6 +85,52 @@ fn native_fish_and_loaded_water_in_each_climate() {
 }
 
 #[test]
+fn natural_grasses_mix_both_heights_and_respect_saved_cuts() {
+    let mut world = home();
+    for (id, medium, cx, cz) in [
+        (block::TALL_GRASS, block::AIR, 37, 42),
+        (block::WATER_GRASS, block::WATER, 12, 0),
+        (block::WATER_GRASS, block::WATER, -19, -46),
+    ] {
+        let mut heights = [0; 2];
+        for key in [(cx, cz), (cx + 1, cz), (cx, cz - 1), (cx - 1, cz)] {
+            let mut chunk = world.terrain.generate_chunk(key.0, key.1);
+            let mut cut = None;
+            for i in 256..chunk.len() - 512 {
+                if chunk[i] != id || chunk[i - 256] == id {
+                    continue;
+                }
+                assert!(voxorb_core::blocks::has_support(id, chunk[i - 256]));
+                let double = chunk[i + 256] == id;
+                heights[usize::from(double)] += 1;
+                if double {
+                    assert_ne!(chunk[i + 512], id);
+                    cut = Some(i);
+                }
+            }
+            if let Some(i) = cut {
+                let local = ((i % 16) as u8, (i / 256) as u16, (i / 16 % 16) as u8);
+                let mut built = chunk.data.clone();
+                world
+                    .edits
+                    .entry(key)
+                    .or_default()
+                    .insert(local, block::STONE);
+                world.apply_chunk_edits(key, &mut built);
+                assert_eq!(built[i + 256], medium);
+                world.edits.entry(key).or_default().insert(local, medium);
+                world.apply_chunk_edits(key, &mut chunk.data);
+                assert_eq!(chunk[i + 256], medium);
+            }
+        }
+        assert!(
+            heights.iter().all(|&n| n > 0),
+            "{id} at {cx},{cz}: {heights:?}"
+        );
+    }
+}
+
+#[test]
 fn natural_sediments_reefs_and_roots() {
     let mut world = home();
     let mut river = [0; 256];
@@ -123,8 +169,8 @@ fn natural_sediments_reefs_and_roots() {
                 let b = world.get_block(x, y, z);
                 assert!(is_water(b));
                 if waterlogged(b) && y != lo {
-                    assert_eq!(b, block::KELP);
-                    assert_eq!(world.get_block(x, y - 1, z), block::KELP);
+                    assert!(b == block::KELP || (b == block::WATER_GRASS && y == lo + 1));
+                    assert_eq!(world.get_block(x, y - 1, z), b);
                 }
                 reef[b as usize] += 1;
             }

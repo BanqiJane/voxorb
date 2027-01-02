@@ -9,8 +9,8 @@ use crate::container::Container;
 use crate::dyes::concrete_for_cement;
 use crate::leaf_textures::{leaf_cube_uv, leaf_frond_uv, leaf_slot_for_block};
 use crate::planets::{
-    life_region_band, regions_for_planet_type, PlanetTerrain, RegionGroup, DEEP_OCEAN_DEPTH,
-    HOME_X, HOME_Z,
+    life_region_band, regions_for_planet_type, PlanetTerrain, RegionGroup, WaterColor,
+    DEEP_OCEAN_DEPTH, HOME_X, HOME_Z,
 };
 use crate::shapes::{
     get_chest_pair, get_shape_boxes, mirror_block_facing, torch_wall_dir, BlockAccess,
@@ -20,9 +20,7 @@ use crate::terrain_common::{CHUNK, CHUNK_USIZE, CHUNK_VOLUME, HEIGHT, HEIGHT_USI
 use crate::textures::{block_tile_index, tile_uv, FaceRole};
 use crate::trees::{Foliage, GeneratedChunk, TreePart};
 use crate::voyage::SurfaceMarker;
-use crate::water::{
-    fluid_corner_heights, is_water_replaceable, water_tint_over, FluidWorld, WATER_TINT_DEPTH,
-};
+use crate::water::{fluid_corner_heights, is_water_replaceable, FluidWorld, WATER_TINT_DEPTH};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 mod cement;
@@ -40,6 +38,7 @@ pub struct Chunk {
     pub cx: i32,
     pub cz: i32,
     pub data: Vec<u8>,
+    water_colors: Vec<WaterColor>,
     /// Only uncured blocks need to be revisited when it rains or a neighbor loads.
     cement: HashSet<BlockPos>,
     pub(crate) trees: HashMap<u16, TreePart>,
@@ -85,6 +84,7 @@ impl Chunk {
             cx,
             cz,
             data,
+            water_colors: Vec::new(),
             trees: HashMap::new(),
             wild_roots: HashMap::new(),
             sky_light: vec![0; CHUNK_VOLUME],
@@ -306,11 +306,26 @@ impl World {
                     && (lx as usize) < CHUNK_USIZE
                     && (lz as usize) < CHUNK_USIZE
                 {
-                    data[Chunk::idx(lx as usize, y as usize, lz as usize)] = id;
+                    let i = Chunk::idx(lx as usize, y as usize, lz as usize);
+                    let above = i + CHUNK_USIZE * CHUNK_USIZE;
+                    // A previous build may have replaced a short clump with a
+                    // solid block. Do not sprout its new tip on the building.
+                    if matches!(data[i], block::TALL_GRASS | block::WATER_GRASS)
+                        && data[i] != id
+                        && data.get(above) == Some(&data[i])
+                        && !chunk_edits.contains_key(&(lx, y + 1, lz))
+                    {
+                        data[above] = if waterlogged(data[i]) {
+                            block::WATER
+                        } else {
+                            block::AIR
+                        };
+                    }
+                    data[i] = id;
                 }
             }
-            // A pre-aquatic save may have removed the bed, a source, or one
-            // segment of a newly generated kelp stalk. Resolve after all edits
+            // An older save may have removed the ground or the lower half of
+            // a newly generated stalk. Resolve support after all edits
             // so hash-map order cannot affect any surviving upper segments.
             for &(lx, y, lz) in chunk_edits.keys() {
                 if lx >= CHUNK as u8 || lz >= CHUNK as u8 {
@@ -319,7 +334,7 @@ impl World {
                 for above in y as usize + 1..HEIGHT_USIZE {
                     let i = Chunk::idx(lx as usize, above, lz as usize);
                     let id = data[i];
-                    if !(waterlogged(id) || is_floating_plant(id))
+                    if !(id == block::TALL_GRASS || waterlogged(id) || is_floating_plant(id))
                         || has_support(id, data[i - CHUNK_USIZE * CHUNK_USIZE])
                     {
                         break;
@@ -342,6 +357,7 @@ impl World {
     ) -> bool {
         let GeneratedChunk {
             mut data,
+            water_colors,
             mut trees,
             wild,
         } = generated.into();
@@ -388,6 +404,7 @@ impl World {
             }
         }
         let mut chunk = Chunk::new(cx, cz, data);
+        chunk.water_colors = water_colors;
         chunk.trees = trees;
         for (base @ (x, y, z), tree) in wild {
             let (_, lx, lz) = Self::chunk_of(x, z);
@@ -1441,11 +1458,12 @@ impl World {
                 .get(&key)
                 .map(|chunk| (chunk, Chunk::idx(x, 0, z)))
         });
+        let column_index = |x: i32, z: i32| (z - z0 + 1) as usize * STRIDE + (x - x0 + 1) as usize;
         let sample = |x: i32, y: i32, z: i32| {
             if !(0..HEIGHT).contains(&y) {
                 return (block::AIR, if y < 0 { 0 } else { 15 }, 0);
             }
-            let index = (z - z0 + 1) as usize * STRIDE + (x - x0 + 1) as usize;
+            let index = column_index(x, z);
             let Some((chunk, col)) = columns[index] else {
                 return (block::AIR, 15, 0);
             };
@@ -1463,6 +1481,41 @@ impl World {
                 id
             };
             (id, chunk.sky_light[i], chunk.block_light[i])
+        };
+        // Cache the last visible layer per column. A water surface can share
+        // all four corners with its neighbors, even across a chunk boundary.
+        let mut water_cache = [(-1, [0.0; 4]); STRIDE * STRIDE];
+        let mut water_tint_at = |x, y, z, top: bool| {
+            let mut column_tint = |x, z| {
+                let i = column_index(x, z);
+                if water_cache[i].0 != y {
+                    let mut depth = 1;
+                    while depth < WATER_TINT_DEPTH && is_water(sample(x, y - depth, z).0) {
+                        depth += 1;
+                    }
+                    let color = columns[i]
+                        .and_then(|(chunk, col)| chunk.water_colors.get(col).copied())
+                        .unwrap_or_else(|| self.terrain.column_at(x, z).water_color);
+                    water_cache[i] = (y, color.surface_tint(depth));
+                }
+                water_cache[i].1
+            };
+            if !top {
+                return column_tint(x, z);
+            }
+            // Only water at this level contributes. At least the face being
+            // drawn touches this corner, including when it holds a plant.
+            let mut sum = [0.0; 4];
+            let mut count = 0.0;
+            for (sx, sz) in [(x - 1, z - 1), (x, z - 1), (x - 1, z), (x, z)] {
+                if is_water(sample(sx, y, sz).0) {
+                    for (channel, value) in sum.iter_mut().zip(column_tint(sx, sz)) {
+                        *channel += value;
+                    }
+                    count += 1.0;
+                }
+            }
+            sum.map(|v| v / count)
         };
         let definitions = &*crate::blocks::BLOCKS;
         let block_def = |id: u8| &definitions[id as usize];
@@ -1822,8 +1875,7 @@ impl World {
                             // column is not an air pocket. Its vertical face
                             // would blend over the ocean all the way to the bed.
                             if is_water && dir[1] == 0 && wy <= self.terrain.config.sea_level {
-                                let index =
-                                    (nz - z0 + 1) as usize * STRIDE + (nx - x0 + 1) as usize;
+                                let index = column_index(nx, nz);
                                 if columns[index].is_none() {
                                     continue;
                                 }
@@ -1942,14 +1994,14 @@ impl World {
                             }
                         }
                         if is_water {
-                            let mut depth = 1;
-                            while depth < WATER_TINT_DEPTH
-                                && crate::block_ids::is_water(sample(wx, wy - depth, wz).0)
-                            {
-                                depth += 1;
-                            }
-                            let tint = water_tint_over(depth, sample(wx, wy - depth, wz).0);
-                            for color in &mut cols {
+                            for (color, corner) in cols.iter_mut().zip(corners) {
+                                let tint = if dir[1] == 1 {
+                                    let x = wx + corner[0] as i32;
+                                    let z = wz + corner[2] as i32;
+                                    water_tint_at(x, wy, z, true)
+                                } else {
+                                    water_tint_at(wx, wy, wz, false)
+                                };
                                 for (channel, factor) in color.iter_mut().zip(tint) {
                                     *channel *= factor;
                                 }

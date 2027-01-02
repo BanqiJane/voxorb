@@ -515,22 +515,19 @@ pub(super) fn sync_camera_and_lighting(
     let sf = session.sun_factor * settings.brightness;
     view.water_absorption = 0.;
     let bg = if session.player.eye_in_water {
-        let ocean = session
+        let column = session
             .world
             .terrain
             .column_at(eye.x.floor() as i32, eye.z.floor() as i32);
-        let depth = ocean.dive_depth(eye.y);
+        let depth = column.dive_depth(eye.y);
         view.water_absorption = smooth_band(depth as f64, 10., 78.) as f32;
         let light = (0.12 + 0.88 * sf) / (1. + depth * 0.045);
-        let [r, g, b] = match ocean.water_body() {
-            Some(voxorb_core::planets::WaterBody::Fresh) => [0.08, 0.46, 0.44],
-            _ => [0.025, 0.43, 0.61],
-        };
+        let [r, g, b] = column.water_color.rgb();
         let absorb = view.water_absorption;
         Color::srgb(
-            r * light * (1. - 0.85 * absorb),
-            g * light * (1. - 0.55 * absorb),
-            b * light * (1. - 0.20 * absorb),
+            r * 0.42 * light * (1. - 0.85 * absorb),
+            g * 0.62 * light * (1. - 0.55 * absorb),
+            b * 0.70 * light * (1. - 0.20 * absorb),
         )
     } else if session.player.eye_in_lava {
         Color::srgb(0.65, 0.18, 0.04)

@@ -39,7 +39,8 @@ clips! {
     Chicken => "chicken", ChickenHurt => "chicken_hurt",
     Duck => "duck", DuckHurt => "duck_hurt",
     Goose => "goose", GooseHurt => "goose_hurt",
-    Frog => "frog", FrogHurt => "frog_hurt",
+    Frog => "frog", FrogPair => "frog_pair", FrogTrill => "frog_trill",
+    FrogShort => "frog_short", FrogHurt => "frog_hurt",
     Tadpole => "tadpole", TadpoleHurt => "tadpole_hurt",
     Fish => "fish", FishHurt => "fish_hurt",
     Squid => "squid", SquidHurt => "squid_hurt",
@@ -122,7 +123,10 @@ impl Cue {
         match self {
             Self::Step(id, gain) => (material(id).step, gain, 0.95 * variation),
             Self::Mine(id) => (material(id).tap, 0.39, 0.92 * variation),
-            Self::Place(id) => (material(id).tap, 0.53, 0.78 * variation),
+            Self::Use(LAMP_OFF | LAMP_ON) | Self::Select => (Select, 0.17, 1.0),
+            Self::Place(id) | Self::Use(id) => (material(id).tap, 0.53, 0.78 * variation),
+            Self::Board => Self::Place(PLANKS).sample(variation),
+            Self::Shear => Self::Break(WOOL).sample(variation),
             Self::Break(id) if is_plant_block(id) => {
                 let clip = if variation < 1. {
                     PluckGrass
@@ -146,11 +150,25 @@ impl Cue {
                     TreeSound::Impact => (TreeImpact, 0.86 * gain, speed.sqrt() * variation),
                 }
             }
-            Self::Splash => (Splash, 0.56, variation),
-            Self::Paddle => (Paddle, 0.36, variation),
+            Self::Splash => (Splash, 0.45, variation),
+            Self::Paddle => (Paddle, 0.30, variation),
             Self::Swim => (Swim, 0.32, variation),
             Self::Jump => (Jump, 0.30, 0.93 * variation),
             Self::Hit => (Hit, 0.43, 0.90 * variation),
+            Self::Call(v) if v.kind == MobKind::Frog => {
+                // Use the four quarters of the listener's 0.93..1.07 variation.
+                // Let the recording supply most of the pitch and rhythm changes.
+                let clip = if variation < 0.965 {
+                    FrogShort
+                } else if variation < 1. {
+                    FrogPair
+                } else if variation < 1.035 {
+                    Frog
+                } else {
+                    FrogTrill
+                };
+                (clip, 0.56, 1. + (variation - 1.) * 0.25)
+            }
             Self::Call(v) => (voice(v.kind).0, 0.80, v.pitch() * variation),
             Self::MobHurt(v) => (voice(v.kind).1, 0.63, v.pitch() * variation),
             Self::Hurt => (Hurt, 0.88, variation),
@@ -159,7 +177,6 @@ impl Cue {
             Self::Craft => (Craft, 0.50, 1.0),
             Self::Open => (Open, 0.30, 1.0),
             Self::Close => (Close, 0.25, 1.0),
-            Self::Select => (Select, 0.17, 1.0),
             Self::Travel => (Travel, 0.55, 1.0),
             Self::Thunder(gain) => (Thunder, gain, variation),
         }
@@ -240,8 +257,7 @@ mod tests {
             let power: f32 = samples.iter().map(|x| x * x).sum();
             let treble: f32 = samples.windows(2).map(|s| (s[1] - s[0]).powi(2)).sum();
             let limit: f32 = match clip {
-                Splash => 0.34,
-                Paddle => 0.23,
+                Paddle | Splash => 0.13,
                 PluckGrass | PluckGrassAlt => 0.20,
                 _ => 0.14,
             };
@@ -266,6 +282,19 @@ mod tests {
             let (call, reaction) = voice(kind);
             assert!(clips.insert(call) && clips.insert(reaction), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn frog_calls_vary_by_recording_with_little_pitch_shift() {
+        let frog = voxorb_core::mobs::Mob::new(1, MobKind::Frog, 0., 0., 0., 0.);
+        let call = Cue::Call((&frog).into());
+        let clips = [0.94, 0.98, 1., 1.06].map(|v| {
+            let (clip, gain, speed) = call.sample(v);
+            assert!(gain < 0.8 && (0.98..1.02).contains(&speed));
+            assert!(samples(clip).iter().all(|x| x.abs() < 0.52));
+            clip
+        });
+        assert_eq!(clips, [FrogShort, FrogPair, Frog, FrogTrill]);
     }
 
     #[test]

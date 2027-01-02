@@ -488,7 +488,19 @@ impl World {
         let size = self.terrain.surface_size.unwrap_or_default();
         let sign = if tree.flip_z { -1 } else { 1 };
         for (xx, yy, zz) in obsolete {
-            self.change_block((xx, yy, zz), block::AIR, 0, tree.wild);
+            // A rising wild crown uncovers the same grass tip that terrain
+            // generation would place when rebuilding this stage on reload.
+            let pos = (xx, yy, zz);
+            let uncovered = if tree.wild
+                && self.get_block_raw(xx, yy - 1, zz) == block::TALL_GRASS
+                && self.terrain.double_grass_at(xx, zz)
+                && self.has_support_at(block::TALL_GRASS, pos)
+            {
+                block::TALL_GRASS
+            } else {
+                block::AIR
+            };
+            self.change_block(pos, uncovered, 0, tree.wild);
         }
         for c in next {
             let (xx, zz) = (rx + c.dx, rz + sign * c.dz);

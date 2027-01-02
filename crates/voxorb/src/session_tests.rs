@@ -309,6 +309,7 @@ fn pause_tabs_and_local_time_buttons_work_without_resuming_play() {
     let file = Scratch::new("pause-menu");
     let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
     assert!(!settings.auto_jump);
+    assert!(!settings.keep_inventory && !settings.show_sound_captions);
     let mut ui = UiState {
         modal: ActiveModal::Pause,
         ..Default::default()
@@ -390,6 +391,9 @@ fn pause_tabs_and_local_time_buttons_work_without_resuming_play() {
     game.save_pending = false;
     click("静音", &mut game, &mut ui);
     assert!(game.save_pending);
+    game.save_pending = false;
+    click("声音字幕", &mut game, &mut ui);
+    assert!(game.save_pending);
     click("试听音效", &mut game, &mut ui);
     assert!(game.sounds.is_empty());
     click("地图与传送", &mut game, &mut ui);
@@ -416,10 +420,14 @@ fn pause_tabs_and_local_time_buttons_work_without_resuming_play() {
     click("游戏", &mut game, &mut ui);
     game.save_pending = false;
     click("自动跳跃", &mut game, &mut ui);
-    assert!(game.save_pending && settings.auto_jump);
+    assert!(game.save_pending);
+    game.save_pending = false;
+    click("死亡不掉落", &mut game, &mut ui);
+    assert!(game.save_pending && settings.auto_jump && settings.keep_inventory);
     game.save(&settings, &ui).unwrap();
     let (_, restored) = GameSession::bootstrap(&file.options()).unwrap();
     assert!(restored.auto_jump);
+    assert!(restored.keep_inventory && restored.show_sound_captions);
     assert!(restored.audio.muted);
 }
 
@@ -1024,6 +1032,89 @@ fn input_app(game: GameSession, settings: crate::state::GameSettings) -> bevy::p
         .insert_resource(game)
         .insert_resource(settings);
     app
+}
+
+#[test]
+fn double_tap_forward_accelerates_swimming_and_still_allows_diving() {
+    use bevy::{prelude::*, time::TimeUpdateStrategy};
+    use voxorb_core::player::{SwimMode, FAST_SWIM_SPEED, SWIM_SPEED};
+    let file = Scratch::new("fast-swim");
+    let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+    settings.spawn_passive = false;
+    game.world.ensure_chunk(0, 0);
+    for z in 1..=15 {
+        for y in 194..=200 {
+            game.world.set_block(8, y, z, block::WATER, 0);
+        }
+    }
+    (game.player.x, game.player.y, game.player.z) = (8.5, 199.45, 13.5);
+    game.player.yaw = 0.;
+    let mut app = input_app(game, settings);
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(50),
+    ));
+    app.update();
+    let mut tick = |forward, down| {
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.clear();
+        for (key, held) in [(KeyCode::KeyW, forward), (KeyCode::ShiftLeft, down)] {
+            if held {
+                keys.press(key);
+            } else {
+                keys.release(key);
+            }
+        }
+        app.update();
+        app.world().resource::<GameSession>().player.clone()
+    };
+    assert!(!tick(true, false).sprinting);
+    tick(false, false);
+    assert!(tick(true, false).sprinting);
+    for _ in 0..8 {
+        tick(true, false);
+    }
+    let surface = tick(true, false);
+    assert_eq!(surface.swim_mode(), Some(SwimMode::Surface));
+    assert!(-surface.vz > SWIM_SPEED);
+    for _ in 0..12 {
+        tick(true, true);
+    }
+    let dive = tick(true, true);
+    assert_eq!(dive.swim_mode(), Some(SwimMode::Dive));
+    assert!(dive.sprinting && dive.vy < 0. && (-dive.vz - FAST_SWIM_SPEED).abs() < 0.05);
+    assert!(!tick(false, true).sprinting);
+    assert!(!tick(true, true).sprinting);
+    tick(false, true);
+    assert!(tick(true, true).sprinting);
+}
+
+#[test]
+fn survival_respawn_keeps_inventory_and_armor_only_when_enabled() {
+    let file = Scratch::new("keep-inventory");
+    for keep in [false, true] {
+        let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+        settings.keep_inventory = keep;
+        game.player.inventory = Default::default();
+        game.player.inventory.slots[0] = Some(ItemStack::new(item::IRON_PICKAXE, 1, Some(12)));
+        game.player.inventory.slots[20] = Some(ItemStack::new(block::SAND.into(), 17, None));
+        game.player.inventory.armor[0] = Some(ItemStack::new(item::IRON_HELMET, 1, Some(21)));
+        let before = game.player.inventory.clone();
+        game.player.hp = 0;
+        let mut app = input_app(game, settings);
+        app.update();
+        let game = app.world().resource::<GameSession>();
+        assert_eq!(game.player.hp, game.player.max_hp);
+        assert_eq!(game.player.air, game.player.air_max);
+        if keep {
+            assert_eq!(game.player.inventory.slots, before.slots);
+            assert_eq!(game.player.inventory.armor, before.armor);
+            assert!(game.drops.drops.is_empty());
+        } else {
+            assert!(game.player.inventory.slots.iter().all(Option::is_none));
+            assert!(game.player.inventory.armor.iter().all(Option::is_none));
+            assert_eq!(game.drops.drops.len(), 3);
+        }
+    }
 }
 
 #[test]

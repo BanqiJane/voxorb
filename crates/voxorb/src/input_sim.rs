@@ -337,7 +337,7 @@ pub(crate) struct SprintGesture {
 
 impl SprintGesture {
     fn update(&mut self, keys: &ButtonInput<KeyCode>, now: Duration, enabled: bool) -> bool {
-        if !enabled || keys.any_pressed([KeyCode::KeyS, KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        if !enabled || keys.pressed(KeyCode::KeyS) {
             *self = Self::default();
         } else if keys.just_pressed(KeyCode::KeyW) {
             self.running = self
@@ -404,6 +404,7 @@ pub(crate) fn step_simulation_and_interactions(
     }
 
     let toggle_prone = keys.any_just_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let descend = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let p = &session.player;
     let running = sprint.update(
         &keys,
@@ -415,7 +416,8 @@ pub(crate) fn step_simulation_and_interactions(
             && !p.flying
             && p.mode != GameMode::Spectator
             && p.mounted_boat.is_none()
-            && !p.feet_in_water
+            // Shift dives while swimming, but crouching cancels a land sprint.
+            && (p.swim_mode().is_some() || (!descend && !p.feet_in_water))
             && !p.feet_in_lava
             && p.hp > 0,
     );
@@ -479,7 +481,7 @@ pub(crate) fn step_simulation_and_interactions(
             sprint: running,
             toggle_prone,
             auto_jump: settings.auto_jump,
-            descend: keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight),
+            descend,
             boost: keys.pressed(KeyCode::KeyR),
         }
     } else {
@@ -515,7 +517,8 @@ pub(crate) fn step_simulation_and_interactions(
     } else {
         let should_launch = {
             let s = &mut *session;
-            s.player.step_physics(&s.world, input, dt)
+            s.player
+                .step_physics_with_mobs(&s.world, input, dt, &mut s.mobs.mobs)
         };
         if should_launch {
             session.record_region_visit();
@@ -528,8 +531,8 @@ pub(crate) fn step_simulation_and_interactions(
 
     // Death & respawn
     if session.player.mode == GameMode::Survival && session.player.hp <= 0 {
-        let (px, py, pz) = (session.player.x, session.player.y + 0.5, session.player.z);
-        {
+        if !settings.keep_inventory {
+            let (px, py, pz) = (session.player.x, session.player.y + 0.5, session.player.z);
             let s = &mut *session;
             let inv = &mut s.player.inventory;
             for slot in inv.slots.iter_mut().chain(inv.armor.iter_mut()) {
@@ -749,7 +752,7 @@ pub(crate) fn step_simulation_and_interactions(
             }
         }
         if !sneak && shear_sheep(&mut session, eye, dir) {
-            session.sounds.push(Cue::Break(block::WOOL));
+            session.sounds.push(Cue::Shear);
             ui.status_toast = Some(("剪毛成功 · 3 个当地太阳日后长回".into(), 2.));
             return;
         }
@@ -774,7 +777,7 @@ pub(crate) fn step_simulation_and_interactions(
                 s.player.mounted_boat = Some(idx);
                 s.rowing = default();
                 s.boats[idx].seat_rider(&mut s.player);
-                s.sounds.push(Cue::Place(block::PLANKS));
+                s.sounds.push(Cue::Board);
                 return;
             }
         }
@@ -1324,10 +1327,12 @@ pub(crate) fn step_space_flight(session: &mut GameSession, input: MoveInput, dt:
         session.player.vy = local.y as f32;
         session.player.vz = local.z as f32;
         let remaining = dt * (1.0 - frac as f32);
-        if session
-            .player
-            .step_physics(&session.world, input, remaining)
-        {
+        if session.player.step_physics_with_mobs(
+            &session.world,
+            input,
+            remaining,
+            &mut session.mobs.mobs,
+        ) {
             session.launch_to_space();
         } else {
             session.update_astronomy();

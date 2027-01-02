@@ -49,11 +49,12 @@ pub(super) fn update(m: &mut Mob, world: &World, dt: f32, roll: f32, yaw: f32) {
         let swimming = wet && m.y <= surface + 0.03 && m.vy <= 1.5;
         if swimming || m.on_ground {
             m.ai_timer -= step;
-            if (m.ai_timer <= 0. && !m.breeding.waiting()) || m.flee_timer > 0. {
-                if m.flee_timer <= 0. {
+            let approach = m.breeding.approach_speed > 0.;
+            if (m.ai_timer <= 0. && (!m.breeding.waiting() || approach)) || m.flee_timer > 0. {
+                if m.flee_timer <= 0. && !approach {
                     m.yaw = yaw * std::f32::consts::TAU;
                 }
-                m.ai_timer = 0.7 + roll * 2.;
+                m.ai_timer = if approach { 0.75 } else { 0.7 + roll * 2. };
                 m.vy = 5.7 + roll * 1.7;
                 m.vx = -m.yaw.sin() * frog.speed;
                 m.vz = -m.yaw.cos() * frog.speed;

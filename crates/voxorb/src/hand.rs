@@ -492,8 +492,8 @@ fn update_hand(
     hand.swim += (f32::from(water.is_some()) - hand.swim) * blend;
     hand.dive +=
         (f32::from(water == Some(voxorb_core::player::SwimMode::Dive)) - hand.dive) * blend;
-    let effort = (Vec3::new(p.vx, p.vy, p.vz).length() / 3.2).min(1.);
-    hand.phase += dt * hand.swim * (2.6 + 3.3 * effort - 0.9 * hand.dive);
+    let swim_speed = Vec3::new(p.vx, p.vy, p.vz).length();
+    hand.phase += dt * hand.swim * crate::entity_render::swim_stroke_rate(swim_speed, hand.dive);
     let swing = (p.swing_timer * std::f32::consts::PI).sin().max(0.);
     let strike = swing * swing;
     // Fold the elbow and pump the fist inward on the forward stride.

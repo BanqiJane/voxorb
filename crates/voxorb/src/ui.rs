@@ -1,6 +1,7 @@
 //! Complete egui HUD & modals: Hotbar, Hearts/Oxygen, Minimap, F3 Debug, Inventory + 2x2/3x3 Crafting +
 //! Recipe Book + Item Library, Containers (27/54 slots), Sign Editor, 3D Star Map, and Esc Pause/Settings.
 
+mod captions;
 mod equipment;
 pub(crate) mod forecast;
 mod pause;
@@ -123,7 +124,7 @@ fn render_game_ui(
     mut settings: ResMut<GameSettings>,
     (mut ui, mut chart): (ResMut<UiState>, ResMut<crate::weather::maps::MapView>),
     mut win_q: Query<&mut Window, With<PrimaryWindow>>,
-    time: Res<Time<Real>>,
+    (time, sounds): (Res<Time<Real>>, Res<crate::audio::Captions>),
     mut local: Local<(
         FrameStats,
         scanner::Scanner,
@@ -143,6 +144,9 @@ fn render_game_ui(
     if ui.modal == ActiveModal::None {
         if let Some(card) = draw_hud(ctx, &mut session, &settings, stats.ms) {
             toast_top = card.bottom() + 6.0;
+        }
+        if settings.show_sound_captions {
+            captions::draw(ctx, &session, &sounds);
         }
         if win_q
             .get_single()
@@ -683,23 +687,23 @@ fn draw_hud(
                             }
                             u.colored_label(egui::Color32::from_rgb(127, 220, 255), depth);
                         }
-                        let stance = match session.player.stance {
-                            _ if session.player.swim_mode()
-                                == Some(voxorb_core::player::SwimMode::Surface) =>
-                            {
-                                Some("水面游泳　Shift 下潜")
+                        use voxorb_core::player::SwimMode;
+                        let player = &session.player;
+                        let stance = match (player.swim_mode(), player.stance) {
+                            (Some(SwimMode::Surface), _) if player.sprinting => {
+                                Some("加速游泳　Shift 下潜")
                             }
-                            _ if session.player.swim_mode()
-                                == Some(voxorb_core::player::SwimMode::Dive) =>
-                            {
-                                Some("潜水　空格上浮")
+                            (Some(SwimMode::Dive), _) if player.sprinting => {
+                                Some("加速潜泳　空格上浮")
                             }
-                            Stance::Standing => None,
-                            Stance::Crouching => Some("蹲下"),
-                            Stance::Prone if session.player.wants_prone() => {
-                                Some("卧倒　Ctrl 起身")
+                            (Some(SwimMode::Surface), _) => {
+                                Some("水面游泳　双击 W 加速　Shift 下潜")
                             }
-                            Stance::Prone => Some("卧倒　离开低处后起身"),
+                            (Some(SwimMode::Dive), _) => Some("潜水　双击 W 加速　空格上浮"),
+                            (_, Stance::Standing) => None,
+                            (_, Stance::Crouching) => Some("蹲下"),
+                            (_, Stance::Prone) if player.wants_prone() => Some("卧倒　Ctrl 起身"),
+                            (_, Stance::Prone) => Some("卧倒　离开低处后起身"),
                         };
                         if let Some(text) = stance {
                             u.colored_label(egui::Color32::from_rgb(250, 217, 152), text);

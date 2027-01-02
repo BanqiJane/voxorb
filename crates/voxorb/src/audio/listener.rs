@@ -4,7 +4,7 @@ use crate::state::{ActiveModal, GameSession, SceneMode, UiState};
 use bevy::prelude::*;
 use voxorb_core::{
     block_ids::{block, is_water},
-    planet_frame::HANDOFF_ALTITUDE,
+    planet_frame::{smooth_band, HANDOFF_ALTITUDE},
     player::{GameMode, Stance},
 };
 
@@ -49,7 +49,16 @@ impl Soundscape {
         let air = ((HANDOFF_ALTITUDE as f32 - p.y) / 120.).clamp(0., 1.);
         let exposure = sky.powi(3) * air;
         let weather = game.weather;
-        scene.wind = exposure * (0.19 + weather.wind.length() * 0.035).min(0.78);
+        // The outer circulation still bends rain after the local cyclone
+        // ends. Only independent gusts should keep the wind loop playing.
+        let wind = if weather.regime.cyclone.active() {
+            weather.wind
+        } else {
+            weather.background_wind
+        };
+        // The fair-weather breeze stays below 3 blocks/s. A zero target
+        // lets the mixer finish its fade and pause the loop.
+        scene.wind = exposure * 0.78 * smooth_band(wind.length() as f64, 3., 16.) as f32;
         if !weather.snow {
             scene.rain = 0.82 * exposure * weather.precipitation * weather.below(p.y);
         }

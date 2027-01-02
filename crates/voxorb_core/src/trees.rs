@@ -171,6 +171,7 @@ pub struct TreeCell {
 #[derive(Debug, Clone)]
 pub struct GeneratedChunk {
     pub data: Vec<u8>,
+    pub(crate) water_colors: Vec<crate::planets::WaterColor>,
     pub(crate) trees: HashMap<u16, TreePart>,
     pub(crate) wild: Vec<(BlockPos, crate::growth::GrowingTree)>,
 }
@@ -179,6 +180,7 @@ impl From<Vec<u8>> for GeneratedChunk {
     fn from(data: Vec<u8>) -> Self {
         Self {
             data,
+            water_colors: Vec::new(),
             trees: HashMap::new(),
             wild: Vec::new(),
         }

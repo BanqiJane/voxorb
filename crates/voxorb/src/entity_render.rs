@@ -29,6 +29,7 @@ mod traveler;
 use bevy::render::view::RenderLayers;
 pub(crate) use outfit::view_arm;
 pub(crate) use preview::PreviewPlugin;
+pub(crate) use traveler::swim_stroke_rate;
 use traveler::{spawn_player_rig, PlayerRig};
 
 impl Plugin for EntityRenderPlugin {

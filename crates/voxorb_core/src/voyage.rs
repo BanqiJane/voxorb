@@ -65,6 +65,8 @@ pub struct Settings {
     pub fov_deg: f32,
     pub mouse_sensitivity: f32,
     pub auto_jump: bool,
+    pub keep_inventory: bool,
+    pub show_sound_captions: bool,
     pub smooth_lighting: bool,
     pub sun_shadows: bool,
     pub dynamic_lights: bool,
@@ -92,6 +94,8 @@ impl Default for Settings {
             fov_deg: 75.0,
             mouse_sensitivity: 0.0022,
             auto_jump: false,
+            keep_inventory: false,
+            show_sound_captions: false,
             smooth_lighting: true,
             sun_shadows: true,
             dynamic_lights: true,
@@ -212,13 +216,17 @@ mod graphics_tests {
     }
 
     #[test]
-    fn auto_jump_is_opt_in_for_new_and_existing_travelers() {
-        assert!(!Settings::default().auto_jump);
+    fn gameplay_and_caption_options_are_opt_in_for_new_and_existing_travelers() {
         let mut legacy: Settings = serde_json::from_str("{}").unwrap();
-        assert!(!legacy.auto_jump);
+        for s in [&Settings::default(), &legacy] {
+            assert!(!s.auto_jump && !s.keep_inventory && !s.show_sound_captions);
+        }
         legacy.auto_jump = true;
+        legacy.keep_inventory = true;
+        legacy.show_sound_captions = true;
         let json = serde_json::to_string(&legacy).unwrap();
-        assert!(serde_json::from_str::<Settings>(&json).unwrap().auto_jump);
+        let restored: Settings = serde_json::from_str(&json).unwrap();
+        assert!(restored.auto_jump && restored.keep_inventory && restored.show_sound_captions);
     }
 
     #[test]

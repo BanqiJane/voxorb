@@ -18,6 +18,84 @@ pub enum WaterBody {
     Marine,
 }
 
+/// Visual blend only. Keep the two weights compact enough to cache every
+/// column, including dry land where a player might later place water.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaterColor {
+    climate: ClimateZone,
+    river: u8,
+    swamp: u8,
+}
+
+impl WaterColor {
+    pub const OCEAN: Self = Self::sea(ClimateZone::Temperate);
+    pub const RIVER: Self = Self {
+        river: 255,
+        ..Self::OCEAN
+    };
+
+    pub(super) const fn sea(climate: ClimateZone) -> Self {
+        Self {
+            climate,
+            river: 0,
+            swamp: 0,
+        }
+    }
+
+    pub(super) fn life(
+        climate: ClimateZone,
+        inland: f64,
+        moisture: f64,
+        variant: f64,
+        elevation: i32,
+    ) -> Self {
+        // Follow the same continuous fields as the biome generator. Extend
+        // the wetland into nearby shallows even when the bed turns to sand.
+        let river = smooth01(0.5 + inland / 0.04);
+        let wetland = match climate {
+            ClimateZone::Tropical => smooth01((0.48 - variant) / 0.08),
+            ClimateZone::Temperate => smooth01((0.45 - variant) / 0.08),
+            ClimateZone::Frigid => 0.0,
+        };
+        let shallow =
+            smooth01(f64::from(elevation + 7) / 4.0) * smooth01(f64::from(11 - elevation) / 4.0);
+        let swamp = wetland * smooth01((moisture - 0.58) / 0.08) * shallow;
+        Self {
+            climate,
+            river: (river * 255.0).round() as u8,
+            swamp: (swamp * 255.0).round() as u8,
+        }
+    }
+
+    /// The Web palette in display RGB, before depth and lighting.
+    pub fn rgb(self) -> [f32; 3] {
+        let sea = match self.climate {
+            ClimateZone::Tropical => [0.20, 0.54, 0.86],
+            ClimateZone::Temperate => [0.25, 0.48, 0.88],
+            ClimateZone::Frigid => [0.21, 0.40, 0.78],
+        };
+        let river = [0.20, 0.76, 0.56];
+        let swamp = if self.climate == ClimateZone::Tropical {
+            [0.28, 0.53, 0.41]
+        } else {
+            [0.43, 0.51, 0.37]
+        };
+        std::array::from_fn(|i| {
+            let base = sea[i] + (river[i] - sea[i]) * (self.river as f32 / 255.0);
+            base + (swamp[i] - base) * self.swamp_weight()
+        })
+    }
+
+    pub(crate) fn swamp_weight(self) -> f32 {
+        self.swamp as f32 / 255.0
+    }
+
+    pub(crate) fn fresh_weight(self) -> f32 {
+        let river = self.river as f32 / 255.0;
+        river + (1.0 - river) * self.swamp_weight()
+    }
+}
+
 impl ColumnSample {
     pub fn is_swamp_pool(&self) -> bool {
         self.under_water_depth == 1 && matches!(self.biome_name, "热带沼泽" | "温带沼泽")
@@ -135,30 +213,27 @@ impl PlanetTerrain {
         }
         let light = if cold { 0.32 } else { 1.0 };
         let density = (0.07 + (patch - 0.34).max(0.0) * 0.82) * light;
-        if fresh {
-            if roll < density {
-                data[at(base)] = block::WATER_GRASS;
-            }
-            return;
-        }
         let reef = match col.climate {
             ClimateZone::Tropical => patch < 0.45,
             ClimateZone::Temperate => patch < 0.22,
             ClimateZone::Frigid => false,
         };
-        if reef && depth <= 36 && roll < 0.38 {
+        if !fresh && reef && depth <= 36 && roll < 0.38 {
             data[at(base)] = if variation < 0.55 && col.climate == ClimateZone::Tropical {
                 block::CORAL
             } else {
                 block::FAN_CORAL
             };
-        } else if depth >= 4 && patch > 0.53 && roll < density * 0.58 {
+        } else if !fresh && depth >= 4 && patch > 0.53 && roll < density * 0.58 {
             let height = (3 + (variation * 10.) as i32).min(depth - 1);
             for y in base..base + height {
                 data[at(y)] = block::KELP;
             }
-        } else if depth <= 32 && roll < density {
+        } else if (fresh || depth <= 32) && roll < density {
             data[at(base)] = block::WATER_GRASS;
+            if base < top && data[at(base + 1)] == block::WATER && self.double_grass_at(x, z) {
+                data[at(base + 1)] = block::WATER_GRASS;
+            }
         }
     }
 }

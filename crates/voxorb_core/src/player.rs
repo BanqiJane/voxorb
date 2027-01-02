@@ -4,6 +4,7 @@ use crate::block_ids::{block, is_grass_like_block, is_leaves_block};
 use crate::blocks::{block_def, item_def, MaterialKind, ShapeKind, ToolKind, TOOL_SPEED};
 use crate::growth::BoneMealResult;
 use crate::inventory::Inventory;
+use crate::mobs::Mob;
 use crate::perspective::look_vector;
 use crate::planet_frame::{
     surface_flight_speed_factor, ATMOSPHERIC_CLIMB_SPEED, ATMOSPHERIC_FLIGHT_SPEED,
@@ -18,7 +19,10 @@ use serde::{Deserialize, Serialize};
 pub const GRAVITY: f32 = 30.0;
 pub const JUMP_V: f32 = 8.5;
 pub const WALK_SPEED: f32 = 6.0;
-pub const SPRINT_SPEED: f32 = WALK_SPEED * 1.45;
+pub const SWIM_SPEED: f32 = 3.2;
+const SPRINT_FACTOR: f32 = 1.45;
+pub const SPRINT_SPEED: f32 = WALK_SPEED * SPRINT_FACTOR;
+pub const FAST_SWIM_SPEED: f32 = SWIM_SPEED * SPRINT_FACTOR;
 pub const FLY_SPEED: f32 = 18.0;
 pub const FLY_VSPEED: f32 = 15.0;
 pub const REACH: f32 = 5.0;
@@ -432,6 +436,17 @@ impl PlayerState {
 
     /// Substepped physics (`<= 1/120s`) returning `true` when player crosses `HANDOFF_ALTITUDE` into space.
     pub fn step_physics(&mut self, world: &World, input: MoveInput, dt: f32) -> bool {
+        self.step_physics_with_mobs(world, input, dt, &mut [])
+    }
+
+    /// Resolve animal contact in the same small steps as terrain, even while sprinting.
+    pub fn step_physics_with_mobs(
+        &mut self,
+        world: &World,
+        input: MoveInput,
+        dt: f32,
+        mobs: &mut [Mob],
+    ) -> bool {
         let dt = dt.clamp(0.0, 0.1);
         self.invuln = (self.invuln - dt).max(0.0);
         self.hurt_flash = (self.hurt_flash - dt * 3.0).max(0.0);
@@ -456,11 +471,9 @@ impl PlayerState {
         {
             self.prone_requested = !self.prone_requested;
         }
-        self.sprinting = input.sprint
+        let sprint = input.sprint
             && input.forward > 0.
-            && !input.descend
             && !self.prone_requested
-            && self.height == P_HEIGHT
             && !self.flying
             && self.mode != GameMode::Spectator;
 
@@ -495,9 +508,14 @@ impl PlayerState {
                     < crate::water::fluid_top_height(block::WATER, world.get_meta(x, y, z), covered)
             };
             self.eye_in_lava = eye_b == block::LAVA;
-            if self.feet_in_water || self.feet_in_lava {
-                self.sprinting = false;
-            }
+            self.sprinting = sprint
+                && self.height == P_HEIGHT
+                && !self.feet_in_lava
+                && if self.feet_in_water {
+                    self.swim_mode().is_some()
+                } else {
+                    !input.descend
+                };
 
             let (sy, cy) = self.yaw.sin_cos();
             let fwd_x = -sy;
@@ -581,7 +599,7 @@ impl PlayerState {
                     self.y += self.vy * h;
                     self.z += self.vz * h;
                 } else {
-                    self.move_and_collide(world, h, false);
+                    self.move_and_collide(world, h, false, mobs);
                     if self.in_shuttle() && (self.on_ground || self.feet_in_water) {
                         self.flying = false;
                         self.auto_land = false;
@@ -590,8 +608,10 @@ impl PlayerState {
             } else {
                 let speed = if self.feet_in_lava {
                     1.9
+                } else if self.feet_in_water && self.sprinting {
+                    FAST_SWIM_SPEED
                 } else if self.feet_in_water {
-                    3.2
+                    SWIM_SPEED
                 } else if self.sprinting {
                     SPRINT_SPEED
                 } else {
@@ -690,7 +710,7 @@ impl PlayerState {
                 let was_ground = self.on_ground;
                 let guard_edge =
                     input.descend && was_ground && !self.feet_in_water && !self.feet_in_lava;
-                let hit_wall = self.move_and_collide(world, h, guard_edge);
+                let hit_wall = self.move_and_collide(world, h, guard_edge, mobs);
                 if hit_wall && input.jump && (self.feet_in_water || self.feet_in_lava) {
                     self.vy = if self.feet_in_water { 8.5 } else { 7.5 };
                 }
@@ -814,7 +834,13 @@ impl PlayerState {
         .then_some(top)
     }
 
-    fn move_and_collide(&mut self, world: &World, dt: f32, guard_edge: bool) -> bool {
+    fn move_and_collide(
+        &mut self,
+        world: &World,
+        dt: f32,
+        guard_edge: bool,
+        mobs: &mut [Mob],
+    ) -> bool {
         // Holding Shift lets builders back up to an edge and still slide along it.
         let landing = |p: &Self, x, z| {
             if Self::blocked_at(world, x, p.y, z, p.height) {
@@ -829,7 +855,11 @@ impl PlayerState {
         let mut hit_wall = false;
         let nx = self.x + self.vx * dt;
         if let Some(y) = landing(self, nx, self.z) {
-            self.x = nx;
+            let x = self.push_animals(world, mobs, nx, true, dt);
+            if x != nx && dt > 0. {
+                self.vx = (x - self.x) / dt;
+            }
+            self.x = x;
             self.y = y;
         } else {
             self.vx = 0.0;
@@ -838,7 +868,11 @@ impl PlayerState {
 
         let nz = self.z + self.vz * dt;
         if let Some(y) = landing(self, self.x, nz) {
-            self.z = nz;
+            let z = self.push_animals(world, mobs, nz, false, dt);
+            if z != nz && dt > 0. {
+                self.vz = (z - self.z) / dt;
+            }
+            self.z = z;
             self.y = y;
         } else {
             self.vz = 0.0;
@@ -846,9 +880,13 @@ impl PlayerState {
         }
 
         let ny = self.y + self.vy * dt;
-        if !Self::blocked_at(world, self.x, ny, self.z, self.height) {
-            self.y = ny;
-            self.on_ground = false;
+        let landing_y = self.limit_vertical_by_animals(mobs, ny);
+        if !Self::blocked_at(world, self.x, landing_y, self.z, self.height) {
+            self.y = landing_y;
+            self.on_ground = landing_y > ny;
+            if landing_y != ny {
+                self.vy = 0.;
+            }
         } else {
             if self.vy < 0.0 {
                 self.on_ground = true;

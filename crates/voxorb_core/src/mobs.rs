@@ -2,6 +2,7 @@
 
 mod aquatic;
 mod breeding;
+mod contact;
 mod feeding;
 mod juvenile;
 #[cfg(test)]
@@ -84,6 +85,20 @@ pub struct MobSpec {
     pub egg_item: Option<u16>,
     pub color: [u8; 3],
     pub drops: &'static [(u16, u32, u32)],
+}
+
+impl MobSpec {
+    /// The turning clearance for a swimmer includes its tail. Its actual
+    /// beam is narrower for both targeting and contact with the player.
+    fn half_beam(&self) -> f32 {
+        let r = self.width * 0.5;
+        match self.kind {
+            MobKind::Fish(_) => r * 0.38,
+            MobKind::Tadpole => r * 0.55,
+            MobKind::Squid | MobKind::Dolphin | MobKind::Whale => r * 0.42,
+            _ => r,
+        }
+    }
 }
 
 pub fn mob_spec(kind: MobKind) -> MobSpec {
@@ -331,7 +346,6 @@ impl Mob {
             return false;
         }
         self.hp -= dmg;
-        self.breeding.cancel();
         self.eating_timer = 0.;
         self.hurt_cd = 0.35;
         self.flash = 1.0;
@@ -342,7 +356,13 @@ impl Mob {
         self.vz = dz / d * 6.0;
         self.vy = self.vy.max(4.5);
         if !mob_spec(self.kind).hostile {
-            self.flee_timer = 2.5;
+            // A courting animal still recoils, but resumes looking for its mate
+            // after the hit instead of running an entire search radius away.
+            self.flee_timer = if self.breeding.ready > 0. {
+                self.hurt_cd
+            } else {
+                2.5
+            };
             self.yaw = (-dx).atan2(-dz);
         }
         true
@@ -650,6 +670,7 @@ impl MobManager {
             m.flee_timer = (m.flee_timer - dt).max(0.0);
             m.attack_cd = (m.attack_cd - dt).max(0.0);
             m.eating_timer = (m.eating_timer - dt).max(0.);
+            let previous = [m.x, m.y, m.z];
             if m.hp > 0 && m.is_juvenile() {
                 m.grow(world, dt);
             }
@@ -665,6 +686,7 @@ impl MobManager {
                     new_drops.push((m.x, m.y + 0.2, m.z, egg_id, 1));
                 }
             }
+            m.separate_from_player(world, player, previous);
             if hp > 0 && m.hp < hp {
                 on_damage(m);
             }
@@ -708,14 +730,7 @@ impl MobManager {
         for (idx, m) in self.mobs.iter().enumerate() {
             let spec = m.spec();
             let hw = spec.width * 0.5;
-            // A whale's turning circle is much wider than its body. Test
-            // against the swimmer's local length and beam for aiming.
-            let beam = match m.kind {
-                MobKind::Fish(_) => hw * 0.38,
-                MobKind::Tadpole => hw * 0.55,
-                MobKind::Squid | MobKind::Dolphin | MobKind::Whale => hw * 0.42,
-                _ => hw,
-            };
+            let beam = spec.half_beam();
             let (s, c) = if m.kind.is_aquatic() {
                 m.yaw.sin_cos()
             } else {
@@ -763,6 +778,46 @@ fn ray_aabb(o: [f32; 3], d: [f32; 3], bmin: [f32; 3], bmax: [f32; 3]) -> Option<
     Some(tmin)
 }
 
+// Probe the leading edge, including the ground just below it. Thin boughs
+// can be stepped onto from a hillside without ever triggering a wall hit.
+fn tree_ahead(world: &World, m: &Mob, spec: &MobSpec, yaw: f32) -> bool {
+    let r = spec.width * 0.5;
+    let (s, c) = yaw.sin_cos();
+    let (x, z) = (m.x - s * (r + 0.4), m.z - c * (r + 0.4));
+    for side in [-r, 0., r] {
+        let i = (x + c * side).floor() as i32;
+        let k = (z - s * side).floor() as i32;
+        for y in m.y.floor() as i32 - 1..(m.y + spec.height).ceil() as i32 {
+            let id = world.get_block(i, y, k);
+            // Walk normally on a player-built log floor.
+            if is_leaves_block(id)
+                || (is_log_block(id)
+                    && (y >= m.y.floor() as i32 || world.tree_part((i, y, k)).is_some()))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn steer_around(world: &World, m: &mut Mob, spec: &MobSpec, roll: f32) {
+    let turn = if roll < 0.5 { -1. } else { 1. } * std::f32::consts::FRAC_PI_2;
+    let r = spec.width * 0.5;
+    for angle in [turn, -turn, std::f32::consts::PI] {
+        let yaw = m.yaw + angle;
+        let (x, z) = (m.x - yaw.sin() * 0.5, m.z - yaw.cos() * 0.5);
+        if !tree_ahead(world, m, spec, yaw)
+            && !aabb_blocked(world, x - r, m.y, z - r, x + r, m.y + spec.height, z + r)
+        {
+            m.yaw = yaw;
+            m.ai_timer = m.ai_timer.max(0.8);
+            break;
+        }
+    }
+    (m.vx, m.vz) = (0., 0.);
+}
+
 fn update_land(
     m: &mut Mob,
     world: &World,
@@ -776,6 +831,7 @@ fn update_land(
     let hw = spec.width * 0.5;
     // AI direction
     let mut move_speed = 0.0_f32;
+    let mut patrolling = false;
     if spec.hostile && player.mode == GameMode::Survival && player.hp > 0 {
         let dx = player.x - m.x;
         let dz = player.z - m.z;
@@ -822,6 +878,10 @@ fn update_land(
         }
         if m.ai_walking {
             move_speed = spec.speed;
+            patrolling = !spec.hostile;
+            if patrolling && m.on_ground && tree_ahead(world, m, &spec, m.yaw) {
+                steer_around(world, m, &spec, r_yaw);
+            }
         }
     }
 
@@ -886,13 +946,31 @@ fn update_land(
         m.vz = 0.0;
         hit_wall = true;
     }
-    if hit_wall && (m.on_ground || crate::block_ids::is_water(feet_b) || feet_b == block::LAVA) {
+    if hit_wall
+        && patrolling
+        && m.on_ground
+        && (tree_ahead(world, m, &spec, m.yaw)
+            || aabb_blocked(
+                world,
+                nx.min(m.x) - hw,
+                m.y + 1.,
+                nz.min(m.z) - hw,
+                nx.max(m.x) + hw,
+                m.y + 1. + spec.height,
+                nz.max(m.z) + hw,
+            ))
+    {
+        steer_around(world, m, &spec, r_yaw);
+    } else if hit_wall
+        && (m.on_ground || crate::block_ids::is_water(feet_b) || feet_b == block::LAVA)
+    {
         m.vy = if crate::block_ids::is_water(feet_b) {
             9.0
         } else if feet_b == block::LAVA {
             7.5
         } else {
-            8.2
+            // Compensate for integrating gravity before displacement at low frame rates.
+            8.2 + 15. * dt
         };
     }
     let ny = m.y + m.vy * dt;

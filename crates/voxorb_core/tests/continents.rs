@@ -175,6 +175,72 @@ fn island_planets_have_deep_basins_and_sealed_trenches() {
 }
 
 #[test]
+fn water_colors_follow_the_region_through_shallows_and_river_channels() {
+    use voxorb_core::space_terrain::sample_visible_terrain_rgb;
+    let t = home(12345);
+    let sites = [(192, 0), (-300, -724), (602, 672), (-1264, 23328)];
+    let [river, sea, tropical, temperate] = sites.map(|(x, z)| {
+        let c = t.column_at(x, z);
+        assert_eq!(c.water_color, t.column_at(x + 153_600, z).water_color);
+        c.water_color.surface_tint(c.under_water_depth)
+    });
+    assert!(sea[2] > sea[1] && river[1] > river[2]);
+    assert!(river[1] > tropical[1] && tropical[1] > tropical[2]);
+    assert!(temperate[1] > temperate[0] && temperate[0] > temperate[2]);
+    assert!(temperate[0] > tropical[0]);
+    let [river, sea, tropical, temperate] =
+        sites.map(|(x, z)| sample_visible_terrain_rgb(&t, x, z));
+    assert!(sea[2] > sea[1] && river[1] > river[2]);
+    assert!(tropical[1] > tropical[2] && temperate[0] > tropical[0]);
+
+    // The same wetland extends across the biome boundary into the river,
+    // even where the bed material and the plants change.
+    for [(x, z), (nx, nz)] in [
+        [(1535, -413), (1536, -413)],
+        [(671, 687), (671, 688)],
+        [(-1415, 23553), (-1414, 23553)],
+    ] {
+        let pond = t.column_at(x, z);
+        let bank = t.column_at(nx, nz);
+        assert!(pond.is_swamp_pool());
+        assert!(!bank.is_swamp_pool() && bank.water_body() == Some(WaterBody::Fresh));
+        assert_eq!(
+            pond.water_color.surface_tint(1),
+            bank.water_color.surface_tint(1)
+        );
+    }
+}
+
+#[test]
+fn water_vertices_match_across_a_chunk_edge_after_digging_the_riverbed() {
+    let mut world = World::new(home(12345));
+    world.smooth_lighting = false;
+    let sea = world.terrain.config.sea_level;
+    let (x, z) = (1536, -413);
+    let keys = [x - 1, x].map(|wx| World::chunk_of(wx, z).0);
+    for (cx, cz) in keys {
+        world.ensure_chunk(cx, cz);
+    }
+    assert_eq!(world.get_block(x - 1, sea, z), block::LOTUS_ROOT);
+    assert_eq!(world.get_block(x, sea, z), block::WATER_GRASS);
+    world.set_block(x, sea - 1, z, block::WATER, 0);
+    let [left, right] = keys.map(|(cx, cz)| {
+        let mesh = world.build_chunk_mesh(cx, cz, 1.).unwrap().transparent;
+        let vertex = mesh
+            .positions
+            .iter()
+            .position(|&[vx, vy, vz]| {
+                vx == x as f32 && vz == z as f32 && vy > sea as f32 && vy < (sea + 1) as f32
+            })
+            .unwrap();
+        mesh.colors[vertex]
+    });
+    assert_eq!(left, right);
+    let color = world.terrain.column_at(x, z).water_color;
+    assert!(left[3] > color.surface_tint(1)[3] && left[3] < color.surface_tint(2)[3]);
+}
+
+#[test]
 fn shallow_water_turns_opaque_before_the_basins_and_trenches_darken() {
     use voxorb_core::{space_terrain::sample_visible_terrain_rgb, water::water_tint};
     let t = home(12345);

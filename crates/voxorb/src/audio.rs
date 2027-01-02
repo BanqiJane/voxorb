@@ -1,6 +1,7 @@
 //! Game audio. Simulation and menus queue successful actions, then we sample the
 //! final player pose and local weather once, after both have been updated.
 mod bank;
+mod captions;
 mod listener;
 #[cfg(test)]
 mod tests;
@@ -9,6 +10,7 @@ mod voices;
 use crate::state::{ActiveModal, GameSession, GameSettings, PauseTab, SceneMode, UiState};
 use bank::{Bank, Clip};
 use bevy::{audio::Volume, prelude::*, window::PrimaryWindow};
+pub(crate) use captions::Captions;
 use listener::{Listener, Soundscape};
 use voices::Voice;
 use voxorb_core::{
@@ -22,6 +24,7 @@ pub struct GameAudioPlugin;
 impl Plugin for GameAudioPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Bank>()
+            .init_resource::<Captions>()
             .add_systems(Startup, setup)
             .add_systems(Update, mix.after(crate::SceneSync));
     }
@@ -39,6 +42,9 @@ pub(crate) enum Cue {
     Step(u8, f32),
     Mine(u8),
     Place(u8),
+    Use(u8),
+    Board,
+    Shear,
     Break(u8),
     Tree {
         sound: TreeSound,
@@ -64,17 +70,28 @@ pub(crate) enum Cue {
 }
 
 impl Cue {
+    // Both playback and captions respect the source's range, even when muted.
+    fn audibility(self, game: &GameSession) -> f32 {
+        match self {
+            Self::Call(v) => v.audibility(game, false),
+            Self::MobHurt(v) => v.audibility(game, true),
+            Self::Tree { origin, .. } => {
+                let distance = origin.distance(Vec3::from_array(game.player.eye_pos()));
+                ((40. - distance) / 34.).clamp(0., 1.)
+            }
+            _ => 1.,
+        }
+    }
+
     pub fn interaction(target: u8, held: Option<u16>, sneak: bool) -> Self {
-        if !sneak {
-            if matches!(target, block::LAMP_OFF | block::LAMP_ON) {
-                return Self::Select;
-            }
-            if matches!(
-                block_def(target).shape,
-                Some(ShapeKind::Door | ShapeKind::Trapdoor | ShapeKind::FenceGate)
-            ) {
-                return Self::Place(target);
-            }
+        if !sneak
+            && (matches!(target, block::LAMP_OFF | block::LAMP_ON)
+                || matches!(
+                    block_def(target).shape,
+                    Some(ShapeKind::Door | ShapeKind::Trapdoor | ShapeKind::FenceGate)
+                ))
+        {
+            return Self::Use(target);
         }
         if let Some(item) = held.and_then(item_def) {
             if item.food > 0 {
@@ -84,10 +101,8 @@ impl Cue {
                 return Self::Splash;
             }
         }
-        Self::Place(
-            held.filter(|&id| is_block_id(id))
-                .map_or(target, |id| id as u8),
-        )
+        held.filter(|&id| is_block_id(id))
+            .map_or(Self::Use(target), |id| Self::Place(id as u8))
     }
 }
 
@@ -157,16 +172,10 @@ impl Levels {
 
     fn effect(&self, effect: &Effect, game: &GameSession) -> f32 {
         let level = match effect.cue {
-            Cue::Thunder(_) => self.ambience,
-            Cue::Call(voice) => self.ambience * voice.audibility(game, false),
-            Cue::MobHurt(voice) => self.effects * voice.audibility(game, true),
-            Cue::Tree { origin, .. } => {
-                let distance = origin.distance(Vec3::from_array(game.player.eye_pos()));
-                self.effects * ((40. - distance) / 34.).clamp(0., 1.)
-            }
+            Cue::Thunder(_) | Cue::Call(_) => self.ambience,
             _ => self.effects,
         };
-        effect.gain * level
+        effect.gain * level * effect.cue.audibility(game)
     }
 }
 
@@ -184,15 +193,17 @@ fn mix(
     mut session: ResMut<GameSession>,
     (ui, settings, bank): (Res<UiState>, Res<GameSettings>, Res<Bank>),
     (time, window): (Res<Time<Real>>, Query<&Window, With<PrimaryWindow>>),
-    mut listener: Local<Listener>,
+    (mut listener, mut captions): (Local<Listener>, ResMut<Captions>),
     mut tracks: Query<(Entity, &mut Track, &AudioSink)>,
     effects: Query<(&Effect, Option<&AudioSink>)>,
 ) {
-    // Bevy leaves players without sinks if there is no output device. Never
-    // accumulate pending one-shots in that case, even during a long session.
-    if tracks.is_empty() {
-        session.sounds.clear();
-        return;
+    let show_captions = settings.show_sound_captions && !ui.pauses_world();
+    if !show_captions {
+        captions.clear();
+        if tracks.is_empty() {
+            session.sounds.clear();
+            return;
+        }
     }
 
     let dt = time.delta_secs().min(0.25);
@@ -200,6 +211,15 @@ fn mix(
     let levels = Levels::new(settings.audio, focused, &ui);
     let scene = Soundscape::new(&session);
     listener.observe(&mut session, &ui, &scene, dt);
+    if show_captions {
+        captions.update(&session, &scene, dt);
+    }
+    // Captions also work without an output device. Never queue players
+    // without sinks in that case, even during a long session.
+    if tracks.is_empty() {
+        session.sounds.clear();
+        return;
+    }
     for (entity, mut track, sink) in &mut tracks {
         if sink.empty() {
             track.rest = 16.;

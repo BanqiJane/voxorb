@@ -436,8 +436,8 @@ fn life_diamonds_stop_at_y_60() {
     for cz in -3..3 {
         for cx in -3..3 {
             let chunk = terrain.generate_chunk(cx, cz);
-            let layers = chunk.chunks_exact(CHUNK_USIZE * CHUNK_USIZE);
-            for (y, layer) in layers.enumerate() {
+            let (layers, _) = chunk.as_chunks::<{ CHUNK_USIZE * CHUNK_USIZE }>();
+            for (y, layer) in layers.iter().enumerate() {
                 assert!(!layer.contains(&block::DIAMOND_ORE));
                 if layer.contains(&block::DEEPSLATE_DIAMOND_ORE) {
                     highest = highest.max(Some(y));

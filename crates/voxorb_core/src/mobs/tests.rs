@@ -2,6 +2,7 @@ use super::*;
 use crate::blocks::ItemStack;
 use crate::galaxy::Galaxy;
 use crate::planets::PlanetTerrain;
+use crate::player::{MoveInput, HALF_W};
 use crate::terrain_common::CHUNK_VOLUME;
 use std::collections::HashSet;
 
@@ -120,6 +121,129 @@ fn meadow_and_pond() -> World {
     world
 }
 
+fn fixed_population() -> MobManager {
+    MobManager {
+        spawn_passive: false,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn sprint_pushes_animals_without_crossing_them_or_a_wall() {
+    let mut world = meadow();
+    for y in 101..=102 {
+        world.set_block(8, y, 4, block::STONE, 0);
+    }
+    let input = MoveInput {
+        forward: 1.,
+        sprint: true,
+        ..Default::default()
+    };
+    for (kind, young) in [(MobKind::Cow, false), (MobKind::Chicken, true)] {
+        let mut player = PlayerState::new([8.5, 101., 11.5]);
+        let mut mobs = fixed_population();
+        mobs.spawn_mob(kind, 8.5, 101., 8.5);
+        let m = &mut mobs.mobs[0];
+        m.yaw = std::f32::consts::FRAC_PI_2;
+        m.ai_timer = 5.;
+        if young {
+            m.make_juvenile(0.);
+        }
+        let r = m.spec().width * 0.5;
+        for _ in 0..20 {
+            player.step_physics_with_mobs(&world, input, 0.1, &mut mobs.mobs);
+            mobs.update(&world, &mut player, false, 0.1);
+            let m = &mobs.mobs[0];
+            assert!(player.z - m.z >= r + HALF_W - 0.001);
+            assert!(m.z >= 5. + r - 0.001);
+            assert_eq!(m.hp, m.spec().hp);
+        }
+        assert!(mobs.mobs[0].z < 5. + r + 0.05);
+        let z = mobs.mobs[0].z;
+        player.set_mode(GameMode::Spectator);
+        player.step_physics_with_mobs(&world, input, 0.1, &mut mobs.mobs);
+        player.step_physics_with_mobs(&world, input, 0.1, &mut mobs.mobs);
+        assert!(player.z < z);
+        assert_eq!(mobs.mobs[0].z, z);
+    }
+}
+
+#[test]
+fn landing_on_an_animal_and_walking_into_a_stationary_player() {
+    let world = meadow();
+    let mut mobs = fixed_population();
+    mobs.spawn_mob(MobKind::Pig, 8., 101., 8.);
+    let mut p = PlayerState::new([8., 103., 8.]);
+    p.vy = -15.;
+    p.step_physics_with_mobs(&world, MoveInput::default(), 0.1, &mut mobs.mobs);
+    assert!(p.on_ground);
+    assert_eq!(p.y, 101. + mobs.mobs[0].spec().height);
+    p = PlayerState::new([8., 101., 6.]);
+    mobs.mobs[0].ai_walking = true;
+    mobs.mobs[0].yaw = 0.;
+    for _ in 0..14 {
+        mobs.update(&world, &mut p, false, 0.1);
+        assert!(mobs.mobs[0].z - p.z >= 0.999);
+    }
+    assert!((mobs.mobs[0].z - 7.).abs() < 0.01);
+}
+
+#[test]
+fn pushing_a_swimmer_stops_at_the_bank() {
+    let world = meadow_and_pond();
+    let mut fish = Mob::new(1, MobKind::Fish(FishSpecies::Carp), 30., 94., 8., 0.);
+    let mut p = PlayerState::new([28., 94., 8.]);
+    let input = MoveInput {
+        strafe: 1.,
+        ..Default::default()
+    };
+    for _ in 0..20 {
+        p.step_physics_with_mobs(&world, input, 0.1, std::slice::from_mut(&mut fish));
+        assert!(p.x + HALF_W <= fish.x);
+        assert!(aquatic::fits(&world, &fish.spec(), fish.x, fish.y, fish.z));
+    }
+    assert!(fish.x > 31.);
+}
+
+#[test]
+fn patrol_avoids_low_branches_and_still_climbs_clear_ground() {
+    use crate::trees::{TreeKind, TreePart};
+    for obstacle in [block::LOG, block::LEAVES, block::STONE, block::DIRT] {
+        let mut world = meadow();
+        world.set_block(8, 101, 7, obstacle, 0);
+        if obstacle == block::LOG {
+            world.chunks.get_mut(&(0, 0)).unwrap().trees.insert(
+                (101 * 256 + 7 * 16 + 8) as u16,
+                TreePart {
+                    base: (7, 101, 7),
+                    kind: TreeKind::Branch {
+                        step: [1, 0, 0],
+                        diameter: 4,
+                    },
+                },
+            );
+        }
+        if obstacle == block::STONE {
+            world.set_block(8, 103, 7, block::LOG, 0);
+        }
+        let mut m = Mob::new(1, MobKind::Cow, 8.5, 101., 9., 0.);
+        m.on_ground = true;
+        m.ai_walking = true;
+        let mut p = PlayerState::new([4., 101., 5.]);
+        for _ in 0..12 {
+            update_land(&mut m, &world, &mut p, false, 0.1, 0.6, 0.75);
+            if obstacle != block::DIRT {
+                assert_eq!(m.y, 101.);
+            }
+        }
+        if obstacle == block::DIRT {
+            assert!(m.y >= 102. && m.z < 8.);
+        } else {
+            assert!((m.x - 8.5).abs() > 0.6, "{obstacle} {m:?}");
+        }
+    }
+}
+
 fn feed(
     mobs: &mut MobManager,
     world: &World,
@@ -157,7 +281,7 @@ fn satiety_survives_damage_and_reload() {
     let saved = serde_json::to_string(&mobs.kept_animals()).unwrap();
     let mut loaded = MobManager::default();
     loaded.restore_animals(&serde_json::from_str::<Vec<KeptAnimal>>(&saved).unwrap());
-    assert_eq!(loaded.mobs[0].breeding.ready, 0.);
+    assert_eq!(loaded.mobs[0].breeding.ready, 17.5);
     assert_eq!(
         feed(&mut loaded, &world, &mut player, 0),
         Some(FeedResult::Cooldown(48))
@@ -199,8 +323,7 @@ fn a_bucket_cancels_mate_search_but_keeps_the_fish_full() {
 fn breeding_each_species_requires_two_meals_and_cools_both_parents() {
     let world = meadow_and_pond();
     for kind in animal_kinds() {
-        let mut mobs = MobManager::default();
-        mobs.spawn_passive = false;
+        let mut mobs = fixed_population();
         let (x, y) = if kind.is_aquatic() {
             (24., 94.)
         } else {
@@ -277,10 +400,9 @@ fn breeding_each_species_requires_two_meals_and_cools_both_parents() {
 fn breeding_rechecks_distance_walls_and_pair_identity() {
     let mut world = meadow();
     let mut player = PlayerState::new([8., 101., 10.]);
-    let mut mobs = MobManager::default();
-    mobs.spawn_passive = false;
+    let mut mobs = fixed_population();
     for (kind, x) in [
-        (MobKind::Pig, 7.5),
+        (MobKind::Pig, 3.5),
         (MobKind::Cow, 8.5),
         (MobKind::Pig, 12.5),
     ] {
@@ -289,21 +411,22 @@ fn breeding_rechecks_distance_walls_and_pair_identity() {
     }
     mobs.update(&world, &mut player, false, 0.1);
     assert!(mobs.mobs.iter().all(|m| !m.breeding.paired()));
-    mobs.mobs[2].x = 9.5;
+    mobs.mobs[2].x = 10.5;
     world.set_block(8, 101, 8, block::STONE, 0);
     mobs.update(&world, &mut player, false, 0.1);
     assert!(mobs.mobs.iter().all(|m| !m.breeding.paired()));
     world.set_block(8, 101, 8, block::AIR, 0);
     mobs.update(&world, &mut player, false, 0.1);
     assert!(mobs.mobs[0].breeding.paired() && mobs.mobs[2].breeding.paired());
+    let mut expected = mobs.mobs[2].breeding;
     mobs.mobs[2].hurt(1, 8., 8.);
     mobs.update(&world, &mut player, false, 0.1);
-    assert!(mobs
-        .mobs
-        .iter()
-        .all(|m| !m.breeding.paired() && m.breeding.cooldown > 59.));
-    assert_eq!(mobs.mobs[2].breeding.ready, 0.);
+    expected.tick(0.1);
+    assert_eq!(mobs.mobs[2].breeding, expected);
+    assert!(mobs.mobs[0].breeding.paired());
     mobs.mobs[2].hp = 0;
+    mobs.update(&world, &mut player, false, 0.1);
+    assert!(!mobs.mobs[0].breeding.paired());
     for _ in 0..310 {
         mobs.update(&world, &mut player, false, 0.1);
     }
@@ -321,10 +444,83 @@ fn breeding_rechecks_distance_walls_and_pair_identity() {
 }
 
 #[test]
+fn distant_mates_approach_before_courtship_on_land_and_in_water() {
+    let world = meadow_and_pond();
+    for (kind, x, y) in [
+        (MobKind::Sheep, 8., 101.),
+        (MobKind::Fish(FishSpecies::Carp), 24., 94.),
+        (MobKind::Frog, 24., 99.7),
+    ] {
+        let mut mobs = fixed_population();
+        let mut player = PlayerState::new([x, y, 13.]);
+        for dx in [-3.8, 3.8] {
+            mobs.spawn_mob(kind, x + dx, y, 8.);
+            let m = mobs.mobs.last_mut().unwrap();
+            m.kept = true;
+            m.breeding.start();
+        }
+        for step in 0..120 {
+            mobs.update(&world, &mut player, false, 0.1);
+            if step < 32 {
+                assert_eq!(mobs.mobs.len(), 2);
+                assert!(mobs.mobs.iter().all(|m| m.breeding.paired()), "{kind:?}");
+            }
+            if mobs.newborn.is_some() {
+                break;
+            }
+        }
+        assert_eq!(mobs.mobs.len(), 3, "{kind:?}");
+        assert!(mobs.mobs[1].x - mobs.mobs[0].x < 3.);
+    }
+}
+
+#[test]
+fn knockback_at_the_search_boundary_keeps_the_same_pair_and_clock() {
+    let world = meadow();
+    let mut mobs = fixed_population();
+    let mut player = PlayerState::new([8., 101., 12.]);
+    for x in [4., 12.] {
+        mobs.spawn_mob(MobKind::Pig, x, 101., 8.);
+        mobs.mobs.last_mut().unwrap().breeding.start();
+    }
+    mobs.update(&world, &mut player, false, 0.1);
+    assert!(mobs.mobs[0].breeding.paired());
+    assert!(mobs.mobs[0].hurt(1, 5., 8.));
+    for step in 1..=20 {
+        mobs.update(&world, &mut player, false, 0.1);
+        for m in &mobs.mobs {
+            assert!(m.breeding.paired());
+            assert!((m.breeding.ready - (29.9 - step as f32 * 0.1)).abs() < 0.001);
+        }
+    }
+    assert!(mobs.mobs[1].x - mobs.mobs[0].x < 8.);
+}
+
+#[test]
+fn a_hit_does_not_restart_courtship() {
+    let world = meadow();
+    let mut mobs = fixed_population();
+    let mut player = PlayerState::new([8., 101., 12.]);
+    for x in [7., 9.] {
+        mobs.spawn_mob(MobKind::Cow, x, 101., 8.);
+        mobs.mobs.last_mut().unwrap().breeding.start();
+    }
+    for _ in 0..22 {
+        mobs.update(&world, &mut player, false, 0.1);
+    }
+    let state = mobs.mobs[0].breeding;
+    assert!(mobs.mobs[0].hurt(1, 7., 9.));
+    assert_eq!(mobs.mobs[0].breeding, state);
+    for _ in 0..16 {
+        mobs.update(&world, &mut player, false, 0.1);
+    }
+    assert_eq!(mobs.mobs.len(), 3);
+}
+
+#[test]
 fn breeding_waits_for_water_and_preserves_fish_cooldown_through_buckets() {
     let mut world = meadow();
-    let mut mobs = MobManager::default();
-    mobs.spawn_passive = false;
+    let mut mobs = fixed_population();
     let mut player = PlayerState::new([8., 102., 10.]);
     player.inventory.add(block::WATER_GRASS.into(), 4, None);
     for x in [7, 8] {

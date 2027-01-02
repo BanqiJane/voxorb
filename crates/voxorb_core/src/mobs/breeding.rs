@@ -3,13 +3,14 @@
 use super::{aquatic, Mob, MobKind, MobManager, World};
 use crate::block_ids::{block, is_water};
 use crate::blocks::block_def;
-use crate::player::{raycast_solid, PlayerState};
+use crate::player::{raycast_solid, GameMode, PlayerState, HALF_W};
 use crate::shapes::{aabb_blocked, BlockAccess};
 use serde::{Deserialize, Serialize};
 
 const READY_SECONDS: f32 = 30.;
 const SATIETY_SECONDS: f32 = 60.;
 const COURTSHIP_SECONDS: f32 = 3.;
+const SEARCH_RADIUS: f32 = 8.;
 const PARENT_COOLDOWN_SECONDS: f32 = 300.;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -23,6 +24,8 @@ pub struct Breeding {
     elapsed: f32,
     #[serde(skip)]
     pub(super) approach_speed: f32,
+    #[serde(skip)]
+    pub(super) approach_vy: f32,
 }
 
 impl Breeding {
@@ -76,6 +79,7 @@ impl Breeding {
         self.mate = None;
         self.elapsed = 0.;
         self.approach_speed = 0.;
+        self.approach_vy = 0.;
     }
 }
 
@@ -90,7 +94,6 @@ impl Mob {
             && self.hp > 0
             && !self.is_juvenile()
             && self.kind.food().is_some()
-            && self.flee_timer <= 0.
             && (self.x - player.x).hypot(self.z - player.z) <= 80.
             && self.loaded(world)
     }
@@ -102,9 +105,10 @@ impl Mob {
         let spec = self.spec();
         let delta = [other.x - self.x, other.y - self.y, other.z - self.z];
         let d = delta[0].hypot(delta[2]).hypot(delta[1]);
-        // Measure large swimmers from their bodies rather than requiring
-        // two whales' centres to occupy the same three blocks.
-        if d > (spec.width + 1.).max(3.) {
+        // Allow a bonded pair to recover from knockback at the search boundary.
+        let range = SEARCH_RADIUS + (spec.width - 2.).max(0.);
+        let margin = if self.breeding.paired() { 2. } else { 0. };
+        if d > range + margin {
             return None;
         }
         let origin = [self.x, self.y + spec.height * 0.5, self.z];
@@ -124,55 +128,84 @@ impl MobManager {
                 continue;
             }
             // Keep established pairs by ID even when removal swaps vector slots.
-            let j = if let Some(id) = a.breeding.mate {
-                let mate = self.mobs.iter().position(|b| {
-                    b.id == id
-                        && b.breeding.mate == Some(a.id)
-                        && b.receptive(world, player)
-                        && a.distance_to_mate(b, world).is_some()
+            let (j, separation) = if let Some(id) = a.breeding.mate {
+                let mate = self.mobs.iter().enumerate().find(|(_, b)| {
+                    b.id == id && b.breeding.mate == Some(a.id) && b.receptive(world, player)
                 });
-                let Some(j) = mate else {
+                let Some((j, b)) = mate else {
                     self.mobs[i].breeding.unpair();
                     continue;
                 };
                 if j < i {
                     continue;
                 }
-                j
+                // Keep the pair and its progress through a brief knockback.
+                if a.flee_timer > 0. || b.flee_timer > 0. {
+                    continue;
+                }
+                let Some(d) = a.distance_to_mate(b, world) else {
+                    self.mobs[i].breeding.unpair();
+                    self.mobs[j].breeding.unpair();
+                    continue;
+                };
+                (j, d)
             } else {
+                if a.flee_timer > 0. {
+                    continue;
+                }
                 let nearest = self
                     .mobs
                     .iter()
                     .enumerate()
                     .skip(i + 1)
-                    .filter(|(_, b)| !b.breeding.paired() && b.receptive(world, player))
+                    .filter(|(_, b)| {
+                        !b.breeding.paired() && b.flee_timer <= 0. && b.receptive(world, player)
+                    })
                     .filter_map(|(j, b)| a.distance_to_mate(b, world).map(|d| (j, d)))
                     .min_by(|a, b| a.1.total_cmp(&b.1));
-                let Some((j, _)) = nearest else { continue };
-                j
+                let Some(pair) = nearest else { continue };
+                pair
             };
             let b = &self.mobs[j];
             let kind = a.kind;
             let (dx, dz) = (b.x - a.x, b.z - a.z);
             let distance = dx.hypot(dz);
             // Land models extend forward beyond their square collision footprint.
-            let speed = ((distance - 2.6 * a.spec().width) * 2.).clamp(0., 1.);
+            let width = a.spec().width;
+            let courtship_radius = (width + 1.).max(3.);
+            let close = separation <= courtship_radius;
+            let target = if kind == MobKind::Frog {
+                courtship_radius
+            } else if kind.is_aquatic() {
+                (width + 0.4).max(2.)
+            } else {
+                2.6 * width
+            };
+            let speed = ((distance - target) * 2.).clamp(0., 1.);
+            let rise = if close || !kind.is_aquatic() {
+                0.
+            } else {
+                (b.y - a.y).clamp(-0.82, 0.82)
+            };
             let previous = a.breeding.elapsed;
-            let elapsed = previous + dt;
+            let elapsed = if close { previous + dt } else { previous };
             for (index, other) in [(i, j), (j, i)] {
                 let id = self.mobs[other].id;
                 let m = &mut self.mobs[index];
                 if !m.breeding.paired() {
-                    // Repeated late pairings must not outlast the meal.
+                    // Both parents cover about a block per second. Allow the
+                    // walk after a late second meal, bounded by satiety.
+                    let travel = (separation - courtship_radius).max(0.) * 0.5;
                     m.breeding.ready = m
                         .breeding
                         .ready
-                        .max(COURTSHIP_SECONDS + 1.)
+                        .max(COURTSHIP_SECONDS + travel + 1.)
                         .min(m.breeding.cooldown);
                     m.breeding.mate = Some(id);
                 }
                 m.breeding.elapsed = elapsed;
                 m.breeding.approach_speed = speed;
+                m.breeding.approach_vy = if index == i { rise } else { -rise };
                 if distance > 0.01 {
                     m.yaw = if index == i {
                         (-dx).atan2(-dz)
@@ -268,6 +301,14 @@ impl MobManager {
                         d,
                     )
                     .is_some()
+                {
+                    continue;
+                }
+                if player.mode != GameMode::Spectator
+                    && y < player.y + player.height()
+                    && y + child.height > player.y
+                    && (x - player.x).abs() < r + HALF_W
+                    && (z - player.z).abs() < r + HALF_W
                 {
                     continue;
                 }

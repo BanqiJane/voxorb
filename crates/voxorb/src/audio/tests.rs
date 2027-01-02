@@ -1,4 +1,8 @@
 use super::*;
+use crate::weather::{
+    cyclones::{Influence, Kind},
+    CloudKind, Conditions, Regime,
+};
 use crate::{session_tests::Scratch, state::SceneMode};
 use voxorb_core::{
     block_ids::item,
@@ -12,7 +16,7 @@ fn surface_water_weather_and_space_choose_distinct_layers() {
     game.sun_dir.y = 0.8;
     game.player.y = 120.;
     game.player.x = -1000.;
-    game.weather.precipitation = 1.;
+    game.weather = cyclone_weather(Kind::Tropical, 1.);
     let day = Soundscape::new(&game);
     assert_eq!(day.level(Clip::Day), 1.);
     assert!(day.level(Clip::Wind) > 0. && day.level(Clip::Rain) > 0.);
@@ -32,6 +36,62 @@ fn surface_water_weather_and_space_choose_distinct_layers() {
     assert_eq!(orbit.level(Clip::Orbit), 1.);
     assert_eq!(orbit.level(Clip::Night), 0.);
     assert!(orbit.level(Clip::Engine) > 0.);
+}
+
+#[test]
+fn cyclone_wind_and_its_caption_end_even_if_rain_continues() {
+    let file = Scratch::new("cyclone-wind");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    (game.player.x, game.player.y, game.player.z) = (-1000., 120., 0.);
+    let mut captions = Captions::default();
+    for kind in [Kind::Tropical, Kind::Temperate] {
+        game.weather = cyclone_weather(kind, 1.);
+        let peak = Soundscape::new(&game);
+        assert!(peak.level(Clip::Wind) > 0.6);
+        captions.update(&game, &peak, 0.1);
+        assert!(captions.ambience.contains("风声"));
+
+        game.weather = cyclone_weather(kind, 0.24);
+        assert!(!game.weather.regime.cyclone.active() && game.weather.wind.length() > 3.);
+        let tail = Soundscape::new(&game);
+        assert_eq!(tail.level(Clip::Wind), 0.);
+        captions.update(&game, &tail, 0.1);
+        assert!(!captions.ambience.contains("风声"));
+        assert!(captions.ambience.contains("雨声"));
+
+        game.weather = cyclone_weather(kind, 0.);
+        assert_eq!(Soundscape::new(&game).level(Clip::Wind), 0.);
+    }
+    // An independent thunderstorm can still bring gusts after a cyclone.
+    game.weather = Conditions::at(
+        Regime {
+            enabled: true,
+            moisture: 1.,
+            from: CloudKind::Cumulonimbus,
+            ..default()
+        },
+        0.,
+        12345,
+        false,
+        false,
+    );
+    assert!(Soundscape::new(&game).level(Clip::Wind) > 0.);
+}
+
+fn cyclone_weather(kind: Kind, weight: f32) -> Conditions {
+    let regime = Regime {
+        enabled: true,
+        moisture: 1.,
+        cyclone: Influence {
+            kind,
+            weight,
+            wind: Vec2::NEG_X * if kind == Kind::Tropical { 34. } else { 21. },
+            rain: 0.9,
+            ..default()
+        },
+        ..default()
+    };
+    Conditions::at(regime, 0., 12345, false, false)
 }
 
 #[test]
@@ -235,7 +295,7 @@ fn a_flash_has_one_delayed_thunderclap() {
 fn use_sound_respects_interaction_priority() {
     assert_eq!(
         Cue::interaction(block::OAK_DOOR, Some(item::BREAD), false),
-        Cue::Place(block::OAK_DOOR)
+        Cue::Use(block::OAK_DOOR)
     );
     assert_eq!(
         Cue::interaction(block::OAK_DOOR, Some(item::BREAD), true),
@@ -281,6 +341,53 @@ fn app_with_audio(output: bool) -> App {
 }
 
 #[test]
+fn sound_captions_work_muted_without_a_device_and_expire() {
+    let mut app = app_with_audio(false);
+    let mut settings = app.world_mut().resource_mut::<GameSettings>();
+    settings.show_sound_captions = true;
+    settings.audio.muted = true;
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    game.weather.precipitation = 1.;
+    (game.player.x, game.player.y, game.player.z) = (-1000., 120., 0.);
+    let cow = Mob::new(1, MobKind::Cow, -998., 120., 0., 0.);
+    let far = Mob::new(2, MobKind::Pig, -900., 120., 0., 0.);
+    game.sounds.extend([
+        Cue::Mine(block::STONE),
+        Cue::Mine(block::STONE),
+        Cue::Call(Voice::from(&cow)),
+        Cue::Call(Voice::from(&far)),
+    ]);
+    app.update();
+    let captions = app.world().resource::<Captions>();
+    assert!(captions.ambience.contains("雨声"));
+    assert_eq!(captions.recent.len(), 2);
+    assert_eq!(
+        captions.recent[0].text,
+        format!("敲击 · {}", block_def(block::STONE).name)
+    );
+    assert_eq!(captions.recent[1].text, "牛叫声");
+    assert_eq!(
+        captions.recent[1].origin,
+        Some(Vec3::new(cow.x, cow.y, cow.z))
+    );
+    assert!(app.world().resource::<GameSession>().sounds.is_empty());
+    for _ in 0..30 {
+        app.update();
+    }
+    assert!(app.world().resource::<Captions>().recent.is_empty());
+    app.world_mut()
+        .resource_mut::<GameSettings>()
+        .show_sound_captions = false;
+    app.world_mut()
+        .resource_mut::<GameSession>()
+        .sounds
+        .push(Cue::Splash);
+    app.update();
+    let captions = app.world().resource::<Captions>();
+    assert!(captions.ambience.is_empty() && captions.recent.is_empty());
+}
+
+#[test]
 fn unavailable_output_drops_cues_without_spawning_more_players() {
     let mut app = app_with_audio(false);
     for _ in 0..20 {
@@ -293,6 +400,39 @@ fn unavailable_output_drops_cues_without_spawning_more_players() {
     let world = app.world_mut();
     assert!(world.resource::<GameSession>().sounds.is_empty());
     assert_eq!(world.query::<&AudioPlayer>().iter(world).count(), 8);
+}
+
+#[test]
+#[ignore = "requires a default audio device"]
+fn audio_output_pauses_wind_after_each_cyclone_passes() {
+    let mut app = app_with_audio(true);
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    (game.player.x, game.player.y, game.player.z) = (-1000., 120., 0.);
+    let wind = |app: &mut App| {
+        let world = app.world_mut();
+        let (track, sink) = world
+            .query::<(&Track, &AudioSink)>()
+            .iter(world)
+            .find(|(track, _)| track.clip == Clip::Wind)
+            .unwrap();
+        (track.level, sink.is_paused())
+    };
+    for kind in [Kind::Tropical, Kind::Temperate] {
+        app.world_mut().resource_mut::<GameSession>().weather = cyclone_weather(kind, 1.);
+        for _ in 0..10 {
+            app.update();
+        }
+        let (peak, paused) = wind(&mut app);
+        assert!(peak > 0.6 && !paused);
+        app.world_mut().resource_mut::<GameSession>().weather = cyclone_weather(kind, 0.24);
+        app.update();
+        let (fading, paused) = wind(&mut app);
+        assert!(fading < peak && fading > 0. && !paused);
+        for _ in 0..9 {
+            app.update();
+        }
+        assert_eq!(wind(&mut app), (0., true));
+    }
 }
 
 #[test]

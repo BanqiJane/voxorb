@@ -16,7 +16,7 @@ use voxorb_core::{
     terrain_common::CHUNK,
     textures::{block_tile_index, tile_uv, FaceRole},
     voyage::GraphicsQuality,
-    water::{fluid_top_height, water_tint_over},
+    water::fluid_top_height,
     world::{voxel_light, BlockPos, ChunkMeshData, MeshBuffer},
 };
 
@@ -461,15 +461,19 @@ impl Tile {
                         }
                     }
                 }
-                samples[(z * n + x) as usize] =
-                    Some((col.height, col.surface_block, col.fluid_level(sea)));
+                samples[(z * n + x) as usize] = Some((
+                    col.height,
+                    col.surface_block,
+                    col.fluid_level(sea),
+                    col.water_color,
+                ));
             }
         }
         let lava = terrain.config.planet_type == PlanetType::Scorched;
         let size = self.step as f32;
         for z in 0..n {
             for x in 0..n {
-                let Some((height, id, level)) = samples[(z * n + x) as usize] else {
+                let Some((height, id, level, water_color)) = samples[(z * n + x) as usize] else {
                     continue;
                 };
                 let local = IVec2::new(x, z) * self.step;
@@ -506,7 +510,7 @@ impl Tile {
                         if lava {
                             [1.0; 4]
                         } else {
-                            water_tint_over(level - height, id)
+                            water_color.surface_tint(level - height)
                         },
                         fluid,
                     );
@@ -711,11 +715,15 @@ mod tests {
         };
         let water = tile.build(&terrain, &HashSet::new()).transparent;
         assert!(!water.positions.is_empty());
-        for &[x, y, z] in water.positions.iter().step_by(4) {
+        for (i, &[x, y, z]) in water.positions.iter().enumerate().step_by(4) {
             let col = terrain.column_at(x as i32 + 1, z as i32 - 1);
             let level = col.fluid_level(terrain.config.sea_level);
             assert!(level > terrain.config.sea_level);
             assert_eq!(y, level as f32 + fluid_top_height(block::WATER, 0, false));
+            assert_eq!(
+                water.colors[i],
+                col.water_color.surface_tint(level - col.height)
+            );
         }
     }
 

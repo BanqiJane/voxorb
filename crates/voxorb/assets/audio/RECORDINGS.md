@@ -16,7 +16,7 @@
 | 鸭 | Ducks Quacking To Each Other | [OwennewO](https://freesound.org/people/OwennewO/sounds/719115/) | [719115](https://cdn.freesound.org/previews/719/719115_11244040-hq.ogg) |
 | 鸭受击 | Mallard Duck Quack Flying Away.wav | [WavJunction.com](https://freesound.org/people/WavJunction.com/sounds/456770/) | [456770](https://cdn.freesound.org/previews/456/456770_9514571-hq.ogg) |
 | 鹅与鹅受击 | cibolo_geese09.wav | [wjoojoo](https://freesound.org/people/wjoojoo/sounds/204337/) | [204337](https://cdn.freesound.org/previews/204/204337_93137-hq.ogg) |
-| 青蛙与青蛙受击 | Green frog, croaking.wav | [SpliceSound](https://freesound.org/people/SpliceSound/sounds/188195/) | [188195](https://cdn.freesound.org/previews/188/188195_1480854-hq.ogg) |
+| 青蛙的四段鸣叫与受击声 | frog croaking field recording | [Garuda1982](https://freesound.org/people/Garuda1982/sounds/428536/) | [428536](https://cdn.freesound.org/previews/428/428536_2061858-hq.ogg) |
 | 草茎扯断 | 20131202_plucking grass_ZoomH2nXY.wav | [FolkaHarrie](https://freesound.org/people/FolkaHarrie/sounds/209758/) | [209758](https://cdn.freesound.org/previews/209/209758_3923881-hq.ogg) |
 | 草叶扫动 | to cut and drag the grass with a knife and sickle | [hadescolossus](https://freesound.org/people/hadescolossus/sounds/705228/) | [705228](https://cdn.freesound.org/previews/705/705228_8385093-hq.ogg) |
 | 树干开裂 | splitting an old tree trunk, close up, one single crack, H6.wav | [Bini_trns](https://freesound.org/people/Bini_trns/sounds/354104/) | [354104](https://cdn.freesound.org/previews/354/354104_6544544-hq.ogg) |

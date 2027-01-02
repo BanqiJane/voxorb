@@ -11,7 +11,7 @@ use std::f64::consts::{PI, TAU};
 pub const ORBITAL_MAP_WIDTH: usize = 256;
 pub const ORBITAL_MAP_HEIGHT: usize = 128;
 
-const WATER: [[u8; 3]; 2] = [[18, 53, 116], [54, 148, 167]];
+const DEEP_WATER: [u8; 3] = [18, 53, 116];
 const PLANTS: [[u8; 3]; 2] = [[35, 91, 54], [133, 158, 74]];
 const BEACH: [[u8; 3]; 2] = [[199, 178, 129], [232, 223, 182]];
 const SOIL: [[u8; 3]; 2] = [[106, 80, 54], [154, 118, 82]];
@@ -66,7 +66,7 @@ pub fn column_rgb(terrain: &PlanetTerrain, col: &ColumnSample) -> [f64; 3] {
             let basin = f64::from(DEEP_OCEAN_DEPTH);
             if depth > basin {
                 let t = (depth - basin) / (f64::from(WATER_TINT_DEPTH) - basin);
-                return lerp_rgb([WATER[0], [6, 20, 57]], t);
+                return lerp_rgb([DEEP_WATER, [6, 20, 57]], t);
             }
             1.0 - 0.45 * (depth / 12.0).min(1.0) - 0.55 * depth / basin
         } else if ptype == PlanetType::Life && terrain.config.generation.has_continents() {
@@ -75,7 +75,12 @@ pub fn column_rgb(terrain: &PlanetTerrain, col: &ColumnSample) -> [f64; 3] {
         } else {
             1.0 - depth / 12.0
         };
-        return lerp_rgb(WATER, blend);
+        let shallow = col.water_color.rgb().map(|v| (v * 224.0).round() as u8);
+        let deep = lerp_rgb(
+            [DEEP_WATER, [18, 84, 66]],
+            col.water_color.fresh_weight().into(),
+        );
+        return lerp_rgb([deep.map(|v| v.round() as u8), shallow], blend);
     }
 
     let (pal, blend) = match col.surface_block {

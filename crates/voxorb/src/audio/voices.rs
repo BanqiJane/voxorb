@@ -13,7 +13,7 @@ pub(crate) struct Voice {
     pub kind: MobKind,
     id: Option<u64>,
     young: bool,
-    pos: Vec3,
+    pub(super) pos: Vec3,
 }
 
 impl From<&Mob> for Voice {

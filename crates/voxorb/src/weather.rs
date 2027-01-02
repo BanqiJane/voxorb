@@ -322,6 +322,8 @@ pub struct Conditions {
     pub overcast: f32,
     pub flash: f32,
     pub wind: Vec2,
+    /// Local airflow from the prevailing breeze and ordinary storms alone.
+    pub background_wind: Vec2,
     pub strike: i32,
 }
 
@@ -451,15 +453,15 @@ impl Conditions {
         let convection = 0.35 + 0.65 * c.tropical_share;
         let storm = thunder + c.weight * c.rain * convection;
         let wave = |speed: f64| (time * speed + hash3(8, 4, 1, seed) * 6.).sin() as f32;
-        let wind = Vec2::new(-1., 0.46 * wave(0.31))
+        let background_wind = Vec2::new(-1., 0.46 * wave(0.31))
             * ((1.7 + 0.6 * wave(0.63)) * (1. - c.weight)
                 + thunder * (5. + 2.5 * wave(1.8))
                 + if regime.maritime {
                     4. * (thunder + steady)
                 } else {
                     0.
-                })
-            + c.wind * c.weight * (1. + 0.12 * wave(1.8));
+                });
+        let wind = background_wind + c.wind * c.weight * (1. + 0.12 * wave(1.8));
         // A single, short flash per strike with irregular spacing.
         let strike = (time / 11.).floor() as i32;
         let age = time.rem_euclid(11.) - 1. - hash3(strike, 33, 8, seed) * 8.;
@@ -477,6 +479,7 @@ impl Conditions {
             overcast,
             flash,
             wind,
+            background_wind,
             strike,
         }
     }

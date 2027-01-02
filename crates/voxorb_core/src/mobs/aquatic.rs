@@ -399,9 +399,23 @@ pub(super) fn update(m: &mut Mob, world: &World, dt: f32, r: f32, yaw: f32) -> b
         return false;
     }
     if m.breeding.waiting() && m.flee_timer <= 0. {
-        (m.vx, m.vy, m.vz) = (0., 0., 0.);
+        let speed = m.breeding.approach_speed;
+        m.vx = -m.yaw.sin() * speed;
+        m.vz = -m.yaw.cos() * speed;
+        m.vy = m.breeding.approach_vy;
         m.swim.heading = m.yaw;
-        m.walk_phase += dt * 1.5;
+        if speed > 0. || m.vy != 0. {
+            let spec = m.spec();
+            let (nx, nz) = m.swim.advance(m.x, m.z, m.vx * dt, m.vz * dt);
+            if fits(world, &spec, nx, m.y, nz) {
+                (m.x, m.z) = (nx, nz);
+            }
+            let ny = m.y + m.vy * dt;
+            if fits(world, &spec, m.x, ny, m.z) {
+                m.y = ny;
+            }
+        }
+        m.walk_phase += dt * (1.5 + 4. * speed);
         return false;
     }
     if m.kind == MobKind::SeaTurtle && !m.is_juvenile() {

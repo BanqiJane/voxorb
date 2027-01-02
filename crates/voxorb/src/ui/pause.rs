@@ -107,9 +107,16 @@ pub(crate) fn draw_pause_menu(
 }
 
 fn draw_audio(u: &mut egui::Ui, session: &mut GameSession, settings: &mut GameSettings) {
+    let settings = &mut settings.0;
     let audio = &mut settings.audio;
     u.horizontal(|u| {
         if u.checkbox(&mut audio.muted, "静音").changed() {
+            session.save_pending = true;
+        }
+        if u.checkbox(&mut settings.show_sound_captions, "声音字幕")
+            .on_hover_text("在右下角显示声音来源。静音时也会显示。")
+            .changed()
+        {
             session.save_pending = true;
         }
         u.with_layout(egui::Layout::right_to_left(egui::Align::Center), |u| {
@@ -241,9 +248,15 @@ fn draw_game(
         {
             session.save_pending = true;
         }
-        u.weak("双击 W 奔跑 · 按住 Shift 蹲下 · Ctrl 切换卧倒");
+        u.weak("双击 W 奔跑或加速游泳 · Shift 蹲下 · Ctrl 卧倒");
     });
     u.horizontal(|u| {
+        if u.checkbox(&mut settings.keep_inventory, "死亡不掉落")
+            .on_hover_text("生存模式阵亡后保留快捷栏、背包和已穿戴的护甲。")
+            .changed()
+        {
+            session.save_pending = true;
+        }
         u.checkbox(&mut settings.spawn_passive, "中立生物生成");
         let mut hostile = settings.spawn_hostile;
         if u.checkbox(&mut hostile, "敌对生物生成")

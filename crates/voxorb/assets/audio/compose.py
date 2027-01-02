@@ -324,11 +324,17 @@ def take(folder, source, start, end, speed, low, high, hurt=False):
 
 
 def water_recordings(folder):
-    # Keep the initial entry splash out of the repeating swimming/rowing stroke.
-    splash = take(folder, 398032, 0.045, 0.81, 0.86, 100, 3600)
-    write("splash", splash, 0.082, 0.028)
-    paddle = take(folder, 316598, 0.48, 1.18, 0.88, 140, 2150)
-    write("paddle", paddle, 0.070, 0.065)
+    # A soft rush underneath the recorded droplets keeps the stroke audible
+    # without raising the sharp splatter, especially when swimming fast.
+    for name, source, start, end, speed, cutoff, fade, rms in [
+        ("splash", 398032, 0.045, 0.74, 0.72, 1220, 0.040, 0.064),
+        ("paddle", 316598, 0.485, 1.05, 0.76, 980, 0.065, 0.055),
+    ]:
+        water = take(folder, source, start, end, speed, 90, cutoff * 1.8)
+        t = clock(len(water) / RATE)
+        water += 0.60 * noise(t, 95, 440) * envelope(t, fade, 0.20)
+        soft = sosfilt(butter(4, cutoff, fs=RATE, output="sos"), water)
+        write(name, soft, rms, fade, peak=0.36)
 
 
 def forest_recordings(folder):
@@ -361,6 +367,20 @@ def forest_recordings(folder):
     write("tree_impact", impact, 0.125, 0.014)
 
 
+def frog_recordings(folder):
+    # Preserve the natural pulse spacing and decay of complete pond calls.
+    # The last short phrase is a separate response, without a pitch sweep.
+    for name, start, end in [
+        ("frog", 17.10, 17.79),
+        ("frog_pair", 14.49, 15.82),
+        ("frog_trill", 21.64, 22.73),
+        ("frog_short", 46.94, 47.62),
+        ("frog_hurt", 53.12, 53.60),
+    ]:
+        x = take(folder, 428536, start, end, 1., 175, 3250)
+        write(name, x, 0.091 if name == "frog_hurt" else 0.078, 0.055, peak=0.47)
+
+
 def field_recordings(folder):
     # Source IDs and edits refer to the HQ Vorbis versions, not the raw masters.
     # Take a different phrase for the reaction and shorten its pitch contour.
@@ -377,8 +397,6 @@ def field_recordings(folder):
         ("duck_hurt",    456770, 10.85, 11.36, 0.84, 160, 2400),
         ("goose",        204337,  5.98,  7.14, 0.87, 190, 2600),
         ("goose_hurt",   204337,  2.94,  3.55, 1.13, 190, 2600),
-        ("frog",         188195,  6.82,  7.69, 0.96, 190, 2400),
-        ("frog_hurt",    188195, 11.26, 11.68, 1.27, 190, 2200),
     ]:
         hurt = name.endswith("_hurt")
         x = take(folder, source, start, end, speed, low, high, hurt)
@@ -437,6 +455,7 @@ if __name__ == "__main__":
     if args.recordings:
         water_recordings(args.recordings)
         field_recordings(args.recordings)
+        frog_recordings(args.recordings)
         forest_recordings(args.recordings)
         raise SystemExit
     for theme in THEMES:
