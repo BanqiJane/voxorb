@@ -461,13 +461,15 @@ fn tossed_tool_stops_at_wall_and_can_be_picked_up_after_delay() {
     let tool = ItemStack::new(item::IRON_PICKAXE, 1, Some(32));
     drops.toss(&player, tool.clone());
     for _ in 0..60 {
-        drops.update(&mut w, &mut player, 1. / 60.);
+        assert!(!drops.update(&mut w, &mut player, 1. / 60.));
         assert!(drops.drops[0].z >= 8.);
     }
     assert_eq!(player.inventory.count_of(tool.id), 0);
+    let mut pickups = 0;
     for _ in 0..60 {
-        drops.update(&mut w, &mut player, 1. / 60.);
+        pickups += u32::from(drops.update(&mut w, &mut player, 1. / 60.));
     }
+    assert_eq!(pickups, 1);
     assert!(drops.drops.is_empty());
     assert_eq!(player.inventory.slots[0], Some(tool.clone()));
     player.z = 13.5;

@@ -15,7 +15,8 @@
 - **立体物品图标**　背包、快捷栏和配方书里的方块采用斜俯视视角，同时展示顶面和两个侧面。原木能看到年轮，箱子能看到锁扣，半砖和楼梯各有不同的轮廓。
 - **工具与手持动作**　镐、斧、铲、剑、锄和桶在第一人称、第三人称和掉落时共用立体模型。按 **E → 物品库 → 工具** 可按材质查找，悬停查看用途和耐久。快捷栏用金框标出当前物品，耐久条在剩余一半时变黄、剩余两成时变红。
 - **集显友好的分级视距与光照**：完整区块模拟与简化远景解耦，远景距离最高可调至 64 区块（约 1024 格）；支持方块 BFS 光照、太阳投影与手持/掉落物动态光源。
-- **离线运行**：纹理图集与 WGSL 着色器均编译内嵌至可执行文件，运行时无需浏览器、Node.js 或网络连接。
+- **场景音乐与音效**　地表昼夜与太空各有一首原创配乐。脚步、挖掘和放置区分材质，风雨、海浪、水下与起降舱的声音随环境变化。
+- **离线运行**　音频、纹理图集与 WGSL 着色器均编译内嵌至可执行文件，运行时无需浏览器、Node.js 或网络连接。
 
 ## 快速开始
 
@@ -24,7 +25,7 @@
 需要当前稳定版 Rust 工具链：
 
 - **Windows**：安装 Rust MSVC 工具链，以及包含“使用 C++ 的桌面开发”和 Windows SDK 的 Visual Studio Build Tools，显卡驱动需支持 Vulkan 或 DirectX 12。
-- **Linux**：需具备 X11 开发库与 Vulkan 图形驱动支持。
+- **Linux**：需具备 X11 和 ALSA 开发库、pkg-config 与 Vulkan 图形驱动支持。Debian / Ubuntu 可用 `sudo apt install libasound2-dev pkg-config` 补齐音频构建依赖。
 
 克隆仓库并编译运行（测试体验与性能建议使用 Release 构建）：
 
@@ -255,6 +256,16 @@ Y=10 以上的洞底洼地也会零星出现独立岩浆池，深度为 1～3 �
 
 在 **Esc → 地图与传送 → 地貌传送** 勾选 **跳过本星球已去过的区域** 后，连续传送同一地貌（例如「热带雨林」）会自动寻找尚未到访的新区域。步行、乘船、地表飞行和传送经过的区域均会记录并随存档保存；仅当该星球上所有同类区域均已到访后才进入「新一轮」。
 
+## 音乐与音效
+
+按 **Esc → 声音** 调节总音量、背景音乐、环境声和动作与界面音量。默认值依次为 80%、45%、60% 和 80%。点「试听音效」检查动作音量，勾选「静音」可保留各项设置。更改即时生效，随星区存档保存。旧存档会自动使用默认值。
+
+- 地表白天、夜晚与太空的配乐用约 3 秒交叉淡化。按 **N** 推进半个太阳日可试听昼夜切换。每首曲子播完会留出 16 秒，让环境声单独响起。
+- 脚步跟随实际移动距离，挖掘能听出敲击和破碎的区别。材质分为石、木、土、草叶、沙雪和玻璃冰面六组。水中有划水声，乘船时跟随桨叶入水，潜入水下会压低音乐。
+- 雨声随降水强度变化，闪电后有短暂延迟才响雷。暂停时音乐和环境声降低，打开「声音」页可按正常音量调整。切出游戏会静音，没有可用输出设备时仍可游戏。
+
+三首配乐和音效均由 [compose.py](crates/voxorb/assets/audio/compose.py) 合成。游戏直接使用仓库中的 Ogg Vorbis 文件，构建与运行无需 Python。修改曲谱或音色后，可在根目录运行 `uv run crates/voxorb/assets/audio/compose.py` 重新生成音频，再编译游戏。
+
 ## 画质与视距
 
 按 **Esc → 画面** 切换画质，按 **F3** 查看帧率和每帧耗时。首次启动默认中档；集成显卡建议先选「低 · 流畅」，再按需调高「远景距离」，或将「帧率上限」设为 45 / 60（暂停菜单默认限为 30 FPS）。
@@ -398,7 +409,7 @@ Y=10 以上的洞底洼地也会零星出现独立岩浆池，深度为 1～3 �
 | `Z` | 打开或关闭地表大地图（按 `Z` 或 `Esc` 关闭；大地图内右键可传送或标记） |
 | `M` / `F3` | 切换小地图 / 调试信息面板 |
 | `F4` / `F5` | 循环切换生存、创造、旁观模式 / 切换第一、第三人称视角。从旁观或创造飞行切回生存时恢复重力，在高处切换要注意摔伤 |
-| `Esc` | 关闭界面或打开暂停菜单（游戏 / 画面 / 地图与传送 / 存档） |
+| `Esc` | 关闭界面或打开暂停菜单（游戏 / 画面 / 声音 / 地图与传送 / 存档） |
 
 > **Esc → 游戏 → 自动跳跃** 默认关闭。开启后，步行或奔跑遇到前方一格高且上方有足够空间的台阶时会自动起跳。蹲下和卧倒都会停止奔跑和自动跳跃。蹲下时仍可按空格手动跳跃，卧倒时需先起身。
 
@@ -516,6 +527,7 @@ Y=10 以上的洞底洼地也会零星出现独立岩浆池，深度为 1～3 �
 | [crates/voxorb_core](crates/voxorb_core/src/lib.rs) | 独立于 Bevy 的纯 Rust 模拟引擎：区块、光照、星区轨道、日食、流体、合成、生物、船只、角色与存档 |
 | [crates/voxorb](crates/voxorb/src/main.rs) | 原生桌面端客户端：窗口与输入、第一人称手持模型、中文 egui 界面、地表与太空渲染及 WGSL 着色器 |
 | [crates/voxorb/assets](crates/voxorb/assets/) | 16×16 方块纹理与手持物品轮廓、48×48 物品栏图标（`inventory.png`）和 96×96 工具图标 |
+| [crates/voxorb/src/audio.rs](crates/voxorb/src/audio.rs) | Bevy 音频插件、场景混音与动作反馈，使用 [内嵌音频](crates/voxorb/assets/audio/) |
 | [crates/voxorb_core/tests](crates/voxorb_core/tests/) | 地形、大陆、轨道、矿物、配方、跨极点拓扑与存档兼容性的自动化回归测试 |
 | [crates/voxorb_core/tests/fixtures](crates/voxorb_core/tests/fixtures/) | 固定回归测试样本数据 |
 
@@ -525,6 +537,7 @@ Y=10 以上的洞底洼地也会零星出现独立岩浆池，深度为 1～3 �
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
 cargo test --locked --workspace
+cargo test --locked --release -p voxorb audio_output_crossfades -- --ignored
 cargo test --locked --release -p voxorb desktop_wardrobe -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_breeding -- --ignored --nocapture
 cargo test --locked --release -p voxorb desktop_aquatic -- --ignored --nocapture

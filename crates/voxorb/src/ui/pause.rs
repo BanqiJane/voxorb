@@ -26,15 +26,22 @@ pub(crate) fn draw_pause_menu(
         .show(ctx, |u| {
             u.spacing_mut().item_spacing.y = 6.0;
             u.horizontal(|u| {
-                let tab_width = (u.available_width() - 3.0 * u.spacing().item_spacing.x) / 4.0;
+                let tab_width =
+                    (u.available_width() - 4.0 * u.spacing().item_spacing.x - 32.) / 5.0;
                 for (tab, label) in [
                     (PauseTab::Game, "游戏"),
                     (PauseTab::Graphics, "画面"),
+                    (PauseTab::Audio, "声音"),
                     (PauseTab::Map, "地图与传送"),
                     (PauseTab::Save, "存档"),
                 ] {
                     let button = egui::Button::new(label).selected(ui.pause_tab == tab);
-                    if u.add_sized([tab_width, 30.0], button).clicked() && ui.pause_tab != tab {
+                    let width = if tab == PauseTab::Map {
+                        tab_width + 32.
+                    } else {
+                        tab_width
+                    };
+                    if u.add_sized([width, 30.0], button).clicked() && ui.pause_tab != tab {
                         ui.pause_tab = tab;
                         ui.confirm_reset_surface = false;
                         ui.confirm_hostile_spawn = false;
@@ -51,6 +58,7 @@ pub(crate) fn draw_pause_menu(
                     match ui.pause_tab {
                         PauseTab::Game => draw_game(u, session, settings, ui),
                         PauseTab::Graphics => draw_graphics(u, settings, primary_win),
+                        PauseTab::Audio => draw_audio(u, session, settings),
                         PauseTab::Map => draw_map(u, session, settings, ui),
                         PauseTab::Save => draw_save(u, session, ui),
                     }
@@ -96,6 +104,45 @@ pub(crate) fn draw_pause_menu(
     if ui.confirm_hostile_spawn {
         draw_hostile_spawn_confirm(ctx, settings, ui);
     }
+}
+
+fn draw_audio(u: &mut egui::Ui, session: &mut GameSession, settings: &mut GameSettings) {
+    let audio = &mut settings.audio;
+    u.horizontal(|u| {
+        if u.checkbox(&mut audio.muted, "静音").changed() {
+            session.save_pending = true;
+        }
+        u.with_layout(egui::Layout::right_to_left(egui::Align::Center), |u| {
+            if u.button("恢复默认音量").clicked() {
+                *audio = Default::default();
+                session.save_pending = true;
+            }
+        });
+    });
+    u.separator();
+    u.spacing_mut().slider_width = u.available_width() * 0.58;
+    for (label, volume) in [
+        ("总音量", &mut audio.master),
+        ("背景音乐", &mut audio.music),
+        ("环境声", &mut audio.ambience),
+        ("动作与界面", &mut audio.effects),
+    ] {
+        let slider = u.add(egui::Slider::new(volume, 0..=100).suffix("%").text(label));
+        // Mix every frame, but avoid writing the world on each drag increment.
+        if slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
+            session.save_pending = true;
+        }
+    }
+    u.separator();
+    u.horizontal(|u| {
+        let enabled = !audio.muted && audio.master > 0 && audio.effects > 0;
+        if u.add_enabled(enabled, egui::Button::new("试听音效"))
+            .clicked()
+        {
+            session.sounds.push(crate::audio::Cue::Craft);
+        }
+        u.weak("调整即时生效，随当前星区存档保存");
+    });
 }
 
 fn draw_hostile_spawn_confirm(ctx: &egui::Context, settings: &mut GameSettings, ui: &mut UiState) {

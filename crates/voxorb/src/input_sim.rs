@@ -1,5 +1,6 @@
 //! Player input, cursor grab, surface & space simulation step, digging/placing, and autosave.
 
+use crate::audio::Cue;
 use crate::state::{ActiveModal, GameSession, GameSettings, SceneMode, UiState};
 use bevy::input::mouse::{MouseMotion, MouseWheel};
 use bevy::prelude::*;
@@ -504,7 +505,9 @@ pub(crate) fn step_simulation_and_interactions(
             let s = &mut *session;
             if let Some(boat) = s.boats.get_mut(bidx) {
                 boat.update_ridden(&s.world, &mut s.player, input, dt);
-                s.rowing.update(input, boat.speed, dt);
+                if s.rowing.update(input, boat.speed, dt) {
+                    s.sounds.push(Cue::Paddle);
+                }
             } else {
                 s.player.mounted_boat = None;
             }
@@ -536,6 +539,7 @@ pub(crate) fn step_simulation_and_interactions(
             }
         }
         session.player.respawn();
+        session.sounds.push(Cue::Hurt);
         ui.status_toast = Some(("你阵亡了，已回到出生点".to_string(), 3.0));
     }
 
@@ -608,7 +612,9 @@ pub(crate) fn step_simulation_and_interactions(
     }
     {
         let s = &mut *session;
-        s.drops.update(&mut s.world, &mut s.player, dt);
+        if s.drops.update(&mut s.world, &mut s.player, dt) {
+            s.sounds.push(Cue::Pickup);
+        }
         crate::felling::advance(s, dt);
     }
 
@@ -655,6 +661,7 @@ pub(crate) fn step_simulation_and_interactions(
             let px = session.player.x;
             let pz = session.player.z;
             if session.mobs.mobs[midx].hurt(dmg, px, pz) {
+                session.sounds.push(Cue::Hit);
                 session.player.consume_held_durability();
                 session.player.swing_timer = 1.0;
             }
@@ -694,6 +701,8 @@ pub(crate) fn step_simulation_and_interactions(
                     session.player.cancel_mining();
                     break_block(&mut session, hit.bx, hit.by, hit.bz, harvest);
                     session.player.consume_held_durability();
+                } else if session.player.swing_timer == 1.0 {
+                    session.sounds.push(Cue::Mine(hit.block_id));
                 }
             }
         }
@@ -715,6 +724,9 @@ pub(crate) fn step_simulation_and_interactions(
         if !sneak {
             let s = &mut *session;
             if let Some(result) = s.mobs.try_feed(&s.world, &mut s.player, eye, dir) {
+                if matches!(result, FeedResult::Fed | FeedResult::Grew) {
+                    s.sounds.push(Cue::Eat);
+                }
                 let message = match result {
                     FeedResult::Fed => "喂食成功".to_owned(),
                     FeedResult::Grew => "喂食成功，幼体长大了！".to_owned(),
@@ -731,6 +743,7 @@ pub(crate) fn step_simulation_and_interactions(
             }
         }
         if !sneak && shear_sheep(&mut session, eye, dir) {
+            session.sounds.push(Cue::Break(block::WOOL));
             ui.status_toast = Some(("剪毛成功 · 3 个当地太阳日后长回".into(), 2.));
             return;
         }
@@ -755,12 +768,14 @@ pub(crate) fn step_simulation_and_interactions(
                 s.player.mounted_boat = Some(idx);
                 s.rowing = default();
                 s.boats[idx].seat_rider(&mut s.player);
+                s.sounds.push(Cue::Place(block::PLANKS));
                 return;
             }
         }
         if held == Some(item::IRON_BUCKET_WATER) && !sneak {
             let s = &mut *session;
             if let Some(bucket) = s.mobs.catch_fish_bucket(&s.world, eye, dir) {
+                s.sounds.push(Cue::Splash);
                 s.player.inventory.slots[s.player.selected_slot] = Some(bucket);
                 return;
             }
@@ -785,6 +800,7 @@ pub(crate) fn step_simulation_and_interactions(
             if let Some(bucket) = fish {
                 let s = &mut *session;
                 if s.mobs.release_fish_bucket(&s.world, &bucket, (x, y, z)) {
+                    s.sounds.push(Cue::Splash);
                     s.player.inventory.slots[s.player.selected_slot] =
                         Some(ItemStack::new(item::IRON_BUCKET_WATER, 1, None));
                 } else {
@@ -794,6 +810,7 @@ pub(crate) fn step_simulation_and_interactions(
                 (source.nx, source.ny, source.nz) = (0, 1, 0);
                 let s = &mut *session;
                 if s.player.interact_or_place(&mut s.world, source, sneak) {
+                    s.sounds.push(Cue::Paddle);
                     s.water_sim
                         .on_block_change(&mut s.world, x, y + 1, z, sim_ms);
                 }
@@ -817,6 +834,7 @@ pub(crate) fn step_simulation_and_interactions(
                     return;
                 }
                 session.boats.push(boat);
+                session.sounds.push(Cue::Splash);
                 if session.player.mode == GameMode::Survival {
                     session.player.consume_one_held();
                 }
@@ -825,6 +843,7 @@ pub(crate) fn step_simulation_and_interactions(
                 (source.nx, source.ny, source.nz) = (0, 0, 0);
                 let s = &mut *session;
                 if s.player.interact_or_place(&mut s.world, source, sneak) {
+                    s.sounds.push(Cue::Splash);
                     s.water_sim.on_block_change(&mut s.world, x, y, z, sim_ms);
                 }
             }
@@ -896,6 +915,7 @@ pub(crate) fn step_simulation_and_interactions(
                 s.player.interact_or_place(&mut s.world, hit, sneak)
             };
             if changed {
+                s.sounds.push(Cue::interaction(tid, held, sneak));
                 s.water_sim.on_block_change(
                     &mut s.world,
                     hit.bx + hit.nx,
@@ -904,8 +924,8 @@ pub(crate) fn step_simulation_and_interactions(
                     s.sim_ms,
                 );
             }
-        } else {
-            session.player.eat_held();
+        } else if session.player.eat_held() {
+            session.sounds.push(Cue::Eat);
         }
     }
 }
@@ -954,6 +974,7 @@ pub(crate) fn break_block(session: &mut GameSession, bx: i32, by: i32, bz: i32, 
     }
     if voxorb_core::block_ids::is_log_block(id) && session.world.tree_part((bx, by, bz)).is_some() {
         if let Some(tree) = session.world.fell_tree((bx, by, bz), session.sim_ms as i32) {
+            session.sounds.push(Cue::Break(id));
             crate::felling::start(session, tree, harvest);
             resolve_detached(session);
         }
@@ -983,6 +1004,7 @@ pub(crate) fn break_block(session: &mut GameSession, bx: i32, by: i32, bz: i32, 
         block::AIR
     };
     session.world.set_block(bx, by, bz, replacement, 0);
+    session.sounds.push(Cue::Break(id));
     session
         .water_sim
         .on_block_change(&mut session.world, bx, by, bz, session.sim_ms);

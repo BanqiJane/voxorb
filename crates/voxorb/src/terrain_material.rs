@@ -307,6 +307,7 @@ mod tests {
 
     #[test]
     fn mining_follows_the_held_button_and_resets_on_target_change() {
+        use crate::audio::Cue;
         let file = Scratch::new("mining");
         let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
         settings.dynamic_lights = false;
@@ -356,12 +357,18 @@ mod tests {
             .mining
         };
         let first = tick(&mut app);
+        assert_eq!(
+            app.world().resource::<GameSession>().sounds,
+            [Cue::Mine(block::DIRT)]
+        );
         assert_eq!(first.truncate(), Vec3::new(8.5, 193.5, 8.5));
         assert!(first.w >= 1.);
         for _ in 0..4 {
             tick(&mut app);
         }
+        assert_eq!(app.world().resource::<GameSession>().sounds.len(), 1);
         assert!(tick(&mut app).w > first.w);
+        assert_eq!(app.world().resource::<GameSession>().sounds.len(), 2);
         app.world_mut().resource_mut::<GameSession>().player.x = 9.5;
         assert_eq!(tick(&mut app), first + Vec4::X);
         app.world_mut().resource_mut::<GameSession>().player.x = 10.5;

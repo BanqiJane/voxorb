@@ -383,6 +383,15 @@ fn pause_tabs_and_local_time_buttons_work_without_resuming_play() {
     }
     click("画面", &mut game, &mut ui);
     assert_eq!(ui.pause_tab, PauseTab::Graphics);
+    click("声音", &mut game, &mut ui);
+    assert_eq!(ui.pause_tab, PauseTab::Audio);
+    click("试听音效", &mut game, &mut ui);
+    assert_eq!(game.sounds.pop(), Some(crate::audio::Cue::Craft));
+    game.save_pending = false;
+    click("静音", &mut game, &mut ui);
+    assert!(game.save_pending);
+    click("试听音效", &mut game, &mut ui);
+    assert!(game.sounds.is_empty());
     click("地图与传送", &mut game, &mut ui);
     assert_eq!(ui.pause_tab, PauseTab::Map);
     click("存档", &mut game, &mut ui);
@@ -411,6 +420,7 @@ fn pause_tabs_and_local_time_buttons_work_without_resuming_play() {
     game.save(&settings, &ui).unwrap();
     let (_, restored) = GameSession::bootstrap(&file.options()).unwrap();
     assert!(restored.auto_jump);
+    assert!(restored.audio.muted);
 }
 
 #[test]

@@ -187,7 +187,9 @@ impl DropManager {
         });
     }
 
-    pub fn update(&mut self, world: &mut World, player: &mut PlayerState, dt: f32) {
+    /// True if any items actually entered the inventory, including partial stacks.
+    pub fn update(&mut self, world: &mut World, player: &mut PlayerState, dt: f32) -> bool {
+        let mut picked_up = false;
         let dt = dt.clamp(0.0, 0.1);
         let mut i = 0;
         while i < self.drops.len() {
@@ -275,6 +277,7 @@ impl DropManager {
                         fish_age_ms: d.fish_age_ms,
                         fish_cooldown_ms: d.fish_cooldown_ms,
                     });
+                    picked_up |= rem < d.count;
                     if rem == 0 {
                         self.drops.swap_remove(i);
                         continue;
@@ -303,5 +306,6 @@ impl DropManager {
             }
             j += 1;
         }
+        picked_up
     }
 }

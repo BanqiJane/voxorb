@@ -1030,14 +1030,18 @@ fn draw_inventory_modal(
                                             ));
                                         }
                                         if resp.clicked() {
-                                            match take_at(
+                                            let result = take_at(
                                                 &mut session.player.inventory,
                                                 &mut ui.craft_grid,
                                                 station,
                                                 &mut ui.held_cursor,
                                                 shift,
                                                 session.sim_ms,
-                                            ) {
+                                            );
+                                            if matches!(result, Ok(count) if count > 0) {
+                                                session.sounds.push(crate::audio::Cue::Craft);
+                                            }
+                                            match result {
                                                 Err(reason) => {
                                                     ui.status_toast = Some((reason.into(), 2.0))
                                                 }

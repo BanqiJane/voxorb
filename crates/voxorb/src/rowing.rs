@@ -22,7 +22,9 @@ pub struct Rowing {
 }
 
 impl Rowing {
-    pub fn update(&mut self, input: MoveInput, speed: f32, dt: f32) {
+    /// Returns true once per stroke, when the blades enter the water.
+    pub fn update(&mut self, input: MoveInput, speed: f32, dt: f32) -> bool {
+        let previous = self.phase;
         // Opposite strokes pivot in place. While travelling, ease off the inside oar.
         for (drive, side) in self.drive.iter_mut().zip(SIDES) {
             let target = (input.forward - side * input.strafe * 0.8).clamp(-1., 1.);
@@ -34,6 +36,7 @@ impl Rowing {
             let rate = 0.72 + 0.42 * (speed.abs() / BOAT_SPEED).min(1.);
             self.phase = (self.phase + dt * TAU * rate) % TAU;
         }
+        previous < TAU * 0.5 && self.phase >= TAU * 0.5
     }
 
     pub fn oars(&self) -> [Transform; 2] {

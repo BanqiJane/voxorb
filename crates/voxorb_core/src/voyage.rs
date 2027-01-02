@@ -27,9 +27,33 @@ pub const MINIMAP_SIZE_MIN: u16 = 96;
 pub const MINIMAP_SIZE_MAX: u16 = 256;
 pub const MINIMAP_SIZE_DEFAULT: u16 = 132;
 
+/// Percentages are stored per traveler, independently of graphics presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSettings {
+    pub muted: bool,
+    pub master: u8,
+    pub music: u8,
+    pub ambience: u8,
+    pub effects: u8,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self {
+            muted: false,
+            master: 80,
+            music: 45,
+            ambience: 60,
+            effects: 80,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub audio: AudioSettings,
     pub quality: GraphicsQuality,
     pub render_scale: u32,
     /// Zero keeps the window's normal presentation policy.
@@ -59,6 +83,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            audio: AudioSettings::default(),
             quality: GraphicsQuality::Medium,
             render_scale: 100,
             max_fps: 0,
@@ -104,6 +129,10 @@ impl Settings {
     }
 
     pub fn clamp_ranges(&mut self) {
+        self.audio.master = self.audio.master.min(100);
+        self.audio.music = self.audio.music.min(100);
+        self.audio.ambience = self.audio.ambience.min(100);
+        self.audio.effects = self.audio.effects.min(100);
         // Older desktop saves used one radius for both visibility and simulation.
         if self.distant_distance == 0 {
             self.render_distance = self.render_distance.min(Self::default().render_distance);
@@ -126,6 +155,23 @@ impl Settings {
 #[cfg(test)]
 mod graphics_tests {
     use super::*;
+
+    #[test]
+    fn audio_upgrades_legacy_and_partial_saves_and_preserves_zero() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.audio, AudioSettings::default());
+        let mut s: Settings =
+            serde_json::from_str(r#"{"audio":{"muted":true,"master":145,"music":0,"effects":33}}"#)
+                .unwrap();
+        s.clamp_ranges();
+        assert_eq!(s.audio.master, 100);
+        assert_eq!(s.audio.ambience, old.audio.ambience);
+        assert_eq!((s.audio.music, s.audio.effects), (0, 33));
+        s.apply_quality(GraphicsQuality::Low);
+        let loaded: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(loaded.audio, s.audio);
+        assert!(loaded.audio.muted);
+    }
 
     #[test]
     fn upgrade_only_legacy_ranges_and_round_trip_custom_settings() {

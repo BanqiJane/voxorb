@@ -404,6 +404,7 @@ fn desktop_scenes() {
         "midnight",
         "morning",
         "graphics",
+        "audio",
         "map",
         "save",
         "low",
@@ -512,7 +513,7 @@ fn visit_scenes(
 ) {
     *frame += 1;
     // A focus change can pause the offscreen window between scripted scenes.
-    if ui.modal == ActiveModal::Pause && !(97..122).contains(&*frame) {
+    if ui.modal == ActiveModal::Pause && !(97..125).contains(&*frame) {
         ui.modal = ActiveModal::None;
     }
     let mut capture = |name: &str| {
@@ -563,7 +564,9 @@ fn visit_scenes(
         118 => capture("map"),
         119 => ui.pause_tab = PauseTab::Save,
         121 => capture("save"),
-        122 => {
+        122 => ui.pause_tab = PauseTab::Audio,
+        124 => capture("audio"),
+        125 => {
             ui.modal = ActiveModal::None;
             settings.apply_quality(GraphicsQuality::Low);
         }

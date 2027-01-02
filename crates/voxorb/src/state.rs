@@ -72,6 +72,7 @@ pub enum PauseTab {
     #[default]
     Game,
     Graphics,
+    Audio,
     Map,
     Save,
 }
@@ -195,6 +196,8 @@ struct ApproachJobs {
 
 #[derive(Resource)]
 pub struct GameSession {
+    /// Transient action cues, consumed after simulation and UI in the same frame.
+    pub sounds: Vec<crate::audio::Cue>,
     pub galaxy: Galaxy,
     pub current_system: StarSystem,
     pub current_body: CelestialBody,
@@ -346,6 +349,7 @@ impl GameSession {
                 .map(|c| (c.system_id.clone(), c.body_id.clone(), c.x, c.z));
         }
         let mut session = Self {
+            sounds: Vec::new(),
             galaxy,
             current_system,
             current_body,

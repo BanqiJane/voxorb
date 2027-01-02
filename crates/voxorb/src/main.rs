@@ -1,6 +1,7 @@
 //! Voxorb (方星) — Rust (Bevy 0.15 + egui) Voxel Sandbox & Interstellar Exploration.
 
 mod atlas;
+mod audio;
 mod clouds;
 mod distant;
 mod entity_render;
@@ -109,6 +110,7 @@ fn game_app(session: GameSession, settings: GameSettings, window: Window) -> App
         SpaceRenderPlugin,
         InputSimPlugin,
         GameUiPlugin,
+        audio::GameAudioPlugin,
     ));
     app
 }
