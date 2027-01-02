@@ -2,7 +2,8 @@
 # requires-python = ">=3.11"
 # dependencies = ["numpy", "scipy", "soundfile>=0.13"]
 # ///
-"""Original Voxorb score and Foley. Regenerate with uv run compose.py, outside Cargo."""
+"""Voxorb score and Foley. See RECORDINGS.md for the optional CC0 source files."""
+import argparse
 from pathlib import Path
 
 import numpy as np
@@ -203,6 +204,21 @@ def ambience():
             write(name, x[:-n], 0.12, 0)
 
 
+def footstep(t, heel, grit, freq, grain):
+    # A padded heel followed by a lighter roll onto the toe. Keep the surface
+    # texture, but leave the ringing partials and sharp fragments to the tools.
+    y = (heel + 0.69 * tone(t, 108, -215)) * envelope(t, 0.009, 0.046)
+    y += tone(t, min(freq * 0.72, 540), -95) * envelope(t, 0.008, 0.038) * 0.48
+    y += grit * envelope(t, 0.012, 0.054) * 0.62
+    for i in range(3):
+        when = rng.uniform(0.046, 0.095)
+        weight = rng.uniform(0.24, 0.45)
+        toe = np.roll(heel + grit * 0.65, 613 * (i + 1))
+        mix(y, toe * weight * envelope(t, 0.009, 0.032), when)
+    cutoff = 1050 + 220 * grain
+    return sosfilt(butter(4, cutoff, fs=RATE, output="sos"), y)
+
+
 def effects():
     # Different attack, resonance and granular tail for each building material.
     for name, freq, low, high, grain in [
@@ -215,15 +231,18 @@ def effects():
     ]:
         for action in ["step", "tap", "break"]:
             t = clock(0.48 if action == "break" else 0.24)
-            foot = action == "step"
-            y = noise(t, 68, 215) * envelope(t, 0.004, 0.045)
+            base = noise(t, 68, 215)
+            if action == "step":
+                grit = noise(t, low * 0.56, high * 0.38) * grain
+                write(f"step_{name}", footstep(t, base, grit, freq, grain), 0.073)
+                continue
+            y = base * envelope(t, 0.004, 0.045)
             y += tone(t, 114, -360) * envelope(t, 0.003, 0.032)
-            f = freq * (0.66 if foot else 1)
             length = 0.072 if name == "glass" else 0.026
-            body = tone(t, f) + 0.47 * tone(t, f * 2.68) + 0.26 * tone(t, f * 4.12)
-            y += body * envelope(t, 0.001, length) * (0.25 if foot else 1.3)
+            body = tone(t, freq) + 0.47 * tone(t, freq * 2.68) + 0.26 * tone(t, freq * 4.12)
+            y += body * envelope(t, 0.001, length) * 1.3
             grit = noise(t, low, high) * grain
-            y += grit * envelope(t, 0.003, 0.043 if foot else 0.028)
+            y += grit * envelope(t, 0.003, 0.028)
             for i in range(12 if action == "break" else 3):
                 when = rng.uniform(0.025, 0.27 if action == "break" else 0.105)
                 fragment = grit * 0.62 + tone(t, freq * rng.uniform(1, 3)) * 0.46
@@ -250,14 +269,137 @@ def effects():
     thud = noise(t, 64, 190) * envelope(t, 0.002, 0.052)
     write("hit", thud + noise(t, 650, 3400) * envelope(t, 0.001, 0.025), 0.14, 0.001)
     write("hurt", thud + tone(t, 185, -385) * envelope(t, 0.007, 0.108), 0.14)
-    write("jump", noise(t, 190, 940) * envelope(t, 0.05, 0.064), 0.11)
+    # A slight push-off and a soft rush of cloth, without a high whistle.
+    lift = noise(t, 85, 405)
+    y = (lift + tone(t, 105, -165)) * envelope(t, 0.012, 0.038)
+    y += np.roll(lift, RATE // 9) * envelope(t, 0.064, 0.083) * 0.83
+    write("jump", sosfilt(butter(3, 630, fs=RATE, output="sos"), y), 0.061, 0.018)
     crunch = noise(t, 420, 3350) * envelope(t, 0.005, 0.052)
     write("eat", crunch + np.roll(crunch, RATE // 6), 0.105)
 
 
+def take(folder, source, start, end, speed, low, high, hurt=False):
+    x, rate = sf.read(folder / f"{source}.ogg", always_2d=True)
+    x = x[round(start * rate):round(end * rate)].mean(axis=1)
+    x = sosfilt(butter(4, (low, high), btype="bandpass", fs=rate, output="sos"), x)
+    u = np.linspace(0, 1, round(len(x) * RATE / (rate * speed)))
+    if hurt:
+        u += 0.14 * u * (1 - u)
+    x = np.interp(u * (len(x) - 1), np.arange(len(x)), x)
+    return np.tanh(x / (3.6 * np.std(x)))
+
+
+def forest_recordings(folder):
+    # Two short swipes through grass, with the stems tearing just after contact.
+    for name, start, end, rate, offset in [
+        ("pluck_grass", 2.53, 2.83, 0.83, 0.026),
+        ("pluck_grass_alt", 3.67, 3.97, 0.90, 0.008),
+    ]:
+        swipe = take(folder, 705228, start, end, rate, 160, 2250)
+        stems = take(folder, 209758, 0.116, 0.286, rate, 100, 1870)
+        mix(swipe, stems * 0.94, offset)
+        soft = sosfilt(butter(4, 1540, fs=RATE, output="sos"), swipe)
+        write(name, soft, 0.078, 0.018)
+
+    # Split the fall at the first branches sweeping past and at ground contact.
+    # The animation controls these onsets, even for a giant tree or a paused fall.
+    crack = take(folder, 494071, 0.39, 1.17, 0.86, 105, 2850)
+    split = take(folder, 354104, 2.32, 2.61, 0.81, 63, 1420)
+    mix(crack, split * 1.2, 0)
+    write("tree_crack", crack, 0.098, 0.016)
+
+    crown = take(folder, 637912, 3.59, 4.60, 1.0, 110, 2950)
+    groan = take(folder, 494071, 2.67, 3.46, 0.76, 110, 2050)
+    mix(crown, groan * 0.39, 0)
+    write("tree_crown", crown, 0.092, 0.11)
+
+    impact = take(folder, 494071, 4.565, 6.10, 1.0, 44, 3200)
+    branches = take(folder, 637912, 4.84, 5.54, 0.85, 200, 2350)
+    mix(impact, branches * 0.45, 0)
+    write("tree_impact", impact, 0.125, 0.014)
+
+
+def field_recordings(folder):
+    # Source IDs and edits refer to the HQ Vorbis versions, not the raw masters.
+    # Take a different phrase for the reaction and shorten its pitch contour.
+    for name, source, start, end, speed, low, high in [
+        ("pig",          567529, 11.53, 12.26, 1.00,  90, 2100),
+        ("pig_hurt",     352698,  0.79,  1.32, 1.08, 100, 2300),
+        ("sheep",        414541,  1.43,  2.86, 0.97, 110, 3000),
+        ("sheep_hurt",   414541,  3.31,  4.25, 1.24, 110, 2600),
+        ("cow",          163727,  0.14,  2.42, 0.94,  65, 2200),
+        ("cow_hurt",     401636,  1.26,  2.17, 1.16,  90, 2400),
+        ("chicken",      456803,  0.06,  1.09, 0.97, 360, 2800),
+        ("chicken_hurt", 823065,  5.13,  5.59, 1.04, 320, 2600),
+        ("duck",         719115,  0.11,  0.78, 0.93, 160, 2800),
+        ("duck_hurt",    456770, 10.85, 11.36, 0.84, 160, 2400),
+        ("goose",        204337,  5.98,  7.14, 0.87, 190, 2600),
+        ("goose_hurt",   204337,  2.94,  3.55, 1.13, 190, 2600),
+        ("frog",         188195,  6.82,  7.69, 0.96, 190, 2400),
+        ("frog_hurt",    188195, 11.26, 11.68, 1.27, 190, 2200),
+    ]:
+        hurt = name.endswith("_hurt")
+        x = take(folder, source, start, end, speed, low, high, hurt)
+        write(name, x, 0.104 if hurt else 0.090, 0.026)
+
+
+def creature_effects():
+    for hurt in (False, True):
+        def save(name, sound):
+            write(name + ("_hurt" if hurt else ""), sound, 0.104 if hurt else 0.090)
+
+        # Fin flicks, a jet of water and a shell knock instead of voiced calls.
+        for name, amount, pitch, size in [
+            ("tadpole", 3, 710, 0.31), ("fish", 7, 410, 0.47),
+            ("squid", 15, 245, 0.76), ("turtle", 4, 155, 0.63),
+        ]:
+            t = clock(size * (0.72 if hurt else 1))
+            flow = noise(t, pitch * 0.43, pitch * 1.9)
+            y = flow * envelope(t, 0.007 if hurt else 0.034, size * 0.23)
+            y += bubbles(t, amount, t[-1] * 0.61) * 0.53
+            if name == "turtle":
+                y += tone(t, 226 if hurt else 165, -90) * envelope(t, 0.005, 0.08)
+            if hurt:
+                y += noise(t, 105, 650) * envelope(t, 0.006, 0.043)
+            save(name, y)
+
+        # Short dolphin chirps and a long, gently gliding whale song.
+        for name, length, contour in [
+            ("dolphin", 0.43 if hurt else 0.87,
+             [1250, 1660, 830, 570] if hurt else [760, 1170, 960, 1480, 1270]),
+            ("whale", 0.85 if hurt else 2.9,
+             [179, 226, 121, 78] if hurt else [96, 121, 192, 184, 143, 85]),
+        ]:
+            t = clock(length)
+            f = np.interp(t, np.linspace(0, length, len(contour)), contour)
+            phase = TAU * np.cumsum(f * (1 + 0.01 * tone(t, 6))) / RATE
+            y = np.sin(phase) + 0.22 * np.sin(phase * 2)
+            if name == "dolphin":
+                y *= (0.5 + 0.5 * tone(t, 5 if hurt else 3)) ** 1.4
+            else:
+                y += 0.17 * np.sin(phase * 3) + 0.14 * noise(t, 60, 310)
+            save(name, y * np.sin(np.pi * t / length) ** (0.56 if hurt else 1.2))
+
+        t = clock(0.48 if hurt else 1.45)
+        f = (112 if hurt else 72) + 12 * tone(t, 2.3) - 22 * t + 7 * noise(t, 10, 54)
+        phase = TAU * np.cumsum(f) / RATE
+        rasp = sum(np.sin(phase * i) / i**0.55 for i in range(1, 13))
+        rasp += 0.38 * noise(t, 110, 750)
+        save("zombie", rasp * envelope(t, 0.014 if hurt else 0.16, t[-1] * 0.38))
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recordings", type=Path, help="Directory containing CC0 recordings")
+    args = parser.parse_args()
+    if args.recordings:
+        field_recordings(args.recordings)
+        forest_recordings(args.recordings)
+        raise SystemExit
     for theme in THEMES:
         score(theme)
     rng = np.random.default_rng(5402)
     ambience()
     effects()
+    rng = np.random.default_rng(9217)
+    creature_effects()

@@ -25,6 +25,25 @@ fn meadow() -> World {
 }
 
 #[test]
+fn lethal_lava_damage_reports_the_victim_before_removal_only_once() {
+    let mut world = meadow();
+    let mut mobs = MobManager::new(7);
+    let mut player = PlayerState::new([8.5, 101., 11.5]);
+    world.set_block(8, 101, 8, block::LAVA, 0);
+    let id = mobs.spawn_mob(MobKind::Chicken, 8.5, 101., 8.5);
+    mobs.mobs[0].lava_timer = 0.48;
+    mobs.spawn_mob(MobKind::Sheep, 9.5, 101., 8.5);
+    let mut hits = Vec::new();
+    for _ in 0..2 {
+        mobs.update_with_damage(&world, &mut player, false, 0.05, |mob| {
+            hits.push((mob.id, mob.kind, mob.hp));
+        });
+    }
+    assert_eq!(hits, [(id, MobKind::Chicken, 0)]);
+    assert_eq!(mobs.mobs[0].kind, MobKind::Sheep);
+}
+
+#[test]
 fn hand_feeding_requires_the_right_food_reach_and_visibility() {
     let mut world = meadow();
     let mut mobs = MobManager::new(7);
@@ -58,10 +77,17 @@ fn hand_feeding_requires_the_right_food_reach_and_visibility() {
     player.set_mode(GameMode::Survival);
     assert_eq!(
         mobs.try_feed(&world, &mut player, eye, dir),
-        Some(FeedResult::AlreadyFed)
+        Some(FeedResult::Cooldown(60))
     );
     assert_eq!(player.inventory.count_of(block::TALL_GRASS.into()), 2);
     mobs.mobs[0].breeding.tick(31.);
+    assert_eq!(mobs.mobs[0].breeding.ready, 0.);
+    assert_eq!(
+        mobs.try_feed(&world, &mut player, eye, dir),
+        Some(FeedResult::Cooldown(29))
+    );
+    assert_eq!(player.inventory.count_of(block::TALL_GRASS.into()), 2);
+    mobs.mobs[0].breeding.tick(29.);
     assert_eq!(
         mobs.try_feed(&world, &mut player, eye, dir),
         Some(FeedResult::Fed)
@@ -103,6 +129,70 @@ fn feed(
     let m = &mobs.mobs[index];
     let eye = [m.x, m.y + m.spec().height + 0.25, m.z];
     mobs.try_feed(world, p, eye, [0., -1., 0.])
+}
+
+#[test]
+fn old_saves_recover_satiety_from_the_remaining_mate_search() {
+    let old: Breeding = serde_json::from_str(r#"{"ready":17.5,"cooldown":0.0}"#).unwrap();
+    let mut restored = old.restored();
+    assert_eq!(restored.cooldown, 47.5);
+    restored.tick(17.5);
+    assert_eq!(restored.ready, 0.);
+    assert_eq!(restored.cooldown, 30.);
+}
+
+#[test]
+fn satiety_survives_damage_and_reload() {
+    let world = meadow();
+    let mut mobs = MobManager::default();
+    let mut player = PlayerState::new([8., 101., 10.]);
+    player.inventory.add(block::TALL_GRASS.into(), 3, None);
+    mobs.spawn_mob(MobKind::Cow, 8.5, 101., 8.5);
+    assert_eq!(
+        feed(&mut mobs, &world, &mut player, 0),
+        Some(FeedResult::Fed)
+    );
+    mobs.mobs[0].breeding.tick(12.5);
+    mobs.mobs[0].hurt(1, 8., 10.);
+    let saved = serde_json::to_string(&mobs.kept_animals()).unwrap();
+    let mut loaded = MobManager::default();
+    loaded.restore_animals(&serde_json::from_str::<Vec<KeptAnimal>>(&saved).unwrap());
+    assert_eq!(loaded.mobs[0].breeding.ready, 0.);
+    assert_eq!(
+        feed(&mut loaded, &world, &mut player, 0),
+        Some(FeedResult::Cooldown(48))
+    );
+    assert_eq!(loaded.mobs[0].bite_progress(), 1.);
+    assert_eq!(player.inventory.count_of(block::TALL_GRASS.into()), 2);
+    loaded.mobs[0].breeding.tick(47.5);
+    assert_eq!(
+        feed(&mut loaded, &world, &mut player, 0),
+        Some(FeedResult::Fed)
+    );
+}
+
+#[test]
+fn a_bucket_cancels_mate_search_but_keeps_the_fish_full() {
+    let world = meadow_and_pond();
+    let mut mobs = MobManager::default();
+    let mut player = PlayerState::new([24., 94., 10.]);
+    player.inventory.add(block::WATER_GRASS.into(), 2, None);
+    let pos = (24, 94, 8);
+    assert!(mobs.release_fish(&world, FishSpecies::Cod, pos));
+    assert_eq!(
+        feed(&mut mobs, &world, &mut player, 0),
+        Some(FeedResult::Fed)
+    );
+    let bucket = mobs
+        .catch_fish_bucket(&world, [24.5, 96., 8.5], [0., -1., 0.])
+        .unwrap();
+    assert!(mobs.release_fish_bucket(&world, &bucket, pos));
+    assert_eq!(mobs.mobs[0].breeding.ready, 0.);
+    assert_eq!(
+        feed(&mut mobs, &world, &mut player, 0),
+        Some(FeedResult::Cooldown(60))
+    );
+    assert_eq!(player.inventory.count_of(block::WATER_GRASS.into()), 1);
 }
 
 #[test]
@@ -211,9 +301,17 @@ fn breeding_rechecks_distance_walls_and_pair_identity() {
     assert!(mobs
         .mobs
         .iter()
-        .all(|m| !m.breeding.paired() && m.breeding.cooldown == 0.));
+        .all(|m| !m.breeding.paired() && m.breeding.cooldown > 59.));
+    assert_eq!(mobs.mobs[2].breeding.ready, 0.);
     mobs.mobs[2].hp = 0;
     for _ in 0..310 {
+        mobs.update(&world, &mut player, false, 0.1);
+    }
+    assert!(mobs
+        .mobs
+        .iter()
+        .all(|m| m.breeding.ready == 0. && m.breeding.cooldown > 28.));
+    for _ in 0..290 {
         mobs.update(&world, &mut player, false, 0.1);
     }
     assert!(mobs
@@ -244,7 +342,7 @@ fn breeding_waits_for_water_and_preserves_fish_cooldown_through_buckets() {
     assert!(mobs
         .mobs
         .iter()
-        .all(|m| m.breeding.needs_space() && m.breeding.cooldown == 0.));
+        .all(|m| m.breeding.needs_space() && (56.0..57.0).contains(&m.breeding.cooldown)));
     for x in [7, 8] {
         world.set_block(x, 101, 9, block::WATER, 0);
     }
@@ -292,6 +390,7 @@ fn feeding_can_mature_every_species_and_a_miss_preserves_age() {
         }
         let m = &mobs.mobs[0];
         assert!(grew && !m.is_juvenile(), "{kind:?}");
+        assert_eq!(m.breeding, Breeding::default());
         assert_eq!((m.kind, m.id, m.hp), (kind, id, mob_spec(kind).hp));
     }
 }

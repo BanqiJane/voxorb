@@ -1,5 +1,5 @@
-//! Feeding starts a short search for a mate. Only a successful birth puts
-//! the parents on cooldown. Pair references are local to the current world.
+//! A fed adult can seek a mate while full. A birth extends the time before
+//! the next meal. Pair references are local to the current world.
 use super::{aquatic, Mob, MobKind, MobManager, World};
 use crate::block_ids::{block, is_water};
 use crate::blocks::block_def;
@@ -8,12 +8,14 @@ use crate::shapes::{aabb_blocked, BlockAccess};
 use serde::{Deserialize, Serialize};
 
 const READY_SECONDS: f32 = 30.;
+const SATIETY_SECONDS: f32 = 60.;
 const COURTSHIP_SECONDS: f32 = 3.;
-const COOLDOWN_SECONDS: f32 = 300.;
+const PARENT_COOLDOWN_SECONDS: f32 = 300.;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Breeding {
     pub ready: f32,
+    /// Seconds until the next hand feeding, independent of the mate search.
     pub cooldown: f32,
     #[serde(skip)]
     mate: Option<u64>,
@@ -39,6 +41,16 @@ impl Breeding {
 
     pub(super) fn start(&mut self) {
         self.ready = READY_SECONDS;
+        self.cooldown = SATIETY_SECONDS;
+    }
+
+    pub(super) fn restored(mut self) -> Self {
+        self.unpair();
+        // Older saves only recorded a cooldown after a successful birth.
+        if self.ready > 0. && self.cooldown == 0. {
+            self.cooldown = SATIETY_SECONDS - READY_SECONDS + self.ready;
+        }
+        self
     }
 
     pub(crate) fn cancel(&mut self) {
@@ -60,7 +72,7 @@ impl Breeding {
         }
     }
 
-    pub(super) fn unpair(&mut self) {
+    fn unpair(&mut self) {
         self.mate = None;
         self.elapsed = 0.;
         self.approach_speed = 0.;
@@ -75,7 +87,6 @@ impl Mob {
 
     fn receptive(&self, world: &World, player: &PlayerState) -> bool {
         self.breeding.ready > 0.
-            && self.breeding.cooldown <= 0.
             && self.hp > 0
             && !self.is_juvenile()
             && self.kind.food().is_some()
@@ -152,7 +163,12 @@ impl MobManager {
                 let id = self.mobs[other].id;
                 let m = &mut self.mobs[index];
                 if !m.breeding.paired() {
-                    m.breeding.ready = m.breeding.ready.max(COURTSHIP_SECONDS + 1.);
+                    // Repeated late pairings must not outlast the meal.
+                    m.breeding.ready = m
+                        .breeding
+                        .ready
+                        .max(COURTSHIP_SECONDS + 1.)
+                        .min(m.breeding.cooldown);
                     m.breeding.mate = Some(id);
                 }
                 m.breeding.elapsed = elapsed;
@@ -175,7 +191,7 @@ impl MobManager {
             };
             for index in [i, j] {
                 self.mobs[index].breeding = Breeding {
-                    cooldown: COOLDOWN_SECONDS,
+                    cooldown: PARENT_COOLDOWN_SECONDS,
                     ..Default::default()
                 };
             }
@@ -308,8 +324,7 @@ impl MobManager {
             m.juvenile_age = animal.juvenile_age;
             m.wool_ready_at = animal.wool_ready_at;
             m.egg_timer = animal.egg_timer;
-            m.breeding = animal.breeding;
-            m.breeding.unpair();
+            m.breeding = animal.breeding.restored();
         }
     }
 }

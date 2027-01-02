@@ -14,7 +14,6 @@ pub enum FeedResult {
     Fed,
     Grew,
     WrongFood(u8),
-    AlreadyFed,
     Cooldown(u32),
 }
 
@@ -41,10 +40,13 @@ impl Mob {
         FeedResult::Fed
     }
 
+    /// Runs from zero to one over a bite and stays at one between meals.
+    pub fn bite_progress(&self) -> f32 {
+        1. - self.eating_timer / EATING_SECONDS
+    }
+
     pub fn bite_pose(&self) -> f32 {
-        (std::f32::consts::PI * self.eating_timer / EATING_SECONDS)
-            .sin()
-            .max(0.)
+        (std::f32::consts::PI * self.bite_progress()).sin().max(0.)
     }
 }
 
@@ -76,9 +78,6 @@ impl MobManager {
         }
         if mob.breeding.cooldown > 0. {
             return Some(FeedResult::Cooldown(mob.breeding.cooldown.ceil() as u32));
-        }
-        if mob.breeding.ready > 0. {
-            return Some(FeedResult::AlreadyFed);
         }
         if player.mode == GameMode::Survival {
             player.consume_one_held();

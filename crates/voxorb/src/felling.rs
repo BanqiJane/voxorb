@@ -1,4 +1,5 @@
 //! A detached tree is a single rigid body until its crown hits the ground.
+use crate::audio::{Cue, TreeSound};
 use crate::state::{GameSession, SceneMode};
 use crate::voxel_render::{spawn_terrain, VoxelMaterials};
 use bevy::prelude::*;
@@ -26,6 +27,14 @@ pub struct FallingTree {
 const SETTLE: f32 = 0.16;
 
 impl FallingTree {
+    fn cue(&self, sound: TreeSound) -> Cue {
+        Cue::Tree {
+            sound,
+            origin: self.pivot,
+            duration: self.duration,
+        }
+    }
+
     pub fn pending_loot(&self) -> impl Iterator<Item = ItemStack> + '_ {
         self.loot
             .iter()
@@ -113,7 +122,7 @@ pub fn start(session: &mut GameSession, tree: FelledTree, harvest: bool) {
             *p = (Vec3::from_array(*p) - pivot).to_array();
         }
     }
-    session.falling_trees.push(FallingTree {
+    let falling = FallingTree {
         pivot,
         direction,
         height,
@@ -124,13 +133,23 @@ pub fn start(session: &mut GameSession, tree: FelledTree, harvest: bool) {
         mesh: Some(mesh),
         chunks,
         entities: Vec::new(),
-    });
+    };
+    session.sounds.push(falling.cue(TreeSound::Crack));
+    session.falling_trees.push(falling);
 }
 
 pub fn advance(session: &mut GameSession, dt: f32) {
     session.falling_trees.retain_mut(|tree| {
+        let previous = tree.elapsed;
         tree.elapsed += dt;
-        if tree.elapsed >= tree.duration {
+        // Detect crossings, independent of loot. A large tick can skip the
+        // entire swing, in which case only the impact is still relevant.
+        let sweep = tree.duration * 0.45;
+        if previous < sweep && tree.elapsed >= sweep && tree.elapsed < tree.duration {
+            session.sounds.push(tree.cue(TreeSound::Crown));
+        }
+        if previous < tree.duration && tree.elapsed >= tree.duration {
+            session.sounds.push(tree.cue(TreeSound::Impact));
             for (i, (id, count)) in tree.loot.drain(..).enumerate() {
                 let distance = (tree.height * 0.28).min(3.) + i as f32 * 0.82;
                 let p = tree.pivot + tree.direction * distance;

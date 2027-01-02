@@ -1,5 +1,5 @@
 //! Derive continuous levels and transition sounds from the player's final pose.
-use super::{Clip, Cue};
+use super::{voices::Calls, Clip, Cue};
 use crate::state::{ActiveModal, GameSession, SceneMode, UiState};
 use bevy::prelude::*;
 use voxorb_core::{
@@ -113,6 +113,7 @@ pub(super) struct Listener {
     distance: f32,
     strike: Option<i32>,
     thunder: Option<f32>,
+    calls: Calls,
     variation: u32,
 }
 
@@ -138,6 +139,7 @@ impl Listener {
             game.sounds.push(Cue::Travel);
             self.strike = None;
             self.thunder = None;
+            self.calls = Calls::default();
         } else if changed_menu {
             game.sounds.push(if ui.modal == ActiveModal::None {
                 Cue::Close
@@ -153,6 +155,7 @@ impl Listener {
             self.distance = 0.;
             return;
         }
+        self.calls.tick(game, dt);
         let weather = game.weather;
         if scene.rain <= 0.01 {
             self.thunder = None;
@@ -222,7 +225,7 @@ impl Listener {
                 let id = game.world.get_block_raw(cell.x, cell.y, cell.z);
                 if id != block::AIR {
                     game.sounds
-                        .push(Cue::Step(id, if landing { 0.75 } else { gain }));
+                        .push(Cue::Step(id, if landing { 0.60 } else { gain }));
                 }
             }
         }

@@ -1,4 +1,4 @@
-//! A single floating heart marks a fed animal. A pair gives off a burst of three.
+//! Hearts rise on the first bite. One stays while waiting, three while paired.
 use super::{sculpt::Sculpt, EntityRenderAssets, GameSession, SceneMode};
 use crate::voxel_render::MainCamera;
 use bevy::{pbr::NotShadowCaster, prelude::*};
@@ -32,20 +32,31 @@ pub(super) fn sync_hearts(
                     continue;
                 }
                 let center = Vec3::new(m.x, m.y + m.spec().height + 0.25, m.z);
-                let count = if m.breeding.paired() { 3 } else { 1 };
+                let paired = m.breeding.paired();
+                let pulse = if paired { 0. } else { m.bite_pose() };
+                let count = if paired || pulse > 0. { 3 } else { 1 };
                 for i in 0..count {
                     let t = ((game.simulation_seconds % 100.) as f32
                         + (m.id % 7) as f32
                         + i as f32 * 1.8)
                         * 4.;
-                    let x = [0., -0.24, 0.24][i] + 0.035 * t.sin();
-                    let y = if i == 0 { 0.18 } else { 0. } + 0.07 * t.cos();
+                    let mut x = [0., -0.24, 0.24][i] + 0.035 * t.sin();
+                    let mut y = if i == 0 { 0.18 } else { 0. } + 0.07 * t.cos();
+                    let mut scale = if i == 0 { 1. } else { 0.72 } + t.sin() * 0.10;
+                    if pulse > 0. {
+                        if i == 0 {
+                            scale += 0.2 * pulse;
+                        } else {
+                            let bite = m.bite_progress();
+                            x *= 0.65 + bite;
+                            y += 0.56 * bite;
+                            scale *= pulse;
+                        }
+                    }
                     let pose =
                         Transform::from_translation(center + camera.rotation * Vec3::new(x, y, 0.))
                             .with_rotation(camera.rotation)
-                            .with_scale(Vec3::splat(
-                                if i == 0 { 1. } else { 0.72 } + t.sin() * 0.10,
-                            ));
+                            .with_scale(Vec3::splat(scale));
                     if let Some(&id) = entities.get(used) {
                         commands.entity(id).insert(pose);
                     } else {

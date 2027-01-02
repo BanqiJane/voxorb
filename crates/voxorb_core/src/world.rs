@@ -284,7 +284,7 @@ impl World {
         (x, y, z)
     }
 
-    pub(crate) fn cell_loaded(&self, x: i32, z: i32) -> bool {
+    pub fn cell_loaded(&self, x: i32, z: i32) -> bool {
         let (x, z) = self.canonical_xz(x, z);
         self.chunks.contains_key(&Self::chunk_of(x, z).0)
     }

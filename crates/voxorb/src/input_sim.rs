@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, PrimaryWindow, WindowCloseRequested, WindowFocused};
 use std::ops::{Add, Sub};
 use std::time::Duration;
-use voxorb_core::block_ids::{block, item};
+use voxorb_core::block_ids::{block, is_plant_block, item};
 use voxorb_core::blocks::{block_def, item_def, ItemStack, ShapeKind};
 use voxorb_core::boats::Boat;
 use voxorb_core::eclipse::Vec3d;
@@ -597,7 +597,11 @@ pub(crate) fn step_simulation_and_interactions(
                 passenger.update(s.simulation_seconds, dt);
             }
         }
-        let drops = s.mobs.update(&s.world, &mut s.player, is_night, dt);
+        let drops = s
+            .mobs
+            .update_with_damage(&s.world, &mut s.player, is_night, dt, |mob| {
+                s.sounds.push(Cue::MobHurt(mob.into()));
+            });
         if let Some(name) = s.mobs.newborn {
             ui.status_toast = Some((format!("繁殖成功，{name}出生了！"), 2.5));
         }
@@ -660,8 +664,10 @@ pub(crate) fn step_simulation_and_interactions(
             };
             let px = session.player.x;
             let pz = session.player.z;
-            if session.mobs.mobs[midx].hurt(dmg, px, pz) {
-                session.sounds.push(Cue::Hit);
+            let mob = &mut session.mobs.mobs[midx];
+            if mob.hurt(dmg, px, pz) {
+                let reaction = Cue::MobHurt((&*mob).into());
+                session.sounds.extend([reaction, Cue::Hit]);
                 session.player.consume_held_durability();
                 session.player.swing_timer = 1.0;
             }
@@ -701,7 +707,8 @@ pub(crate) fn step_simulation_and_interactions(
                     session.player.cancel_mining();
                     break_block(&mut session, hit.bx, hit.by, hit.bz, harvest);
                     session.player.consume_held_durability();
-                } else if session.player.swing_timer == 1.0 {
+                } else if session.player.swing_timer == 1.0 && !is_plant_block(hit.block_id) {
+                    // A short-lived plant already has a complete swipe and tear on break.
                     session.sounds.push(Cue::Mine(hit.block_id));
                 }
             }
@@ -730,9 +737,8 @@ pub(crate) fn step_simulation_and_interactions(
                 let message = match result {
                     FeedResult::Fed => "喂食成功".to_owned(),
                     FeedResult::Grew => "喂食成功，幼体长大了！".to_owned(),
-                    FeedResult::AlreadyFed => "已经喂过了，未消耗食物".to_owned(),
                     FeedResult::Cooldown(seconds) => {
-                        format!("繁殖冷却还剩 {seconds} 秒，未消耗食物")
+                        format!("已经吃饱了，{seconds} 秒后可再喂食，未消耗食物")
                     }
                     FeedResult::WrongFood(id) => {
                         format!("这只动物吃{}，未消耗物品", block_def(id).name)
@@ -974,7 +980,6 @@ pub(crate) fn break_block(session: &mut GameSession, bx: i32, by: i32, bz: i32, 
     }
     if voxorb_core::block_ids::is_log_block(id) && session.world.tree_part((bx, by, bz)).is_some() {
         if let Some(tree) = session.world.fell_tree((bx, by, bz), session.sim_ms as i32) {
-            session.sounds.push(Cue::Break(id));
             crate::felling::start(session, tree, harvest);
             resolve_detached(session);
         }

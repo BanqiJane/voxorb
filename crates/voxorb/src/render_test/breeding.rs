@@ -52,8 +52,9 @@ fn desktop_breeding() {
             ui.modal = ActiveModal::None;
             let s = &mut *game;
             let name = match *frame {
-                30 | 55 => {
-                    let m = &s.mobs.mobs[usize::from(*frame == 55)];
+                30 | 70 => {
+                    s.player.yaw = if *frame == 30 { 0.26 } else { 0. };
+                    let m = &s.mobs.mobs[usize::from(*frame == 70)];
                     let eye = s.player.eye_pos();
                     let dir = (Vec3::new(m.x, m.y + 0.65, m.z) - Vec3::from_array(eye)).normalize();
                     assert_eq!(
@@ -63,18 +64,19 @@ fn desktop_breeding() {
                     );
                     return;
                 }
-                50 => "waiting",
-                110 => {
+                44 => "fed",
+                63 => "waiting",
+                125 => {
                     assert!(s.mobs.mobs.iter().all(|m| m.breeding.paired()));
                     "breeding"
                 }
-                157 => {
+                172 => {
                     assert_eq!(s.mobs.mobs.len(), 3);
                     assert!(s.mobs.mobs[2].is_juvenile());
                     assert!(s.mobs.mobs[..2].iter().all(|m| m.breeding.cooldown > 299.));
                     "newborn"
                 }
-                175 => {
+                190 => {
                     exit.send(AppExit::Success);
                     return;
                 }
@@ -97,6 +99,7 @@ fn desktop_breeding() {
             })
             .count()
     };
+    assert!(red("fed") > red("waiting") + 100);
     assert!(red("waiting") > red("newborn") + 100);
     assert!(red("breeding") > red("waiting") + 300);
 }

@@ -1,6 +1,9 @@
 use super::*;
 use crate::{session_tests::Scratch, state::SceneMode};
-use voxorb_core::block_ids::item;
+use voxorb_core::{
+    block_ids::item,
+    mobs::{FishSpecies, Mob, MobKind},
+};
 
 #[test]
 fn surface_water_weather_and_space_choose_distinct_layers() {
@@ -50,6 +53,14 @@ fn walking_uses_distance_and_ignores_teleport_pause_and_flight() {
     assert!(tick(&mut game, &ui).is_empty());
     game.player.x += 1.2;
     assert_eq!(tick(&mut game, &ui), [Cue::Step(block::PLANKS, 0.43)]);
+    game.player.on_ground = false;
+    game.player.vy = 7.;
+    assert_eq!(tick(&mut game, &ui), [Cue::Jump]);
+    game.player.vy = -5.;
+    assert!(tick(&mut game, &ui).is_empty());
+    game.player.on_ground = true;
+    game.player.vy = 0.;
+    assert_eq!(tick(&mut game, &ui), [Cue::Step(block::PLANKS, 0.60)]);
     game.player.x += 300.;
     assert!(tick(&mut game, &ui).is_empty());
     game.player.feet_in_water = true;
@@ -67,6 +78,94 @@ fn walking_uses_distance_and_ignores_teleport_pause_and_flight() {
     game.scene = SceneMode::Space;
     assert_eq!(tick(&mut game, &ui), [Cue::Travel]);
     assert!(tick(&mut game, &ui).is_empty());
+}
+
+#[test]
+fn nearby_living_animals_take_turns_and_pause_with_the_world() {
+    let file = Scratch::new("animal-calls");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    let mut ui = UiState::default();
+    let mut listener = Listener::default();
+    game.mobs.mobs.clear();
+    game.world.ensure_chunk(0, 0);
+    (game.player.x, game.player.y, game.player.z) = (8., 120., 8.);
+    game.mobs.spawn_mob(MobKind::Pig, 8., 120., 8.);
+    game.mobs.mobs[0].hp = 0;
+    game.mobs.spawn_mob(MobKind::Chicken, 8., 70., 8.);
+    game.mobs.spawn_mob(MobKind::Goose, 8., 120., 8.);
+    game.mobs.mobs[2].flee_timer = 1.;
+    let mut ticks = |game: &mut GameSession, ui: &UiState, n| {
+        for _ in 0..n {
+            listener.observe(game, ui, &Soundscape::new(game), 0.1);
+        }
+        std::mem::take(&mut game.sounds)
+    };
+    assert!(ticks(&mut game, &ui, 30).is_empty());
+    for _ in 0..20 {
+        game.mobs.spawn_mob(MobKind::Sheep, 9., 120., 9.);
+    }
+    ui.modal = ActiveModal::Pause;
+    assert_eq!(ticks(&mut game, &ui, 90), [Cue::Open]);
+    ui.modal = ActiveModal::None;
+    let calls = ticks(&mut game, &ui, 35);
+    assert!(matches!(calls.as_slice(),
+        [Cue::Close, Cue::Call(v)] if v.kind == MobKind::Sheep));
+    let Cue::Call(caller) = calls[1] else {
+        unreachable!()
+    };
+    assert!(caller.interrupted(&[Cue::MobHurt(caller)]));
+    assert!(!caller.interrupted(&[Cue::MobHurt((&game.mobs.mobs[2]).into())]));
+    assert!(ticks(&mut game, &ui, 60)
+        .iter()
+        .any(|c| matches!(c, Cue::Call(_))));
+    game.scene = SceneMode::Space;
+    assert_eq!(ticks(&mut game, &ui, 90), [Cue::Travel]);
+}
+
+#[test]
+fn voice_mix_tracks_distance_water_age_and_separate_sliders() {
+    let file = Scratch::new("animal-levels");
+    let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
+    (game.player.x, game.player.y, game.player.z) = (0., 80., 0.);
+    let mut cow = Mob::new(1, MobKind::Cow, 0., 80., 2., 0.);
+    let adult = Voice::from(&cow);
+    cow.make_juvenile(1.);
+    let calf = Voice::from(&cow);
+    assert!(Cue::Call(calf).sample(1.).2 > Cue::Call(adult).sample(1.).2);
+    assert!(Cue::MobHurt(calf).sample(1.).2 > Cue::MobHurt(adult).sample(1.).2);
+    let call = Effect {
+        cue: Cue::Call(adult),
+        gain: 1.,
+    };
+    let hurt = Effect {
+        cue: Cue::MobHurt(adult),
+        gain: 1.,
+    };
+    let mut levels = Levels {
+        ambience: 1.,
+        music: 0.,
+        effects: 0.,
+    };
+    assert_eq!(levels.effect(&call, &game), 1.);
+    assert_eq!(levels.effect(&hurt, &game), 0.);
+    game.player.x = 12.;
+    assert!((0.1..0.9).contains(&levels.effect(&call, &game)));
+    game.player.x = 30.;
+    assert_eq!(levels.effect(&call, &game), 0.);
+    game.player.x = 0.;
+    levels.ambience = 0.;
+    levels.effects = 1.;
+    assert_eq!(levels.effect(&call, &game), 0.);
+    assert_eq!(levels.effect(&hurt, &game), 1.);
+    for species in FishSpecies::ALL {
+        let fish = Mob::new(2, MobKind::Fish(species), 0., 79., 1., 0.);
+        let v = Voice::from(&fish);
+        game.player.eye_in_water = false;
+        assert_eq!(v.audibility(&game, false), 0.);
+        assert!(v.audibility(&game, true) > 0.);
+        game.player.eye_in_water = true;
+        assert!(v.audibility(&game, false) > 0.);
+    }
 }
 
 #[test]
@@ -110,7 +209,8 @@ fn use_sound_respects_interaction_priority() {
 
 fn app_with_audio(output: bool) -> App {
     let file = Scratch::new("audio-backend");
-    let (game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+    let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+    game.mobs.mobs.clear();
     settings.audio.master = 2;
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
@@ -149,6 +249,69 @@ fn unavailable_output_drops_cues_without_spawning_more_players() {
     let world = app.world_mut();
     assert!(world.resource::<GameSession>().sounds.is_empty());
     assert_eq!(world.query::<&AudioPlayer>().iter(world).count(), 8);
+}
+
+#[test]
+#[ignore = "requires a default audio device"]
+fn audio_output_tree_sounds_follow_world_pause_and_distance() {
+    let mut app = app_with_audio(true);
+    app.update();
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    let origin = Vec3::from_array(game.player.eye_pos());
+    game.sounds.push(Cue::Tree {
+        sound: TreeSound::Crown,
+        origin,
+        duration: 1.5,
+    });
+    let tree_sink = |app: &mut App| {
+        let world = app.world_mut();
+        let (_, sink) = world
+            .query::<(&Effect, &AudioSink)>()
+            .iter(world)
+            .find(|(effect, _)| matches!(effect.cue, Cue::Tree { .. }))
+            .unwrap();
+        (sink.is_paused(), sink.volume())
+    };
+    app.update();
+    let (paused, near) = tree_sink(&mut app);
+    assert!(!paused && near > 0.);
+    app.world_mut().resource_mut::<UiState>().modal = ActiveModal::Pause;
+    app.update();
+    assert!(tree_sink(&mut app).0);
+    app.world_mut().resource_mut::<UiState>().modal = ActiveModal::None;
+    app.world_mut().resource_mut::<GameSession>().player.x += 19.;
+    app.update();
+    let (paused, far) = tree_sink(&mut app);
+    assert!(!paused && far > 0. && far < near);
+}
+
+#[test]
+#[ignore = "requires a default audio device"]
+fn audio_output_replaces_a_call_with_the_victims_reaction() {
+    let mut app = app_with_audio(true);
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    game.world.ensure_chunk(0, 0);
+    (game.player.x, game.player.y, game.player.z) = (8., 120., 8.);
+    game.mobs.spawn_mob(MobKind::Cow, 8., 120., 9.);
+    let voice = Voice::from(&game.mobs.mobs[0]);
+    for _ in 0..20 {
+        app.update();
+    }
+    let world = app.world_mut();
+    let (effect, sink) = world.query::<(&Effect, &AudioSink)>().single(world);
+    assert_eq!(effect.cue, Cue::Call(voice));
+    assert!(sink.volume() > 0.);
+    world
+        .resource_mut::<GameSession>()
+        .sounds
+        .push(Cue::MobHurt(voice));
+    app.update();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    app.update();
+    let world = app.world_mut();
+    let (effect, sink) = world.query::<(&Effect, &AudioSink)>().single(world);
+    assert_eq!(effect.cue, Cue::MobHurt(voice));
+    assert!(sink.volume() > 0.);
 }
 
 #[test]

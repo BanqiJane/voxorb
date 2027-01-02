@@ -4,11 +4,13 @@ mod bank;
 mod listener;
 #[cfg(test)]
 mod tests;
+mod voices;
 
-use crate::state::{ActiveModal, GameSession, GameSettings, PauseTab, UiState};
+use crate::state::{ActiveModal, GameSession, GameSettings, PauseTab, SceneMode, UiState};
 use bank::{Bank, Clip};
 use bevy::{audio::Volume, prelude::*, window::PrimaryWindow};
 use listener::{Listener, Soundscape};
+use voices::Voice;
 use voxorb_core::{
     block_ids::{block, is_block_id},
     blocks::{block_def, item_def, ShapeKind},
@@ -26,15 +28,29 @@ impl Plugin for GameAudioPlugin {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TreeSound {
+    Crack,
+    Crown,
+    Impact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Cue {
     Step(u8, f32),
     Mine(u8),
     Place(u8),
     Break(u8),
+    Tree {
+        sound: TreeSound,
+        origin: Vec3,
+        duration: f32,
+    },
     Jump,
     Splash,
     Paddle,
     Hit,
+    Call(Voice),
+    MobHurt(Voice),
     Hurt,
     Eat,
     Pickup,
@@ -84,7 +100,7 @@ struct Track {
 #[derive(Component)]
 struct Effect {
     gain: f32,
-    weather: bool,
+    cue: Cue,
 }
 
 fn setup(mut commands: Commands, bank: Res<Bank>) {
@@ -138,13 +154,18 @@ impl Levels {
         }
     }
 
-    fn effect(&self, effect: &Effect) -> f32 {
-        effect.gain
-            * if effect.weather {
-                self.ambience
-            } else {
-                self.effects
+    fn effect(&self, effect: &Effect, game: &GameSession) -> f32 {
+        let level = match effect.cue {
+            Cue::Thunder(_) => self.ambience,
+            Cue::Call(voice) => self.ambience * voice.audibility(game, false),
+            Cue::MobHurt(voice) => self.effects * voice.audibility(game, true),
+            Cue::Tree { origin, .. } => {
+                let distance = origin.distance(Vec3::from_array(game.player.eye_pos()));
+                self.effects * ((40. - distance) / 34.).clamp(0., 1.)
             }
+            _ => self.effects,
+        };
+        effect.gain * level
     }
 }
 
@@ -214,19 +235,36 @@ fn mix(
     let mut slots = MAX_EFFECTS.saturating_sub(effects.iter().count());
     for (effect, sink) in &effects {
         if let Some(sink) = sink {
-            sink.set_volume(levels.effect(effect));
+            // A falling tree freezes with the world. Keep its creaks in sync
+            // without pausing interface sounds or carrying them into orbit.
+            if matches!(effect.cue, Cue::Tree { .. }) {
+                if session.scene == SceneMode::Space {
+                    sink.stop();
+                    continue;
+                }
+                if ui.pauses_world() {
+                    sink.pause();
+                    continue;
+                }
+                if sink.is_paused() {
+                    sink.play();
+                }
+            }
+            if matches!(effect.cue, Cue::Call(v) | Cue::MobHurt(v) if v.interrupted(&session.sounds))
+            {
+                sink.stop();
+            } else {
+                sink.set_volume(levels.effect(effect, &session));
+            }
         }
     }
-    for cue in session.sounds.drain(..) {
+    for &cue in &session.sounds {
         if slots == 0 {
             break;
         }
         let (clip, gain, speed) = cue.sample(listener.pitch());
-        let effect = Effect {
-            gain,
-            weather: clip == Clip::Thunder,
-        };
-        let volume = levels.effect(&effect);
+        let effect = Effect { gain, cue };
+        let volume = levels.effect(&effect, &session);
         if volume > 0. {
             commands.spawn((
                 effect,
@@ -238,4 +276,5 @@ fn mix(
             slots -= 1;
         }
     }
+    session.sounds.clear();
 }

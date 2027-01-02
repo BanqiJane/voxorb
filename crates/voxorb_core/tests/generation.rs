@@ -335,6 +335,98 @@ fn has_passage(
 }
 
 #[test]
+fn small_coal_patches_reach_the_ridge_surface_and_open_ramps() {
+    use voxorb_core::{block_ids::block, world::World};
+
+    let galaxy = Galaxy::new(12345);
+    let home = galaxy.home_system().find_body("p2").unwrap();
+    let mut world = World::new(PlanetTerrain::new(
+        home.seed,
+        home.config,
+        Some(home.size_blocks),
+    ));
+    // A patch on the bare ridge south of spawn straddles the chunk edge.
+    world.ensure_chunk(1, 6);
+    world.ensure_chunk(0, 6);
+    for x in 15..=16 {
+        for z in 103..=104 {
+            let col = world.terrain.column_at(x, z);
+            assert_eq!(col.biome_name, "岩岭");
+            assert_eq!(col.surface_block, block::COAL_ORE);
+            assert_eq!(world.get_block_raw(x, col.height, z), block::COAL_ORE);
+            assert_eq!(world.get_block_raw(x, col.height + 1, z), block::AIR);
+        }
+    }
+
+    // The northern entrance exposes coal before the ramp passes under the arch.
+    world.ensure_chunk(0, -2);
+    for x in 7..=8 {
+        let ground = world.terrain.height_at(x, -25);
+        assert!(ground > 121);
+        assert_eq!(world.get_block_raw(x, 121, -25), block::COAL_ORE);
+        assert!((122..=ground).all(|y| world.get_block_raw(x, y, -25) == block::AIR));
+    }
+}
+
+#[test]
+fn coal_on_cave_walls_across_chunk_edges_respects_planet_type() {
+    use voxorb_core::{block_ids::block, world::World};
+
+    // Generate the wall first. Only the face across the chunk edge borders the cut.
+    for (ty, seed, (x, y, z), (nx, nz), expected) in [
+        (
+            PlanetType::Life,
+            88888,
+            (496, 106, -370),
+            (495, -370),
+            block::COAL_ORE,
+        ),
+        (
+            PlanetType::Mineral,
+            12345,
+            (-177, 142, -84),
+            (-176, -84),
+            block::STONE,
+        ),
+        (
+            PlanetType::Scorched,
+            12345,
+            (-429, 137, -225),
+            (-429, -224),
+            block::STONE,
+        ),
+    ] {
+        let config = create_planet(ty, Richness::Normal, None);
+        let mut world = World::new(PlanetTerrain::new(seed, config, Some(153_600)));
+        let ((cx, cz), ..) = World::chunk_of(x, z);
+        world.ensure_chunk(cx, cz);
+        assert_eq!(world.get_block_raw(x, y, z), expected, "{ty:?}");
+        assert_ne!(world.get_block_raw(x, y + 1, z), block::AIR);
+        let ((cx, cz), ..) = World::chunk_of(nx, nz);
+        world.ensure_chunk(cx, cz);
+        let ground = world.terrain.height_at(nx, nz);
+        assert!(ground >= y);
+        assert!((y..=ground).all(|h| world.get_block_raw(nx, h, nz) == block::AIR));
+    }
+}
+
+#[test]
+fn mineral_and_scorched_planets_have_no_natural_coal_in_either_layer() {
+    use voxorb_core::block_ids::block::{COAL_ORE, DEEPSLATE_COAL_ORE};
+
+    for ty in [PlanetType::Mineral, PlanetType::Scorched] {
+        let config = create_planet(ty, Richness::Normal, None);
+        let terrain = PlanetTerrain::new(12345, config, Some(153_600));
+        // Include both sides of known entrances as well as underground ore fields.
+        for (cx, cz) in [(0, 0), (-12, -6), (-11, -6), (-27, -15), (-27, -14)] {
+            let chunk = terrain.generate_chunk(cx, cz);
+            assert!(!chunk.contains(&COAL_ORE), "{ty:?} / {cx},{cz}");
+            assert!(!chunk.contains(&DEEPSLATE_COAL_ORE), "{ty:?} / {cx},{cz}");
+        }
+    }
+}
+
+#[test]
 fn life_diamonds_stop_at_y_60() {
     use voxorb_core::{block_ids::block, terrain_common::CHUNK_USIZE};
 

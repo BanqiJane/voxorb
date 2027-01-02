@@ -13,6 +13,8 @@ const LIFE_DIAMOND_MAX_Y: i32 = 60;
 const LIFE_DIAMOND_SHARE: f64 = 0.012;
 const LIFE_GOLD_FRACTION: f64 = 0.4;
 const LIFE_EXTRA_COAL_SHARE: f64 = 0.025;
+const RIDGE_COAL_CHANCE: f64 = 0.035;
+const MOUTH_COAL_CHANCE: f64 = 0.10;
 // Most chunks have no closed depression at the sampled height or below.
 const POOL_ATTEMPT_CHANCE: f64 = 0.32;
 const MAX_POOL_VOLUME: usize = 48;
@@ -153,6 +155,50 @@ impl RockColumn {
 }
 
 impl PlanetTerrain {
+    // Offset the two-block cells so small outcrops can straddle chunk edges.
+    fn exposed_coal(&self, x: i32, y: i32, z: i32, chance: f64) -> bool {
+        hash3((x + 1) >> 1, y >> 1, (z + 1) >> 1, self.seed ^ 0x38d1) < chance
+            && hash3(x, y, z, self.seed ^ 0x72ce) < 0.83
+    }
+
+    pub(super) fn ridge_coal(&self, x: i32, y: i32, z: i32) -> bool {
+        self.exposed_coal(x, y, z, RIDGE_COAL_CHANCE)
+    }
+
+    /// Only the ramp and rock faces bordering an open cut receive extra coal.
+    /// Run after the underground veins so existing ores always take priority.
+    pub(super) fn place_mouth_coal(
+        &self,
+        data: &mut [u8],
+        x0: i32,
+        z0: i32,
+        openings: &[(i32, i32, i32, i32)],
+    ) {
+        let mut place = |lx: i32, y: i32, lz: i32| {
+            if !(0..CHUNK).contains(&lx) || !(0..CHUNK).contains(&lz) {
+                return;
+            }
+            let slot = &mut data[y as usize * LAYER + (lz * CHUNK + lx) as usize];
+            let ore = match *slot {
+                block::STONE => block::COAL_ORE,
+                block::DEEPSLATE => block::DEEPSLATE_COAL_ORE,
+                _ => return,
+            };
+            let (x, z) = self.canonical_xz(x0 + lx, z0 + lz);
+            if self.exposed_coal(x, y, z, MOUTH_COAL_CHANCE) {
+                *slot = ore;
+            }
+        };
+        for &(lx, lz, floor, ground) in openings {
+            place(lx, floor, lz);
+            for y in floor + 1..=ground {
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    place(lx + dx, y, lz + dz);
+                }
+            }
+        }
+    }
+
     pub fn tunnel_metric_at(&self, x: i32, y: i32, z: i32) -> f64 {
         RockColumn::new(self, x, z).tunnel(y)
     }
@@ -291,6 +337,20 @@ impl PlanetTerrain {
                 block::STONE
             };
         }
+        // Continue the surface patches down exposed steps on steep ridges.
+        if col.biome_name == "岩岭" {
+            for y in top - 2..=top {
+                let slot = &mut data[column + y as usize * LAYER];
+                if *slot == block::STONE
+                    && self.ridge_coal(x, y, z)
+                    && [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                        .into_iter()
+                        .any(|(dx, dz)| self.height_at(x + dx, z + dz) < y)
+                {
+                    *slot = block::COAL_ORE;
+                }
+            }
+        }
     }
 
     pub(super) fn place_lava_pool(&self, data: &mut [u8], x0: i32, z0: i32, rock_top: i32) {
@@ -354,8 +414,8 @@ impl PlanetTerrain {
             z.div_euclid(scale),
             self.seed ^ 0x6957,
         );
-        // Coal is the last interval in both rock layers. Extend it without
-        // rescaling the roll or moving any of the other ores.
+        // Only change the final (coal) interval. Keep the same roll and
+        // thresholds for all other ores in both rock layers.
         let life = self.config.planet_type == PlanetType::Life;
         let cutoff = if life {
             vein * (1.0 + LIFE_EXTRA_COAL_SHARE)
@@ -368,6 +428,9 @@ impl PlanetTerrain {
         let u = r / vein;
         let ore = match self.config.planet_type {
             PlanetType::Mineral => {
+                if u >= 0.79 {
+                    return None;
+                }
                 if deepslate {
                     if u < 0.075 {
                         block::DEEPSLATE_DIAMOND_ORE
@@ -377,10 +440,8 @@ impl PlanetTerrain {
                         block::DEEPSLATE_IRON_ORE
                     } else if u < 0.64 {
                         block::DEEPSLATE_COPPER_ORE
-                    } else if u < 0.79 {
-                        block::DEEPSLATE_ALUMINUM_ORE
                     } else {
-                        block::DEEPSLATE_COAL_ORE
+                        block::DEEPSLATE_ALUMINUM_ORE
                     }
                 } else if u < 0.1083 && y <= 54 + DEPTH {
                     block::GOLD_ORE
@@ -388,13 +449,14 @@ impl PlanetTerrain {
                     block::IRON_ORE
                 } else if u < 0.64 {
                     block::COPPER_ORE
-                } else if u < 0.79 {
-                    block::ALUMINUM_ORE
                 } else {
-                    block::COAL_ORE
+                    block::ALUMINUM_ORE
                 }
             }
             PlanetType::Scorched => {
+                if u >= 0.80 {
+                    return None;
+                }
                 if deepslate {
                     if u < 0.10 {
                         block::DEEPSLATE_DIAMOND_ORE
@@ -404,10 +466,8 @@ impl PlanetTerrain {
                         block::DEEPSLATE_IRON_ORE
                     } else if u < 0.66 {
                         block::DEEPSLATE_COPPER_ORE
-                    } else if u < 0.80 {
-                        block::DEEPSLATE_ALUMINUM_ORE
                     } else {
-                        block::DEEPSLATE_COAL_ORE
+                        block::DEEPSLATE_ALUMINUM_ORE
                     }
                 } else if u < 0.1364 && y <= 54 + DEPTH {
                     block::GOLD_ORE
@@ -415,10 +475,8 @@ impl PlanetTerrain {
                     block::IRON_ORE
                 } else if u < 0.66 {
                     block::COPPER_ORE
-                } else if u < 0.80 {
-                    block::ALUMINUM_ORE
                 } else {
-                    block::COAL_ORE
+                    block::ALUMINUM_ORE
                 }
             }
             _ => {

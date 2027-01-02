@@ -1652,6 +1652,8 @@ impl PlanetTerrain {
                         },
                         surface_block: if gravel_peak {
                             block::GRAVEL
+                        } else if self.ridge_coal(x, height, z) {
+                            block::COAL_ORE
                         } else {
                             block::STONE
                         },
@@ -2242,6 +2244,12 @@ impl PlanetTerrain {
         let z0 = cz * CHUNK;
         let is_mine = self.config.planet_type.is_mine_type();
         let entrances = self.cave_entrances(cx, cz);
+        let mouth_coal = !entrances.is_empty()
+            && !matches!(
+                self.config.planet_type,
+                PlanetType::Mineral | PlanetType::Scorched
+            );
+        let mut openings = Vec::new();
         let mut lowest_rock_top = HEIGHT;
         for lz in 0..16 {
             for lx in 0..16 {
@@ -2286,7 +2294,12 @@ impl PlanetTerrain {
                     self.aquatic_column(&mut data[column..], wx, wz, &col);
                 }
 
-                if self.carve_entrances(&entrances, &mut data[column..], wx, wz, &col) {
+                if let Some(floor) =
+                    self.carve_entrances(&entrances, &mut data[column..], wx, wz, &col)
+                {
+                    if mouth_coal {
+                        openings.push((lx as i32, lz as i32, floor, h));
+                    }
                     continue;
                 }
 
@@ -2318,6 +2331,10 @@ impl PlanetTerrain {
         // Continuous tunnel-wall ore veins for desert / ice / ocean
         if is_mine {
             self.place_ore_veins(&mut data, cx, cz);
+        }
+        if mouth_coal {
+            self.bordering_openings(&entrances, x0, z0, &mut openings);
+            self.place_mouth_coal(&mut data, x0, z0, &openings);
         }
 
         let mut result = crate::trees::GeneratedChunk::from(data);

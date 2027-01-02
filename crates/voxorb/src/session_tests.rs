@@ -1028,6 +1028,7 @@ fn input_app(game: GameSession, settings: crate::state::GameSettings) -> bevy::p
 
 #[test]
 fn right_click_feeds_before_placement_and_only_empty_hands_deal_less_damage_to_animals() {
+    use crate::audio::Cue;
     use bevy::{
         prelude::*,
         time::TimeUpdateStrategy,
@@ -1076,21 +1077,48 @@ fn right_click_feeds_before_placement_and_only_empty_hands_deal_less_damage_to_a
             .0,
         "喂食成功"
     );
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    game.player.inventory.slots[0] = Some(ItemStack::new(block::TALL_GRASS.into(), 1, None));
+    click(&mut app, MouseButton::Right);
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    assert_eq!(game.player.inventory.slots[0].as_ref().unwrap().count, 1);
+    assert!(matches!(game.sounds.as_slice(), [Cue::Eat]));
+    assert!((6..=12).all(|z| game.world.get_block(8, 200, z) == block::AIR));
+    game.player.inventory.slots[0] = None;
+    assert!(app
+        .world()
+        .resource::<UiState>()
+        .status_toast
+        .as_ref()
+        .unwrap()
+        .0
+        .contains("吃饱"));
     click(&mut app, MouseButton::Left);
     let mut game = app.world_mut().resource_mut::<GameSession>();
     let cow_hp = mob_spec(MobKind::Cow).hp;
     assert_eq!(game.mobs.mobs[0].hp, cow_hp - 1);
+    assert!(matches!(game.sounds.as_slice(),
+        [Cue::Eat, Cue::MobHurt(v), Cue::Hit] if v.kind == MobKind::Cow));
+    game.sounds.clear();
+    click(&mut app, MouseButton::Left);
+    let mut game = app.world_mut().resource_mut::<GameSession>();
+    assert!(game.sounds.is_empty(), "invulnerable hits must be silent");
     game.mobs.mobs[0].hurt_cd = 0.;
     game.player.inventory.slots[0] = Some(ItemStack::new(item::DIAMOND_SWORD, 1, None));
     click(&mut app, MouseButton::Left);
     let mut game = app.world_mut().resource_mut::<GameSession>();
     assert_eq!(game.mobs.mobs[0].hp, cow_hp - 1 - 7);
+    assert!(matches!(game.sounds.as_slice(),
+        [Cue::MobHurt(v), Cue::Hit] if v.kind == MobKind::Cow));
+    game.sounds.clear();
     game.player.inventory.slots[0] = None;
     game.mobs.mobs.clear();
     game.mobs.spawn_mob(MobKind::Zombie, 8.5, 200., 8.5);
     click(&mut app, MouseButton::Left);
     let game = app.world().resource::<GameSession>();
     assert_eq!(game.mobs.mobs[0].hp, mob_spec(MobKind::Zombie).hp - 3);
+    assert!(matches!(game.sounds.as_slice(),
+        [Cue::MobHurt(v), Cue::Hit] if v.kind == MobKind::Zombie));
 }
 
 #[test]
@@ -1380,8 +1408,59 @@ fn boosted_forward_approach_cannot_skip_the_transition() {
 }
 
 #[test]
+fn clearing_two_block_grass_makes_one_tear_without_a_mining_tap() {
+    use crate::audio::Cue;
+    use bevy::{
+        prelude::*,
+        time::TimeUpdateStrategy,
+        window::{CursorGrabMode, PrimaryWindow},
+    };
+    let file = Scratch::new("grass-sound");
+    let (mut game, mut settings) = GameSession::bootstrap(&file.options()).unwrap();
+    settings.spawn_passive = false;
+    game.mobs.mobs.clear();
+    game.player.set_mode(GameMode::Survival);
+    (game.player.x, game.player.y, game.player.z) = (8.5, 192., 10.5);
+    game.player.yaw = 0.;
+    game.player.pitch = 0.;
+    game.world.ensure_chunk(0, 0);
+    game.world.set_block(8, 191, 10, block::STONE, 0);
+    game.world.set_block(8, 192, 8, block::GRASS, 0);
+    game.world.set_block(8, 193, 8, block::TALL_GRASS, 0);
+    game.world.set_block(8, 194, 8, block::TALL_GRASS, 0);
+    let mut app = input_app(game, settings);
+    let mut window = Window::default();
+    window.cursor_options.grab_mode = CursorGrabMode::Locked;
+    app.world_mut().spawn((window, PrimaryWindow));
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_millis(16),
+    ));
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Left);
+    app.update();
+    let game = app.world().resource::<GameSession>();
+    assert!(game.player.mining_progress > 0. && game.sounds.is_empty());
+    for _ in 0..3 {
+        app.world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .clear();
+        app.update();
+    }
+    let game = app.world().resource::<GameSession>();
+    assert_eq!(game.world.get_block(8, 193, 8), block::AIR);
+    assert_eq!(game.world.get_block(8, 194, 8), block::AIR);
+    assert_eq!(game.sounds, [Cue::Break(block::TALL_GRASS)]);
+}
+
+#[test]
 fn only_the_trunk_base_starts_a_fall_and_landing_pays_once() {
-    use crate::{felling::advance, input_sim::break_block};
+    use crate::{
+        audio::{Cue, TreeSound},
+        felling::advance,
+        input_sim::break_block,
+    };
     let file = Scratch::new("falling-tree");
     let (mut game, settings) = GameSession::bootstrap(&file.options()).unwrap();
     game.world.ensure_chunk(0, 0);
@@ -1396,10 +1475,20 @@ fn only_the_trunk_base_starts_a_fall_and_landing_pays_once() {
         break_block(&mut game, 8, 202, 8, true);
         assert_eq!(game.world.get_block(8, 202, 8), block::BIRCH_LOG);
         assert!(game.falling_trees.is_empty());
+        assert!(game.sounds.is_empty());
         let harvest = tick != 0;
         break_block(&mut game, 8, 200, 8, harvest);
         assert_eq!(game.world.get_block(8, 202, 8), block::AIR);
         assert_eq!(game.falling_trees.len(), 1);
+        let &[Cue::Tree {
+            sound: TreeSound::Crack,
+            duration,
+            origin,
+        }] = game.sounds.as_slice()
+        else {
+            panic!("expected a single trunk crack");
+        };
+        game.sounds.clear();
         advance(&mut game, 0.6);
         if tick == 1 {
             game.save(&settings, &UiState::default()).unwrap();
@@ -1412,8 +1501,28 @@ fn only_the_trunk_base_starts_a_fall_and_landing_pays_once() {
             }
         }
         assert!(game.drops.drops.is_empty());
+        advance(&mut game, duration - 0.65);
+        assert_eq!(
+            game.sounds,
+            [Cue::Tree {
+                sound: TreeSound::Crown,
+                origin,
+                duration
+            }]
+        );
+        game.sounds.clear();
+        advance(&mut game, 0.06);
+        advance(&mut game, 0.05);
         advance(&mut game, 2.5);
-        advance(&mut game, 2.5);
+        assert_eq!(
+            game.sounds,
+            [Cue::Tree {
+                sound: TreeSound::Impact,
+                origin,
+                duration
+            }]
+        );
+        game.sounds.clear();
         assert!(game.falling_trees.is_empty());
         if harvest {
             let amount = |id| {
@@ -1432,12 +1541,17 @@ fn only_the_trunk_base_starts_a_fall_and_landing_pays_once() {
     game.world.set_block(8, 202, 8, block::BIRCH_LOG, 0);
     break_block(&mut game, 8, 202, 8, true);
     assert!(game.falling_trees.is_empty());
+    assert_eq!(game.sounds, [Cue::Break(block::BIRCH_LOG)]);
     assert_eq!(game.drops.drops[0].count, 1);
 }
 
 #[test]
 fn harvesting_returns_the_sapling_and_young_trees_give_sticks_and_leaves() {
-    use crate::{felling::advance, input_sim::break_block};
+    use crate::{
+        audio::{Cue, TreeSound},
+        felling::advance,
+        input_sim::break_block,
+    };
     let file = Scratch::new("cut-sapling");
     let (mut game, _) = GameSession::bootstrap(&file.options()).unwrap();
     game.world.ensure_chunk(0, 0);
@@ -1453,7 +1567,15 @@ fn harvesting_returns_the_sapling_and_young_trees_give_sticks_and_leaves() {
     assert!(game.world.grow_sapling((8, 200, 8), 35));
     break_block(&mut game, 8, 200, 8, true);
     assert!(game.drops.drops.is_empty());
+    game.sounds.clear();
     advance(&mut game, 3.);
+    assert!(matches!(
+        game.sounds.as_slice(),
+        [Cue::Tree {
+            sound: TreeSound::Impact,
+            ..
+        }]
+    ));
     assert_eq!(game.drops.drops.len(), 2);
     assert_eq!(game.drops.drops[0].id, item::STICK);
     assert_eq!(game.drops.drops[1].id, u16::from(block::ACACIA_LEAVES));

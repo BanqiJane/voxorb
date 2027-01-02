@@ -545,6 +545,18 @@ impl MobManager {
         is_night: bool,
         dt: f32,
     ) -> Vec<(f32, f32, f32, u16, u32)> {
+        self.update_with_damage(world, player, is_night, dt, |_| {})
+    }
+
+    /// Report environmental damage once per mob per tick, before removing the dead.
+    pub fn update_with_damage(
+        &mut self,
+        world: &World,
+        player: &mut PlayerState,
+        is_night: bool,
+        dt: f32,
+        mut on_damage: impl FnMut(&Mob),
+    ) -> Vec<(f32, f32, f32, u16, u32)> {
         let dt = dt.clamp(0.0, 0.1);
         let mut new_drops = Vec::new();
 
@@ -642,6 +654,7 @@ impl MobManager {
                 m.grow(world, dt);
             }
 
+            let hp = m.hp;
             if m.kind.is_aquatic() {
                 if m.hp > 0 && aquatic::update(m, world, dt, r_ai, r_yaw) {
                     new_drops.push((m.x, m.y + 0.1, m.z, item::TURTLE_EGG, 1));
@@ -651,6 +664,9 @@ impl MobManager {
                 if let Some(egg_id) = m.tick_egg(dt, r_egg) {
                     new_drops.push((m.x, m.y + 0.2, m.z, egg_id, 1));
                 }
+            }
+            if hp > 0 && m.hp < hp {
+                on_damage(m);
             }
             if m.y < -10.0 || m.hp <= 0 {
                 let dead = self.mobs.swap_remove(i);

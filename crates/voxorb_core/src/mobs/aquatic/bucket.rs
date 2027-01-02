@@ -81,7 +81,7 @@ impl MobManager {
             return false;
         }
         let mut breeding = Breeding::default();
-        breeding.cooldown = bucket.fish_cooldown_ms.unwrap_or_default() as f32 * 0.001;
+        breeding.cooldown = bucket.fish_cooldown_ms.unwrap_or_default() as f32 / 1000.;
         self.spawn_kept_fish(KeptFish {
             species,
             position: [fx, fy, fz],
@@ -99,8 +99,7 @@ impl MobManager {
             m.make_juvenile(age);
         }
         m.kept = true;
-        m.breeding = fish.breeding;
-        m.breeding.unpair();
+        m.breeding = fish.breeding.restored();
     }
 
     pub fn kept_fish(&self) -> Vec<KeptFish> {

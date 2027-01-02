@@ -532,8 +532,9 @@ fn draw_hud(
                     format!("{} · 繁殖中", mob.spec().name)
                 } else if breeding.ready > 0. {
                     format!(
-                        "{} · 等待同伴 · 还剩 {:.0} 秒",
+                        "{} · 饱腹 {:.0} 秒 · 等待同伴 {:.0} 秒",
                         mob.spec().name,
+                        breeding.cooldown.ceil(),
                         breeding.ready.ceil()
                     )
                 } else if breeding.cooldown > 0.
@@ -541,7 +542,7 @@ fn draw_hud(
                         && held == Some(voxorb_core::block_ids::item::SHEARS))
                 {
                     format!(
-                        "{} · 繁殖冷却 {:.0} 秒",
+                        "{} · 饱腹 · {:.0} 秒后可再喂食",
                         mob.spec().name,
                         breeding.cooldown.ceil()
                     )

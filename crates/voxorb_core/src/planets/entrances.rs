@@ -38,8 +38,15 @@ struct Cut {
     ledge: i32,
 }
 
+impl Cut {
+    // Break through thin caps of soil so the opening has no floating lip.
+    fn opens_at(&self, ground: i32) -> bool {
+        self.floor < ground && self.roof >= ground - 1
+    }
+}
+
 impl Entrance {
-    fn cut(&self, x: i32, z: i32, ground: i32) -> Option<Cut> {
+    fn cut(&self, x: i32, z: i32) -> Option<Cut> {
         let (u, v) = ((x - self.x) as f64, (z - self.z) as f64);
         let along = u * self.dx + v * self.dz;
         if along < -4.0 || along > self.length + 3.0 {
@@ -67,13 +74,8 @@ impl Entrance {
             + (self.descent - 1.0) * t
             + 0.6 * (TAU * t).sin();
         let floor = self.ground - drop.round() as i32 + (3.2 * (1.0 - arch)) as i32;
-        if floor >= ground {
-            return None;
-        }
         let height = (self.width + 1.5 + 2.5 * flare + rough) * arch;
         let roof = floor + (height.round() as i32).max(1);
-        // Break through thin caps of soil so the opening has no floating lip.
-        let roof = if roof >= ground - 1 { ground } else { roof };
         Some(Cut {
             floor,
             roof,
@@ -87,7 +89,7 @@ impl Entrance {
 
     pub(super) fn blocks_tree(&self, x: i32, z: i32, ground: i32) -> bool {
         (x - self.x).abs().max((z - self.z).abs()) <= 3
-            || self.cut(x, z, ground).is_some_and(|c| c.roof == ground)
+            || self.cut(x, z).is_some_and(|c| c.opens_at(ground))
     }
 }
 
@@ -216,8 +218,24 @@ impl PlanetTerrain {
         sites
     }
 
-    /// Returns true if the original surface was removed, suppressing plants
-    /// and snow that would otherwise float over the opening.
+    // Preserve the side wall even where a steep bank meets a liquid
+    // column in a different chunk.
+    fn can_carve(&self, x: i32, z: i32, col: &ColumnSample) -> bool {
+        self.dry_ground(x, z, col)
+            && (matches!(
+                self.config.planet_type,
+                PlanetType::Mineral | PlanetType::Desert
+            ) || [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                .into_iter()
+                .all(|(dx, dz)| {
+                    let other = self.column_at(x + dx, z + dz);
+                    other.under_water_depth == 0
+                        && !other.has_ice_cap
+                        && other.height >= self.config.sea_level
+                }))
+    }
+
+    /// Return the ramp floor only where the cut breaks through to daylight.
     pub(super) fn carve_entrances(
         &self,
         sites: &[Entrance],
@@ -225,30 +243,14 @@ impl PlanetTerrain {
         x: i32,
         z: i32,
         col: &ColumnSample,
-    ) -> bool {
-        let mut opened = false;
-        for site in sites {
-            let Some(cut) = site.cut(x, z, col.height) else {
+    ) -> Option<i32> {
+        let mut floor = col.height;
+        for cut in sites.iter().filter_map(|site| site.cut(x, z)) {
+            if cut.floor >= col.height {
                 continue;
-            };
-            if !self.dry_ground(x, z, col) {
-                return false;
             }
-            // Preserve the side wall even where a steep bank meets a liquid
-            // column in a different chunk.
-            if !matches!(
-                self.config.planet_type,
-                PlanetType::Mineral | PlanetType::Desert
-            ) && [(1, 0), (-1, 0), (0, 1), (0, -1)]
-                .into_iter()
-                .any(|(dx, dz)| {
-                    let other = self.column_at(x + dx, z + dz);
-                    other.under_water_depth > 0
-                        || other.has_ice_cap
-                        || other.height < self.config.sea_level
-                })
-            {
-                return false;
+            if !self.can_carve(x, z, col) {
+                return None;
             }
             for y in cut.floor + 1 - cut.ledge..=cut.floor {
                 let slot = &mut column[y as usize * LAYER];
@@ -256,11 +258,37 @@ impl PlanetTerrain {
                     *slot = block::STONE;
                 }
             }
-            for y in cut.floor + 1..=cut.roof {
+            let roof = if cut.opens_at(col.height) {
+                floor = floor.min(cut.floor);
+                col.height
+            } else {
+                cut.roof
+            };
+            for y in cut.floor + 1..=roof {
                 column[y as usize * LAYER] = block::AIR;
             }
-            opened |= cut.roof == col.height;
         }
-        opened
+        (floor < col.height).then_some(floor)
+    }
+
+    /// An opening just outside this chunk can expose a wall inside it.
+    pub(super) fn bordering_openings(
+        &self,
+        sites: &[Entrance],
+        x0: i32,
+        z0: i32,
+        openings: &mut Vec<(i32, i32, i32, i32)>,
+    ) {
+        for i in 0..CHUNK {
+            for (lx, lz) in [(-1, i), (CHUNK, i), (i, -1), (i, CHUNK)] {
+                let (x, z) = self.canonical_xz(x0 + lx, z0 + lz);
+                for cut in sites.iter().filter_map(|site| site.cut(x, z)) {
+                    let col = self.column_at(x, z);
+                    if cut.opens_at(col.height) && self.can_carve(x, z, &col) {
+                        openings.push((lx, lz, cut.floor, col.height));
+                    }
+                }
+            }
+        }
     }
 }
